@@ -11,6 +11,7 @@ use crate::protocol::CallMode;
 #[test]
 fn stable_membership_uses_the_specified_identity_without_a_device_claim() {
     let raw = r#"{
+            "type":"m.rtc.member",
             "sender":"@alice:example.com",
             "content":{
                 "slot_id":"m.call#room",
@@ -82,11 +83,12 @@ fn test_a_sticky_member_reads_the_screen_share_flag() {
     let raw = |extra: &str| {
         format!(
             r#"{{
+                    "type":"org.matrix.msc4143.rtc.member",
                     "sender":"@kris:localhost",
                     "content": {{
                         "slot_id":"m.call#ROOM",
                         "application":{{"type":"m.call"}},
-                        "member":{{"user_id":"@kris:localhost","device_id":"LAPTOP","id":"member-1"}},
+                        "member":{{"user_id":"@kris:localhost","device_id":"LAPTOP","id":"member-1","membership":"join"}},
                         "transports":{{"published":[]}}{extra}
                     }}
                 }}"#
@@ -104,11 +106,12 @@ fn test_a_sticky_member_reads_the_screen_share_flag() {
 fn test_a_sticky_member_uses_its_member_id_for_the_deployed_identity() {
     let member = sticky_member(
             r#"{
+                "type":"org.matrix.msc4143.rtc.member",
                 "sender":"@kris:localhost",
                 "content": {
                     "slot_id":"m.call#ROOM",
                     "application":{"type":"m.call"},
-                    "member":{"user_id":"@kris:localhost","device_id":"LAPTOP","id":"member-1"},
+                    "member":{"user_id":"@kris:localhost","device_id":"LAPTOP","id":"member-1","membership":"join"},
                     "versions":[],
                     "transports":{"published":[{"type":"livekit","livekit_service_url":"https://focus.example.org"}]}
                 }
@@ -130,11 +133,12 @@ fn test_a_sticky_member_uses_its_member_id_for_the_deployed_identity() {
 fn a_sticky_member_on_an_sfu_url_uses_the_msc4195_identity() {
     let member = sticky_member(
             r#"{
+                "type":"org.matrix.msc4143.rtc.member",
                 "sender":"@alice:example.com",
                 "content": {
                     "slot_id":"m.call#ROOM",
                     "application":{"type":"m.call"},
-                    "member":{"user_id":"@alice:example.com","device_id":"DEVICE","id":"memberABC"},
+                    "member":{"user_id":"@alice:example.com","device_id":"DEVICE","id":"memberABC","membership":"join"},
                     "transports":{"published":[{"type":"livekit","url":"wss://sfu.example.com","server_name":"other.example"}]}
                 }
             }"#,
@@ -166,6 +170,7 @@ fn an_sfu_url_is_not_a_service_to_publish_on() {
 fn a_sticky_member_without_versions_uses_the_jwt_service_identity() {
     let member = sticky_member(
             r#"{
+                "type":"org.matrix.msc4143.rtc.member",
                 "sender":"@kris:localhost",
                 "content": {
                     "slot_id":"m.call#ROOM",
@@ -185,11 +190,12 @@ fn test_a_sticky_member_cannot_claim_another_sender() {
     assert!(
         sticky_member(
             r#"{
+                "type":"org.matrix.msc4143.rtc.member",
                 "sender":"@kris:localhost",
                 "content": {
                     "slot_id":"m.call#ROOM",
                     "application":{"type":"m.call"},
-                    "member":{"user_id":"@other:localhost","device_id":"LAPTOP","id":"member-1"}
+                    "member":{"user_id":"@other:localhost","device_id":"LAPTOP","id":"member-1","membership":"join"}
                 }
             }"#,
         )
@@ -201,7 +207,7 @@ fn sticky_event(id: &str, origin: u64) -> serde_json::Value {
         "type":"org.matrix.msc4143.rtc.member", "sender":"@kris:localhost", "event_id":id,
         "origin_server_ts":origin,"msc4354_sticky":{"duration_ms":900_000},
         "content":{"msc4354_sticky_key":"member", "slot_id":"m.call#ROOM", "application":{"type":"m.call"},
-            "member":{"user_id":"@kris:localhost","device_id":"PHONE","id":"member"},
+            "member":{"user_id":"@kris:localhost","device_id":"PHONE","id":"member","membership":"join"},
             "transports":{"published":[{"type":"livekit","livekit_service_url":"https://sfu.example"}]}}
     })
 }
@@ -291,7 +297,7 @@ fn plaintext_replacement_cannot_remove_an_authenticated_member() {
 }
 
 #[test]
-fn stable_and_deployed_slots_keep_distinct_memberships() {
+fn stable_and_unstable_memberships_are_kept_apart() {
     let mut store = StickyMemberships::default();
     assert!(store.apply(&sticky_event("$a", 100), 100));
     let mut stable = sticky_event("$b", 100);
@@ -321,12 +327,11 @@ fn stable_and_deployed_slots_keep_distinct_memberships() {
 fn sticky_map_separates_event_types() {
     let mut store = StickyMemberships::default();
     assert!(store.apply(&sticky_event("$a", 100), 100));
-    let mut other_type = sticky_event("$b", 100);
-    other_type["type"] = json!("m.rtc.member");
+    let mut other_type = stable_join("$b", 100);
     assert!(store.apply(&other_type, 100));
     other_type["event_id"] = json!("$c");
     other_type["origin_server_ts"] = json!(200);
-    other_type["content"] = json!({"slot_id": "m.call#ROOM", "msc4354_sticky_key": "member"});
+    other_type["content"] = json!({"sticky_key": "member"});
     assert!(store.apply(&other_type, 200));
     assert_eq!(store.members(200).len(), 1);
 }
@@ -477,21 +482,21 @@ fn sticky_order_uses_the_unclamped_duration() {
 }
 
 #[test]
-fn malformed_sticky_memberships_cannot_act_as_leave_events() {
-    let mut store = StickyMemberships::default();
-    assert!(store.apply(&sticky_event("$a", 100), 100));
+fn a_newer_malformed_membership_counts_as_a_leave() {
     for (field, value) in [
         ("slot_id", serde_json::json!("m.call#OTHER")),
         ("application", serde_json::json!({"type":"other"})),
         (
             "member",
-            serde_json::json!({"user_id":"@forged:localhost","device_id":"PHONE","id":"member"}),
+            serde_json::json!({"user_id":"@forged:localhost","device_id":"PHONE","id":"member","membership":"join"}),
         ),
     ] {
+        let mut store = StickyMemberships::default();
+        assert!(store.apply(&sticky_event("$a", 100), 100));
         let mut event = sticky_event("$b", 200);
         event["content"][field] = value;
-        assert!(!store.apply(&event, 200));
-        assert_eq!(store.members(200).len(), 1);
+        assert!(store.apply(&event, 200));
+        assert_eq!(store.members(200), Vec::<CallMember>::new());
     }
 }
 
@@ -500,7 +505,7 @@ fn a_sticky_member_id_must_match_its_sticky_key() {
     let mut store = StickyMemberships::default();
     let mut event = sticky_event("$mismatch", 100);
     event["content"]["member"]["id"] = serde_json::json!("other");
-    assert!(!store.apply(&event, 100));
+    assert!(store.apply(&event, 100));
     assert_eq!(store.members(100), Vec::<CallMember>::new());
 }
 #[tokio::test]
@@ -698,7 +703,82 @@ fn the_legacy_sticky_key_and_extra_content_decide_what_a_member_is() {
     assert!(sticky.apply(&event, 1_000));
     event["event_id"] = json!("$f");
     event["content"] = json!({ "sticky_key": "k", "foreign": 1 });
-    assert!(!sticky.apply(&event, 1_000), "not a tombstone nor a member");
+    assert!(sticky.apply(&event, 1_000));
+}
+
+fn stable_join(id: &str, origin: u64) -> serde_json::Value {
+    json!({
+        "type": "m.rtc.member", "sender": "@kris:localhost", "event_id": id,
+        "origin_server_ts": origin, "sticky": { "duration_ms": 900_000 },
+        "content": {
+            "sticky_key": "member", "slot_id": "m.call#room",
+            "application": { "type": "m.call" },
+            "member": { "id": "member", "membership": "join" },
+            "transports": { "published": [{ "type": "m.livekit", "url": "wss://sfu.example" }] }
+        }
+    })
+}
+
+#[test]
+fn a_newer_membership_that_breaks_the_schema_leaves_the_slot() {
+    let mut store = StickyMemberships::default();
+    assert!(store.apply(&stable_join("$a", 100), 100));
+    let mut broken = stable_join("$b", 200);
+    broken["content"]
+        .as_object_mut()
+        .expect("object")
+        .remove("application");
+
+    assert!(store.apply(&broken, 200));
+    assert_eq!(store.members(200), Vec::<CallMember>::new());
+}
+
+#[test]
+fn a_bare_sticky_key_removes_a_stable_member() {
+    let mut store = StickyMemberships::default();
+    assert!(store.apply(&stable_join("$a", 100), 100));
+    let mut bare = stable_join("$b", 200);
+    bare["content"] = json!({ "sticky_key": "member" });
+
+    assert!(store.apply(&bare, 200));
+    assert_eq!(store.members(200), Vec::<CallMember>::new());
+}
+
+#[test]
+fn an_unstable_member_in_the_spec_slot_is_read_but_is_not_in_our_call() {
+    let mut store = StickyMemberships::default();
+    assert!(store.apply(&sticky_event("$a", 100), 100));
+    let mut moved = sticky_event("$b", 200);
+    moved["content"]["slot_id"] = json!("m.call#room");
+
+    let parsed = sticky_member(&moved.to_string()).expect("an unstable member in the spec slot");
+    assert_eq!(parsed.wire, super::RtcWire::Deployed);
+    assert!(store.apply(&moved, 200));
+    assert_eq!(store.members(200), Vec::<CallMember>::new());
+}
+
+#[test]
+fn an_unstable_member_without_a_membership_has_not_joined() {
+    let mut store = StickyMemberships::default();
+    let mut event = sticky_event("$a", 100);
+    event["content"]["member"]
+        .as_object_mut()
+        .expect("object")
+        .remove("membership");
+
+    assert!(store.apply(&event, 100));
+    assert_eq!(store.members(100), Vec::<CallMember>::new());
+}
+
+#[test]
+fn a_stable_event_without_a_stable_sticky_key_is_not_in_the_map() {
+    let mut store = StickyMemberships::default();
+    assert!(store.apply(&stable_join("$a", 100), 100));
+    let mut unkeyed = stable_join("$b", 200);
+    unkeyed["content"] = json!({ "msc4354_sticky_key": "member" });
+
+    assert!(!store.apply(&unkeyed, 200));
+    assert_eq!(store.members(200).len(), 1);
 }
 
 #[test]

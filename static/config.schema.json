@@ -383,6 +383,14 @@
           "type": "string",
           "default": ""
         },
+        "chatBackgroundImage": {
+          "type": "string",
+          "default": ""
+        },
+        "chatBackgroundColor": {
+          "type": "string",
+          "default": ""
+        },
         "fontFamily": {
           "type": "string",
           "default": ""
@@ -705,10 +713,14 @@
           "type": "boolean",
           "default": false
         },
-        "hour24Clock": {
-          "title": "24-hour clock",
-          "type": "boolean",
-          "default": false
+        "clockFormat": {
+          "title": "Clock format",
+          "enum": [
+            "system",
+            "12",
+            "24"
+          ],
+          "default": "system"
         },
         "dateFormat": {
           "title": "Date format",
@@ -725,14 +737,31 @@
           "type": "string",
           "default": "auto"
         },
-        "weekStart": {
+        "weekStartDay": {
           "title": "First day of the calendar week",
+          "enum": [
+            "system",
+            "sunday",
+            "monday",
+            "saturday"
+          ],
+          "default": "system"
+        },
+        "hour24Clock": {
+          "type": "boolean",
+          "default": false,
+          "deprecated": true,
+          "description": "Read by older versions; use `clockFormat`."
+        },
+        "weekStart": {
           "enum": [
             "sunday",
             "monday",
             "saturday"
           ],
-          "default": "sunday"
+          "default": "sunday",
+          "deprecated": true,
+          "description": "Read by older versions; use `weekStartDay`."
         },
         "hideMembershipEvents": {
           "title": "Hide joins and leaves",
@@ -851,6 +880,16 @@
           "title": "Hide minor security warnings",
           "type": "boolean",
           "default": false
+        },
+        "expandedMessageActions": {
+          "title": "Show all message actions",
+          "type": "boolean",
+          "default": false
+        },
+        "messageActionReactions": {
+          "title": "Show recent reactions in the hover toolbar",
+          "type": "boolean",
+          "default": true
         },
         "doubleTapReaction": {
           "type": "string",
@@ -1307,6 +1346,11 @@
         },
         "inAppBanners": {
           "title": "In-app banners",
+          "type": "boolean",
+          "default": false
+        },
+        "syncOnPush": {
+          "title": "Sync on notification",
           "type": "boolean",
           "default": false
         },
@@ -1934,6 +1978,14 @@
           "type": "string",
           "default": ""
         },
+        "chatBackgroundImage": {
+          "type": "string",
+          "default": ""
+        },
+        "chatBackgroundColor": {
+          "type": "string",
+          "default": ""
+        },
         "fontFamily": {
           "type": "string",
           "default": ""
@@ -2256,10 +2308,14 @@
           "type": "boolean",
           "default": false
         },
-        "hour24Clock": {
-          "title": "24-hour clock",
-          "type": "boolean",
-          "default": false
+        "clockFormat": {
+          "title": "Clock format",
+          "enum": [
+            "system",
+            "12",
+            "24"
+          ],
+          "default": "system"
         },
         "dateFormat": {
           "title": "Date format",
@@ -2276,14 +2332,31 @@
           "type": "string",
           "default": "auto"
         },
-        "weekStart": {
+        "weekStartDay": {
           "title": "First day of the calendar week",
+          "enum": [
+            "system",
+            "sunday",
+            "monday",
+            "saturday"
+          ],
+          "default": "system"
+        },
+        "hour24Clock": {
+          "type": "boolean",
+          "default": false,
+          "deprecated": true,
+          "description": "Read by older versions; use `clockFormat`."
+        },
+        "weekStart": {
           "enum": [
             "sunday",
             "monday",
             "saturday"
           ],
-          "default": "sunday"
+          "default": "sunday",
+          "deprecated": true,
+          "description": "Read by older versions; use `weekStartDay`."
         },
         "hideMembershipEvents": {
           "title": "Hide joins and leaves",
@@ -2402,6 +2475,16 @@
           "title": "Hide minor security warnings",
           "type": "boolean",
           "default": false
+        },
+        "expandedMessageActions": {
+          "title": "Show all message actions",
+          "type": "boolean",
+          "default": false
+        },
+        "messageActionReactions": {
+          "title": "Show recent reactions in the hover toolbar",
+          "type": "boolean",
+          "default": true
         },
         "doubleTapReaction": {
           "type": "string",
@@ -2858,6 +2941,11 @@
         },
         "inAppBanners": {
           "title": "In-app banners",
+          "type": "boolean",
+          "default": false
+        },
+        "syncOnPush": {
+          "title": "Sync on notification",
           "type": "boolean",
           "default": false
         },

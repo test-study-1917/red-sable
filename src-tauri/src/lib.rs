@@ -20,6 +20,8 @@ mod network;
 mod notifications;
 mod sentry;
 mod share_inbox;
+#[cfg(target_os = "ios")]
+mod system_time_format;
 #[cfg(desktop)]
 mod theme_files;
 
@@ -344,6 +346,7 @@ struct NotificationPolicy {
     private_receipts: bool,
     quiet_when_active_elsewhere: bool,
     in_app_banners: bool,
+    sync_on_push: bool,
 }
 
 #[tauri::command]
@@ -364,6 +367,7 @@ async fn set_notification_policy(
             private_receipts,
             quiet_when_active_elsewhere,
             in_app_banners,
+            sync_on_push,
         } = policy;
         app.sable_push()
             .set_policy(tauri_plugin_sable_push::Policy {
@@ -376,6 +380,7 @@ async fn set_notification_policy(
                 private_receipts,
                 quiet_when_active_elsewhere,
                 in_app_banners,
+                sync_on_push,
             })
             .await
             .map_err(|_| RpcCode::Unavailable)?;
@@ -891,6 +896,8 @@ pub fn run() {
             theme_files::pick_theme_files,
             #[cfg(desktop)]
             theme_files::read_theme_file,
+            #[cfg(target_os = "ios")]
+            system_time_format::system_time_format,
             #[cfg(target_os = "ios")]
             ios::save_media_to_photos,
             #[cfg(target_os = "ios")]

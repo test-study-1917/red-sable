@@ -905,6 +905,7 @@ pub struct CallMemberView {
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub joined_ts: u64,
     pub screen_sharing: bool,
+    pub unverified_device: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1029,6 +1030,8 @@ pub struct RoomListItemView {
     pub supports_knock_restricted: bool,
     /// Already sorted by `order`, then the child event's age.
     pub space_children: Vec<SpaceChildEdge>,
+    /// `false` for anything but a space.
+    pub can_manage_children: bool,
     /// The network a bridge relays this room from, per its `m.bridge` state.
     pub bridge: Option<BridgeView>,
     /// The room's own MSC4278 level; `null` when the account's applies.
@@ -1041,6 +1044,17 @@ pub struct RoomListItemView {
     /// The counts above under the room's mode.
     pub counts: RoomUnreadView,
     pub latest_event: Option<LatestEventView>,
+    /// The people a direct room of several shows in place of an avatar it does not have.
+    pub group_members: Vec<GroupMemberView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct GroupMemberView {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub user_id: OwnedUserId,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1654,6 +1668,7 @@ pub struct ForwardedView {
     pub timestamp: Option<u64>,
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub room_id: Option<OwnedRoomId>,
+    pub room_name: Option<String>,
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub event_id: Option<OwnedEventId>,
     #[cfg_attr(feature = "typegen", specta(optional, type = Option<String>))]

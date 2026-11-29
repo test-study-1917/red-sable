@@ -35,6 +35,7 @@ fn row(room_id: &str) -> Row {
         supports_restricted: false,
         supports_knock_restricted: false,
         space_children: Vec::new(),
+        can_manage_children: false,
         bridge: None,
         media_previews: None,
         unread: 0,
@@ -47,6 +48,7 @@ fn row(room_id: &str) -> Row {
         },
         counts: RoomUnreadView::default(),
         latest_event: None,
+        group_members: Vec::new(),
     }
 }
 

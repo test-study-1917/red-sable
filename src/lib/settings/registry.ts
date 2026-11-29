@@ -4,21 +4,24 @@ import GifIcon from 'phosphor-svelte/lib/GifIcon';
 import GridFourIcon from 'phosphor-svelte/lib/GridFourIcon';
 import LockKeyIcon from 'phosphor-svelte/lib/LockKeyIcon';
 import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
-import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHighIcon';
 import SmileyIcon from 'phosphor-svelte/lib/SmileyIcon';
 import UploadSimpleIcon from 'phosphor-svelte/lib/UploadSimpleIcon';
 import UsersIcon from 'phosphor-svelte/lib/UsersIcon';
 import type { FreeTextPreference, Preferences, RangePreference } from './definitions';
+import { accessibilityCategory } from './registry/accessibility';
 import { appearanceCategory } from './registry/appearance';
 import { callsCategory } from './registry/calls';
 import { composerCategory } from './registry/composer';
 import { desktopCategories } from './registry/desktop';
 import { developerCategory } from './registry/developer';
+import { languageCategory } from './registry/language';
 import { mediaCategory } from './registry/media';
 import { notificationsCategory } from './registry/notifications';
 import { settingsPanels } from './registry/panels';
 import { personasCategory } from './registry/personas';
 import { privacyCategory } from './registry/privacy';
+import { searchCategory } from './registry/search';
+import { sidebarCategory } from './registry/sidebar';
 import { timelineCategory } from './registry/timeline';
 
 export { enterSettingLabels } from './registry/composer';
@@ -69,8 +72,9 @@ export interface SettingsTargetDefinition {
   description?: string;
   /** Left out entirely where the platform has nothing for it to show. */
   supported?: SettingsGate;
-  shownWhen?: { key: SelectPreference; value: string };
+  shownWhen?: { key: SelectPreference; value: string } | { key: BooleanPreference; value: boolean };
   terms?: readonly string[];
+  section?: string;
 }
 
 interface BaseSetting extends SettingsTargetDefinition {
@@ -120,6 +124,7 @@ export type SettingType = SettingDefinition['type'];
 export interface SettingsSectionDefinition {
   id: string;
   name: string;
+  tab?: string;
 }
 
 export interface SettingsCategory {
@@ -128,6 +133,8 @@ export interface SettingsCategory {
   description?: string;
   icon: Component;
   sections: SettingsSectionDefinition[];
+  /** A section without a tab goes on the first one. */
+  tabs?: readonly { id: string; name: string }[];
   items: SettingDefinition[];
   targets?: readonly SettingsTargetDefinition[];
 }
@@ -144,9 +151,9 @@ export const STANDALONE_PAGE_NAMES: Partial<Record<string, string>> = {
 };
 
 const MERGED_SECTIONS: Record<string, string> = {
-  accessibility: 'appearance',
+  sounds: 'notifications',
   sync: SETTINGS_ACCOUNT_SECTION,
-  time: 'timeline',
+  time: 'language',
   updates: 'about',
 };
 
@@ -293,19 +300,16 @@ const categories: SettingsCategory[] = [
     ],
   },
   appearanceCategory,
+  accessibilityCategory,
+  languageCategory,
+  sidebarCategory,
   timelineCategory,
   composerCategory,
   privacyCategory,
   mediaCategory,
   notificationsCategory,
   callsCategory,
-  {
-    id: 'sounds',
-    name: 'sounds.title',
-    icon: SpeakerHighIcon,
-    sections: [{ id: 'volumes', name: 'sounds.volumeCategory' }],
-    items: [],
-  },
+  searchCategory,
   personasCategory,
   ...desktopCategories,
   developerCategory,
@@ -332,6 +336,7 @@ export const settingsCategories: SettingsCategory[] = categories.map((category) 
     targets: panels.flatMap((panel) =>
       (panel.targets ?? []).map((target) => ({
         icon: category.icon,
+        section: panel.section,
         ...target,
         supported: allOf(panel.supported, target.supported),
       }))

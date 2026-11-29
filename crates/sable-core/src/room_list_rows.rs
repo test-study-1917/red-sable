@@ -222,6 +222,7 @@ mod tests {
             avatar_url: None,
             display_name: room_id.to_string(),
             display_avatar_url: None,
+            group_members: Vec::new(),
             is_direct: false,
             direct_targets: Vec::new(),
             join_rule: RoomJoinRuleView::Invite,
@@ -236,6 +237,7 @@ mod tests {
             supports_restricted: false,
             supports_knock_restricted: false,
             space_children: Vec::new(),
+            can_manage_children: false,
             bridge: None,
             media_previews: None,
             unread: 4,
@@ -282,12 +284,14 @@ mod tests {
             explicit_name: false,
             children: Vec::new(),
             children_stale: false,
+            can_manage_children: false,
             tags: Vec::new(),
             voice_roster: None,
             avatar_override: None,
             media_previews: None,
             bridge: None,
             latest_sender: None,
+            group_members: Vec::new(),
         };
         let mut cache = HashMap::from([(kept.to_owned(), info()), (gone.to_owned(), info())]);
         let mut rows = RoomListRows::default();
@@ -316,12 +320,14 @@ mod tests {
             explicit_name: false,
             children,
             children_stale: false,
+            can_manage_children: false,
             tags: Vec::new(),
             voice_roster: None,
             avatar_override: None,
             media_previews: None,
             bridge: None,
             latest_sender: None,
+            group_members: Vec::new(),
         }
     }
 

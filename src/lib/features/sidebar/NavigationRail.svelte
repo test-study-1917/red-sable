@@ -4,7 +4,7 @@
 
   import RoomOptionsMenu from './RoomOptionsMenu.svelte';
   import type { Component } from 'svelte';
-  import type { BridgeView, RoomListItemView } from '#src/generated/protocol';
+  import type { BridgeView, GroupMemberView, RoomListItemView } from '#src/generated/protocol';
   import { resolve } from '$app/paths';
   import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -34,6 +34,7 @@
     isJoinedRoomPath,
     spaceNavigationHref,
   } from './space-paths.js';
+  import { provideRail } from './rail-destinations.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { cursorAnchor, type CursorAnchor } from '#lib/ui/cursor-anchor.js';
   import { createDragList, type DropState } from '#lib/ui/drag-list.js';
@@ -53,6 +54,7 @@
   import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
   import UsersIcon from 'phosphor-svelte/lib/UsersIcon';
   import BridgeBadge from './BridgeBadge.svelte';
+  import GroupAvatar from './GroupAvatar.svelte';
   import RailCallMark from './RailCallMark.svelte';
   import RailCreateMenu from './RailCreateMenu.svelte';
   import RailDisplayMenu from './RailDisplayMenu.svelte';
@@ -74,6 +76,7 @@
     icon?: Component;
     initial?: string;
     avatar?: string | null;
+    group?: GroupMemberView[];
     navigateHref?: string;
     unread?: UnreadCount;
     dm?: boolean;
@@ -239,6 +242,7 @@
         roomId: room.room_id,
         initial: toInitials(name),
         avatar: room.avatar_url,
+        group: room.group_members,
         label: name,
         unread: unreadFor(room),
         dm: true,
@@ -477,6 +481,21 @@
     return landing ? item.href : (item.navigateHref ?? item.href);
   }
 
+  // Spaces in a collapsed folder stay reachable; the folder tile shows as current while one is open.
+  function railDestinations() {
+    const spaceIds = entries.flatMap((entry) =>
+      entry.kind === 'space' ? [entry.room_id] : entry.content
+    );
+    return [...items.filter((item) => item.section !== undefined), ...spaceItems(spaceIds)].map(
+      (item) => ({ href: item.navigateHref ?? item.href, active: isActive(item) })
+    );
+  }
+
+  $effect(() => {
+    // A desktop rail tab is a plain link, so this follows the same history as clicking it.
+    if (!mobile) return provideRail({ destinations: railDestinations, navigate: navigateTo });
+  });
+
   function navigate(item: RailItem, event: MouseEvent): void {
     const href = item.navigateHref ?? item.href;
     if (onNavigate) {
@@ -583,6 +602,8 @@
 {#snippet itemBody(item: RailItem, active: boolean)}
   {#if item.icon}
     <span class="icon" aria-hidden="true"><item.icon weight={active ? 'fill' : 'regular'} /></span>
+  {:else if item.group && item.group.length > 0}
+    <GroupAvatar members={item.group} --group-avatar-size="var(--avatar-size-400)" />
   {:else}
     {@const avatar =
       item.space && item.roomId ? spacesById.get(item.roomId)?.display_avatar_url : item.avatar}

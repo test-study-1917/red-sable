@@ -591,11 +591,31 @@ async fn provision_backend(
     super::provision_missing(&core, 1, CallSessionId(1), room, state, own, vec![backend]).await;
 }
 
-#[tokio::test]
-async fn encrypted_media_key_reaches_another_sable_call_member() {
+async fn key_delivery_events(cross_signed: bool) -> Vec<crate::protocol::CoreEvent> {
     let server = MatrixMockServer::new().await;
     server.mock_crypto_endpoints_preset().await;
-    let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+    let alice = server
+        .client_builder_for_crypto_end_to_end(
+            &owned_user_id!("@alice:example.org"),
+            &owned_device_id!("4L1C3"),
+        )
+        .build()
+        .await;
+    let bob = server
+        .client_builder_for_crypto_end_to_end(
+            &owned_user_id!("@bob:example.org"),
+            &owned_device_id!("B0B0B0B0B"),
+        )
+        .build()
+        .await;
+    if cross_signed {
+        alice
+            .encryption()
+            .bootstrap_cross_signing(None)
+            .await
+            .unwrap();
+    }
+    server.exchange_e2ee_identities(&alice, &bob).await;
     let room_id = owned_room_id!("!call:example.org");
     let room = server.sync_joined_room(&alice, &room_id).await;
     let mut sender = member(CallMode::Compatibility, 1, &["https://sfu.example.org"]);
@@ -633,9 +653,57 @@ async fn encrypted_media_key_reaches_another_sable_call_member() {
         super::keys::Rolled::Rotated { .. }
     ));
     synced.await;
-    assert!(
-        matches!(events.try_recv(), Ok(crate::protocol::CoreEvent::CallEncryptionKey { identity, own: false, .. }) if identity == sender.identity)
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
+}
+
+async fn received_key_identities(cross_signed: bool) -> Vec<String> {
+    key_delivery_events(cross_signed)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::protocol::CoreEvent::CallEncryptionKey {
+                identity,
+                own: false,
+                ..
+            } => Some(identity),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn encrypted_media_key_reaches_another_sable_call_member() {
+    assert_eq!(
+        received_key_identities(true).await,
+        ["alice-livekit-identity"]
     );
+}
+
+#[tokio::test]
+async fn a_media_key_from_a_device_that_is_not_cross_signed_is_ignored() {
+    assert_eq!(received_key_identities(false).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_member_whose_key_was_ignored_is_flagged_as_unverified() {
+    let unverified = |cross_signed| async move {
+        key_delivery_events(cross_signed)
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                crate::protocol::CoreEvent::CallMembers { members, .. } => Some(members),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|member| member.unverified_device)
+            .map(|member| member.user_id.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(unverified(false).await, ["@alice:example.org"]);
+    assert_eq!(unverified(true).await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -936,6 +1004,7 @@ async fn an_element_call_peers_key_is_emitted_on_the_oldest_members_focus() {
         latest_keys: HashMap::new(),
         member_first_seen: HashMap::new(),
         silent_reported: HashSet::new(),
+        unverified_devices: HashSet::new(),
         rotation_due_ms: None,
         pending_keys: vec![super::PendingKey {
             sender: owned_user_id!("@peer:remote.example.org"),
@@ -1115,6 +1184,7 @@ async fn refresh_fixture(
             latest_keys: HashMap::new(),
             member_first_seen: HashMap::new(),
             silent_reported: HashSet::new(),
+            unverified_devices: HashSet::new(),
             rotation_due_ms: None,
             distributor: None,
             own_observed: observed,

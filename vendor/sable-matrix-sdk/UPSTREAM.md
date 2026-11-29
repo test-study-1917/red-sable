@@ -1,5 +1,5 @@
 The two crates in this directory come from
-[SableClient/matrix-rust-sdk at 7614a19](https://git.sable.moe/SableClient/matrix-rust-sdk/src/commit/7614a19dd8fcde9355815d2d00be07c8777c6d57)
+[SableClient/matrix-rust-sdk at 1a20e6c](https://git.sable.moe/SableClient/matrix-rust-sdk/src/commit/1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07)
 (Apache-2.0). The root Cargo patch selects them for all SDK consumers, including
 WASM. Their sibling crates still come from that same pinned revision.
 

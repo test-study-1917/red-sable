@@ -166,7 +166,7 @@ test.each([
           sender: '@bob:example.org',
           sender_name: 'Bob',
           body: 'hi :blob:',
-          emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob' }],
+          emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob', offset: 3 }],
           kind: 'mention',
           jump_event_id: '$e',
           reaction_key: null,

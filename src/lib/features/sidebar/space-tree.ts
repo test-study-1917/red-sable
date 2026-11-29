@@ -1,4 +1,5 @@
 import type { RoomListItemView, SpaceTreeNodeView } from '#src/generated/protocol';
+import { compareLatestMessage } from '#lib/rooms/room-sort.js';
 
 export type ThreadKind = 'through' | 'branch' | 'last';
 
@@ -28,9 +29,10 @@ export type SpaceTreeNode = SpaceTreeRoom | SpaceTreeSpace;
 export function spaceTreeNodes(
   nodes: readonly SpaceTreeNodeView[],
   parentSpaceId: string,
-  byId: (roomId: string) => RoomListItemView | undefined
+  byId: (roomId: string) => RoomListItemView | undefined,
+  sortByLatestMessage = false
 ): SpaceTreeNode[] {
-  return nodes.flatMap<SpaceTreeNode>((node) => {
+  const children = nodes.flatMap<SpaceTreeNode>((node) => {
     const room = byId(node.room_id);
     if (!room) return [];
     if (node.kind === 'room') {
@@ -46,10 +48,27 @@ export function spaceTreeNodes(
         },
       ];
     }
-    const children =
-      node.kind === 'category' ? spaceTreeNodes(node.children, parentSpaceId, byId) : [];
-    return [{ kind: node.kind, room, depth: node.depth, key: node.key, threads: [], children }];
+    return [
+      {
+        kind: node.kind,
+        room,
+        depth: node.depth,
+        key: node.key,
+        threads: [],
+        children:
+          node.kind === 'category'
+            ? spaceTreeNodes(node.children, parentSpaceId, byId, sortByLatestMessage)
+            : [],
+      },
+    ];
   });
+  if (!sortByLatestMessage) return children;
+
+  const sortedRooms = children
+    .filter((child) => child.kind === 'room')
+    .sort((left, right) => compareLatestMessage(left.room, right.room));
+  let index = 0;
+  return children.map((child) => (child.kind === 'room' ? sortedRooms[index++] : child));
 }
 
 export interface FlattenOptions {

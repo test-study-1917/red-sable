@@ -177,6 +177,7 @@
             member_id: null,
             joined_ts: Date.now(),
             screen_sharing: false,
+            unverified_device: false,
           },
           {
             user_id: '@other:example.org',
@@ -186,6 +187,7 @@
             member_id: null,
             joined_ts: Date.now(),
             screen_sharing: false,
+            unverified_device: false,
           },
         ],
       });

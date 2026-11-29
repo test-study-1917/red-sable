@@ -39,6 +39,7 @@
   import PresenceDot from '#lib/ui/primitives/PresenceDot.svelte';
   import RoomIcon from '#lib/ui/primitives/RoomIcon.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
+  import IconButton from '#lib/ui/primitives/IconButton.svelte';
   import { rovingFocus } from '#lib/ui/roving-focus.js';
   import LeaveRoomDialog from '#lib/features/room/LeaveRoomDialog.svelte';
   import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -57,11 +58,13 @@
   import type { CallVoiceState } from '#lib/features/call/call-session.svelte.js';
   import CallVolumePopover from '#lib/features/call/CallVolumePopover.svelte';
   import MentionProfile from '#lib/features/room/members/MentionProfile.svelte';
+  import GroupAvatar from './GroupAvatar.svelte';
   import BridgeBadge from './BridgeBadge.svelte';
   import CallParticipantList from './CallParticipantList.svelte';
   import CategoryCaret from './CategoryCaret.svelte';
   import ReplacedRooms from './ReplacedRooms.svelte';
   import RoomInvites from './RoomInvites.svelte';
+  import JoinRequestsCard from '#lib/features/room/members/JoinRequestsCard.svelte';
   import RoomNavActions from './RoomNavActions.svelte';
   import RoomListHeading from './RoomListHeading.svelte';
   import RoomListMenuItems from './RoomListMenuItems.svelte';
@@ -78,6 +81,8 @@
     type SidebarThread,
   } from './thread-sidebar.svelte.js';
   import RoomVoiceLive from './RoomVoiceLive.svelte';
+  import { compareLatestMessage } from '#lib/rooms/room-sort.js';
+  import { sortsSpaceByLatestMessage } from '#lib/rooms/space-room-sort.svelte.js';
   import { claimedRoomIds, markRoomsRead } from './nav-rooms.js';
   import { roomRow, type RoomNavRow } from './nav-rows.js';
   import { PeerProfiles } from './peer-profiles.svelte.js';
@@ -369,6 +374,9 @@
   let sortKey = $derived<'directSort' | 'roomSort'>(directSection ? 'directSort' : 'roomSort');
   let favouriteView = $derived(activeSpaceId ?? section);
   let navSection = $derived(roomList.section(favouriteView));
+  let sortByLatestMessage = $derived(
+    activeSpaceId !== null && sortsSpaceByLatestMessage(activeSpaceId)
+  );
 
   function listedRooms(roomIds: readonly string[] | undefined): RoomListItemView[] {
     return (roomIds ?? []).flatMap((roomId) => roomList.byId(roomId) ?? []);
@@ -377,6 +385,7 @@
   function sectionRows(roomIds: readonly string[] | undefined, keyed: boolean): RoomNavRow[] {
     const listed = listedRooms(roomIds);
     if (activeSpaceId === null) return listed.map(roomRow);
+    if (sortByLatestMessage) listed.sort(compareLatestMessage);
     const spaceId = activeSpaceId;
     return listed.map((room): SpaceTreeRoom => ({
       kind: 'room',
@@ -407,8 +416,11 @@
   let subspaces = $derived(
     activeSpaceId === null
       ? []
-      : spaceTreeNodes(navSection?.subspaces ?? [], activeSpaceId, (roomId) =>
-          roomList.byId(roomId)
+      : spaceTreeNodes(
+          navSection?.subspaces ?? [],
+          activeSpaceId,
+          (roomId) => roomList.byId(roomId),
+          sortByLatestMessage
         )
   );
   let visibleSubspaces = $derived<RoomNavItem[]>(
@@ -684,6 +696,8 @@
                 >
                   {@render glyph()}
                 </Avatar>
+              {:else if room && room.group_members.length > 0}
+                <GroupAvatar members={room.group_members.slice(0, 2)} />
               {:else if room && (room.is_direct || unspacedSection)}
                 <Avatar class="room-avatar-icon" id={item.roomId} {name} size="small" />
               {:else}
@@ -757,12 +771,13 @@
         {#if room && !collapsed}
           <span class="room-options-slot">
             {#if room.room_kind === 'voice'}
-              <button
+              <IconButton
+                variant="ghost"
+                size="small"
                 class="room-options-trigger"
-                type="button"
-                tabindex="-1"
+                tabindex={-1}
                 aria-hidden="true"
-                aria-label={i18n.t(active && voiceChat.open ? 'call.hideChat' : 'call.showChat')}
+                label={i18n.t(active && voiceChat.open ? 'call.hideChat' : 'call.showChat')}
                 aria-pressed={active && voiceChat.open}
                 onclick={() => {
                   voiceChat.open = !(active && voiceChat.open);
@@ -770,7 +785,7 @@
                 }}
               >
                 <ChatCircleIcon weight={active && voiceChat.open ? 'fill' : 'regular'} />
-              </button>
+              </IconButton>
             {/if}
             {@render optionsButton(room, item.parentSpaceId ?? null)}
           </span>
@@ -935,6 +950,13 @@
     {/if}
 
     <RoomInvites {collapsed} {invites} />
+
+    {#if !collapsed && activeSpaceId}
+      <JoinRequestsCard
+        roomId={activeSpaceId}
+        onAll={() => navigateTo(`${resolve('/(app)/inbox')}?tab=requests`)}
+      />
+    {/if}
 
     <div
       role="tree"

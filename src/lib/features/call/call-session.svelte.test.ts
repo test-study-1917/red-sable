@@ -245,6 +245,7 @@ async function moderationHarness() {
         backend_id: null,
         identity: defaultGrant.identity,
         screen_sharing: false,
+        unverified_device: false,
       },
       {
         ...peerControl,
@@ -253,6 +254,7 @@ async function moderationHarness() {
         backend_id: 'remote',
         identity: participant.identity,
         screen_sharing: false,
+        unverified_device: false,
       },
     ],
   });
@@ -439,6 +441,16 @@ test('joining clears screen shares watched in an earlier call', async () => {
   await session.join('!room:example.org', { microphone: true, camera: false });
 
   expect(session.watchedScreenShareIds).toEqual([]);
+});
+
+test('joining shows participants collapsed in an earlier call', async () => {
+  const { client, transport } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  session.participantsCollapsed = true;
+
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  expect(session.participantsCollapsed).toBe(false);
 });
 
 test('the core is told when the local screen share starts and stops', async () => {
@@ -699,6 +711,7 @@ test('a key for another session is ignored', async () => {
         member_id: null,
         joined_ts: 0,
         screen_sharing: false,
+        unverified_device: false,
       },
     ],
   });
@@ -719,6 +732,7 @@ test('the call is timed from the earliest member still in it', async () => {
     member_id: null,
     joined_ts: joined,
     screen_sharing: false,
+    unverified_device: false,
   });
 
   emit({
@@ -1535,6 +1549,7 @@ test('two devices of one account keep their own voice state', () => {
     member_id: null,
     joined_ts: 0,
     screen_sharing: false,
+    unverified_device: false,
   });
   const states = voiceStates(
     [member('BBBB'), member('AAAA')],
@@ -1767,6 +1782,7 @@ function observeAnotherDevice(h: Harness): void {
         member_id: null,
         joined_ts: 1,
         screen_sharing: false,
+        unverified_device: false,
       },
     ],
   });
@@ -1793,6 +1809,7 @@ test('end call waits for the core event, retries failures and never changes ordi
         member_id: null,
         joined_ts: 1,
         screen_sharing: false,
+        unverified_device: false,
       },
     ],
   });

@@ -8,6 +8,10 @@
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
   import { groupsFavourites, setGroupsFavourites } from '#lib/rooms/favourite-grouping.svelte.js';
+  import {
+    setSortSpaceByLatestMessage,
+    sortsSpaceByLatestMessage,
+  } from '#lib/rooms/space-room-sort.svelte.js';
   import ActionMenuCheckItem from '#lib/ui/primitives/ActionMenuCheckItem.svelte';
   import ActionMenuItem from '#lib/ui/primitives/ActionMenuItem.svelte';
   import ActionMenuSeparator from '#lib/ui/primitives/ActionMenuSeparator.svelte';
@@ -33,6 +37,9 @@
   }: Props = $props();
 
   let groupFavourites = $derived(groupsFavourites(favouriteView));
+  let sortByLatestMessage = $derived(
+    activeSpace !== null && sortsSpaceByLatestMessage(activeSpace.room_id)
+  );
 
   const core = useCoreClient();
   let canInvite = $state(false);
@@ -64,6 +71,15 @@
   }}
 />
 {#if activeSpace}
+  <ActionMenuCheckItem
+    kind="checkbox"
+    closeOnSelect={false}
+    checked={sortByLatestMessage}
+    label={i18n.t('nav.sortByLatestMessage')}
+    onSelect={() => {
+      setSortSpaceByLatestMessage(activeSpace.room_id, !sortByLatestMessage);
+    }}
+  />
   <ActionMenuSeparator />
   <ActionMenuItem
     disabled={!canInvite}

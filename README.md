@@ -194,16 +194,15 @@ flatpak install sable-next-nightly moe.sable.next.electron.Nightly
 
 #### Arch Linux
 
-<a href="https://aur.archlinux.org/packages/sable-bin"><img alt="AUR" src="https://img.shields.io/badge/AUR-1793D1?style=for-the-badge&logo=archlinux&logoColor=white"></a>
+<a href="https://archlinux.org/packages/extra/x86_64/sable/"><img alt="Arch Linux extra" src="https://img.shields.io/badge/Arch_Linux-extra-1793D1?style=for-the-badge&logo=archlinux&logoColor=white"></a>
 
-Install and update using your preferred AUR helper:
+Install from the official repositories:
 
 ```bash
-yay -S sable-bin
-paru -S sable-bin
+sudo pacman -S sable
 ```
 
-Use `sable-nightly-bin` for nightly builds. See the
+For nightly builds, install `sable-nightly-bin` from the AUR with your preferred AUR helper. See the
 [AUR upgrade notes](packaging/aur/README.md) when upgrading older packages.
 
 #### Nix
@@ -220,7 +219,7 @@ Packages are published to the Forgejo repositories at `git.sable.moe`. Use `nigh
 
 ```bash
 sudo curl https://git.sable.moe/api/packages/SableClient/debian/repository.key -o /etc/apt/keyrings/forgejo-SableClient.asc
-echo "deb [signed-by=/etc/apt/keyrings/forgejo-SableClient.asc] https://git.sable.moe/api/packages/SableClient/debian stable main" | sudo tee /etc/apt/sources.list.d/sable.list
+echo "deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/forgejo-SableClient.asc] https://git.sable.moe/api/packages/SableClient/debian stable main" | sudo tee /etc/apt/sources.list.d/sable.list
 sudo apt update && sudo apt install sable
 ```
 
@@ -341,9 +340,9 @@ Run `mise tasks` for the full list.
 
 ## Building without mise
 
-Put Node, pnpm, Rust (with the `wasm32-unknown-unknown` target) and
-`wasm-bindgen-cli` (the version in `Cargo.lock`) on your `PATH`, then run
-`pnpm install` and `pnpm build`.
+Put Node, pnpm, Rust (with the `wasm32-unknown-unknown` target),
+`wasm-bindgen-cli` (the version in `Cargo.lock`), and binaryen
+on your `PATH`, then run `pnpm install` and `pnpm build`.
 
 ## Self-hosting
 

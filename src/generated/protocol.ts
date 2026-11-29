@@ -182,6 +182,7 @@ export type CallMemberView = {
 	backend_id: string | null,
 	joined_ts: number,
 	screen_sharing: boolean,
+	unverified_device: boolean,
 };
 
 export type CallMode = "legacy" | "compatibility" | "matrix_2";
@@ -420,6 +421,7 @@ export type FieldEdit = { kind: "keep" } | { kind: "clear" } | { kind: "set"; va
 export type ForwardedView = {
 	timestamp: number | null,
 	room_id: string | null,
+	room_name: string | null,
 	event_id: string | null,
 	sender: string | null,
 	content_valid: boolean | null,
@@ -437,6 +439,12 @@ export type GalleryAttachmentView = {
 export type GalleryItemView = { kind: "image"; filename: string; caption: string | null; source: string; mime: string | null; width: number | null; height: number | null; size: number | null; blurhash: string | null; thumbnail: string | null; spoiler: string | null } | { kind: "video"; filename: string; caption: string | null; source: string; mime: string | null; width: number | null; height: number | null; blurhash: string | null; thumbnail: string | null; spoiler: string | null } | { kind: "audio"; filename: string; caption: string | null; source: string; mime: string | null; duration_ms: number | null; waveform: number[] | null } | { kind: "file"; filename: string; caption: string | null; source: string; mime: string | null; size: number | null };
 
 export type GestureView = "hug" | "cuddle" | "wave" | "poke" | "headpat";
+
+export type GroupMemberView = {
+	user_id: string,
+	name: string | null,
+	avatar_url: string | null,
+};
 
 export type HierarchyRoom = {
 	room: HierarchyRoomView,
@@ -1134,6 +1142,8 @@ export type PresenceView = "online" | "offline" | "unavailable" | "busy";
 export type PreviewEmote = {
 	alt: string,
 	source: string,
+	/**  Where `alt` starts in the preview text, in UTF-16 code units (a JS string index). */
+	offset: number,
 };
 
 export type PrimitiveType = "string" | "integer" | "boolean" | "user_id" | "server_name" | "room_alias" | "room_id" | "event_id";
@@ -1459,6 +1469,8 @@ export type RoomListItemView = {
 	supports_knock_restricted: boolean,
 	/**  Already sorted by `order`, then the child event's age. */
 	space_children: SpaceChildEdge[],
+	/**  `false` for anything but a space. */
+	can_manage_children: boolean,
 	/**  The network a bridge relays this room from, per its `m.bridge` state. */
 	bridge: BridgeView | null,
 	/**  The room's own MSC4278 level; `null` when the account's applies. */
@@ -1471,6 +1483,8 @@ export type RoomListItemView = {
 	/**  The counts above under the room's mode. */
 	counts: RoomUnreadView,
 	latest_event: LatestEventView | null,
+	/**  The people a direct room of several shows in place of an avatar it does not have. */
+	group_members: GroupMemberView[],
 };
 
 export type RoomListOptionsView = {
