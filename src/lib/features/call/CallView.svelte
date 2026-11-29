@@ -1,7 +1,5 @@
 <script lang="ts">
   import { i18n } from '#lib/i18n.js';
-  import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
-  import CaretUpIcon from 'phosphor-svelte/lib/CaretUpIcon';
   import ColumnsIcon from 'phosphor-svelte/lib/ColumnsIcon';
   import RowsIcon from 'phosphor-svelte/lib/RowsIcon';
   import type { RoomCallLayoutState } from '../room/room-call-layout.svelte.js';
@@ -43,7 +41,6 @@
   import {
     bestGrid,
     callTiles,
-    cameraVisible,
     presentParticipants,
     GRID_GAP_PX,
     NARROW_STAGE_PX,
@@ -65,6 +62,7 @@
   }
 
   let { session, members, onInvite, onOpenSettings, roomLayout }: Props = $props();
+  const participantStripId = $props.id();
 
   const CHROME_IDLE_MS = 3500;
 
@@ -119,7 +117,7 @@
   );
   let endOverlayOpen = $state(false);
   let moderationOverlayCount = $state(0);
-  let hideAvatars = $state(false);
+  let participantsCollapsed = $state(false);
   let settled = $derived(
     ready &&
       health === 'live' &&
@@ -144,9 +142,6 @@
   );
   let others = $derived(
     tiles.filter((tile) => tile.source === 'camera' && !tile.participant.local).length
-  );
-  let hasAvatars = $derived(
-    tiles.some((tile) => tile.source === 'camera' && !cameraVisible(tile.participant))
   );
   let failed = $derived(session.failure !== null);
   let alone = $derived(ready && tiles.length === 1 && tiles[0].participant.local === true);
@@ -230,13 +225,21 @@
   }
 
   function trackOverflow(node: HTMLElement) {
+    let frame = 0;
     const observer = new ResizeObserver(() => {
-      node.dataset.overflow = String(
-        node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1
-      );
+      if (frame || node.hidden) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        node.dataset.overflow = String(
+          node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1
+        );
+      });
     });
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }
 
   function openCallSettings(event: MouseEvent): void {
@@ -267,6 +270,9 @@
   bind:this={stage}
   style:--dock-height={chromeVisible && (roomLayout || busy)
     ? `${failed ? 0 : dockHeight}px`
+    : undefined}
+  style:--overlay-dock-inset={chromeVisible && !roomLayout && !busy
+    ? `max(0px, ${dockHeight}px - var(--space-300))`
     : undefined}
   style:--top-height="{topHeight}px"
   onpointermove={wake}
@@ -327,6 +333,26 @@
       {/if}
     </p>
     <div class="top-actions">
+      {#if !failed && strip.length > 0}
+        {@const label = i18n.t(
+          participantsCollapsed ? 'call.expandParticipants' : 'call.collapseParticipants'
+        )}
+        <Tooltip {label}>
+          {#snippet trigger({ props })}
+            <IconButton
+              {...props}
+              variant="secondary"
+              size="small"
+              {label}
+              aria-expanded={!participantsCollapsed}
+              aria-controls={participantStripId}
+              onclick={() => (participantsCollapsed = !participantsCollapsed)}
+            >
+              <UsersIcon weight={participantsCollapsed ? 'regular' : 'fill'} />
+            </IconButton>
+          {/snippet}
+        </Tooltip>
+      {/if}
       {#if canSpotlight}
         <IconButton
           variant="secondary"
@@ -519,45 +545,41 @@
           {/each}
         </ul>
         {#if strip.length > 0}
-          <div class="participant-area participant-strip">
-            {@render avatarToggle()}
-            <ul
-              class="strip"
-              aria-label={i18n.t('call.participants', { count: strip.length })}
-              {@attach trackOverflow}
-            >
-              {#each strip as item (item.key)}
-                {@render tile(item, false)}
-              {/each}
-            </ul>
-          </div>
+          <ul
+            id={participantStripId}
+            class="strip"
+            hidden={participantsCollapsed}
+            aria-label={i18n.t('call.participants', { count: strip.length })}
+            {@attach trackOverflow}
+          >
+            {#each strip as item (item.key)}
+              {@render tile(item, false)}
+            {/each}
+          </ul>
         {/if}
       </div>
     {:else}
-      <div class="participant-area participant-grid">
-        {@render avatarToggle()}
-        <CallTileGrid
-          {alone}
-          tileWidth={grid.width}
-          bind:width={mediaWidth}
-          bind:height={mediaHeight}
-        >
-          {#each tiles as item (item.key)}
-            {@render tile(item, false)}
-          {/each}
-          {#if alone}
-            <li class="waiting">
-              <p>{i18n.t('call.noParticipants')}</p>
-              {#if onInvite}
-                <Button variant="secondary" onclick={onInvite}>
-                  <UserPlusIcon aria-hidden="true" weight="bold" />
-                  {i18n.t('common.invitePeople')}
-                </Button>
-              {/if}
-            </li>
-          {/if}
-        </CallTileGrid>
-      </div>
+      <CallTileGrid
+        {alone}
+        tileWidth={grid.width}
+        bind:width={mediaWidth}
+        bind:height={mediaHeight}
+      >
+        {#each tiles as item (item.key)}
+          {@render tile(item, false)}
+        {/each}
+        {#if alone}
+          <li class="waiting">
+            <p>{i18n.t('call.noParticipants')}</p>
+            {#if onInvite}
+              <Button variant="secondary" onclick={onInvite}>
+                <UserPlusIcon aria-hidden="true" weight="bold" />
+                {i18n.t('common.invitePeople')}
+              </Button>
+            {/if}
+          </li>
+        {/if}
+      </CallTileGrid>
     {/if}
   </div>
 
@@ -576,27 +598,6 @@
   {/if}
 </section>
 
-{#snippet avatarToggle()}
-  {#if ready && hasAvatars}
-    {@const label = i18n.t(hideAvatars ? 'call.showAvatars' : 'call.hideAvatars')}
-    <Tooltip {label}>
-      {#snippet trigger({ props })}
-        <IconButton
-          {...props}
-          class="avatar-toggle"
-          variant="secondary"
-          size="small"
-          {label}
-          aria-expanded={!hideAvatars}
-          onclick={() => (hideAvatars = !hideAvatars)}
-        >
-          {#if hideAvatars}<CaretDownIcon weight="bold" />{:else}<CaretUpIcon weight="bold" />{/if}
-        </IconButton>
-      {/snippet}
-    </Tooltip>
-  {/if}
-{/snippet}
-
 {#snippet tile(item: CallTile, large: boolean)}
   {@const profile = profileOf(item.participant.identity)}
   {@const screenShare = item.participant.screenShare}
@@ -609,7 +610,6 @@
     name={tileNames.get(item.participant.identity) ?? profile.name}
     userId={profile.userId}
     avatar={profile.avatar}
-    hideAvatar={hideAvatars}
     onModerate={session.participantControl(item.participant)}
     onModerationOverlayChange={updateModerationOverlay}
     moderationPending={session.moderationPending}
@@ -662,7 +662,7 @@
 
   .resting .chrome,
   .resting :global(.tile .actions:not(:has(:focus-visible))),
-  .resting :global(.tile .tag:not(.centered)) {
+  .resting :global(.tile .tag) {
     opacity: 0;
     pointer-events: none;
   }
@@ -862,29 +862,9 @@
     inline-size: var(--tile-width);
   }
 
-  .participant-area {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-100);
-    min-height: 0;
-    min-width: 0;
-  }
-
-  .participant-grid {
-    flex: 1;
-  }
-
-  .participant-strip {
-    flex: 0 0 clamp(8rem, 20%, 15rem);
-  }
-
-  .participant-area > :global(.avatar-toggle) {
-    align-self: flex-end;
-  }
-
   .strip {
     display: flex;
-    flex: 1;
+    flex: 0 0 clamp(8rem, 20%, 15rem);
     flex-direction: column;
     gap: var(--space-200);
     list-style: none;
@@ -894,6 +874,10 @@
     padding: 0;
     scroll-snap-type: y proximity;
     scrollbar-width: thin;
+  }
+
+  .strip[hidden] {
+    display: none;
   }
 
   .strip:global([data-overflow='true']) {
@@ -912,11 +896,12 @@
       flex-direction: column;
     }
 
-    .participant-strip {
-      flex: 0 0 clamp(4.5rem, 22%, 8rem);
+    .focus:has(.strip) {
+      padding-block-end: var(--overlay-dock-inset, 0);
     }
 
     .strip {
+      flex: 0 0 clamp(4.5rem, 22%, 8rem);
       flex-direction: row;
       overflow: auto hidden;
       scroll-snap-type: x proximity;

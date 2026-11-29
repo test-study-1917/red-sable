@@ -52,7 +52,6 @@
     name: string;
     userId: string;
     avatar: string | null;
-    hideAvatar?: boolean;
     pinned?: boolean;
     featured?: boolean;
     onPin?: () => void;
@@ -73,7 +72,6 @@
     name,
     userId,
     avatar,
-    hideAvatar = false,
     pinned = false,
     featured = false,
     onPin,
@@ -102,7 +100,6 @@
   let videoOn = $derived(
     screen ? participant.local === true || watchingScreen : cameraVisible(participant)
   );
-  let avatarHidden = $derived(hideAvatar && !screen && !videoOn);
   let videoTrackId = $derived.by(() => {
     const published = screen ? participant.screenShare : participant.camera;
     return published?.subscribed || participant.local ? published?.id : undefined;
@@ -213,7 +210,6 @@
       featured,
       revealed,
       audible: screen && adjustable,
-      'avatar-hidden': avatarHidden,
       'video-on': videoOn,
       expanded: fullscreen.expanded,
       overlaid: videoOn && remoteSlot !== undefined,
@@ -258,7 +254,7 @@
         </Button>
       {/if}
     </div>
-  {:else if !avatarHidden}
+  {:else}
     <div class="placeholder">
       <Avatar src={avatar} {name} id={userId} size="large" />
     </div>
@@ -357,7 +353,7 @@
   </div>
 
   {#if !screen || videoOn}
-    <div class="tag" class:centered={avatarHidden}>
+    <div class="tag">
       {#if screen}
         <MonitorIcon aria-hidden="true" weight="fill" />
       {:else if muted}
@@ -456,7 +452,7 @@
     transition: box-shadow var(--motion-normal) var(--motion-easing-emphasized);
   }
 
-  .tile.speaking:is(.video-on, .avatar-hidden)::after {
+  .tile.speaking.video-on::after {
     box-shadow:
       inset 0 0 0 0.1875rem var(--success-main),
       inset 0 0 0 0.3125rem color-mix(in srgb, var(--success-main) 30%, transparent);
@@ -567,13 +563,6 @@
     flex: none;
     height: 0.875rem;
     width: 0.875rem;
-  }
-
-  .tag.centered {
-    block-size: max-content;
-    inline-size: max-content;
-    inset: 0;
-    margin: auto;
   }
 
   .name {

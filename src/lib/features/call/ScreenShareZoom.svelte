@@ -18,6 +18,7 @@
 
   const MIN_ZOOM = 1;
   const MAX_ZOOM = 4;
+  const PAN_STEP = 40;
   let zoom = $state(MIN_ZOOM);
   let width = $state(0);
   let height = $state(0);
@@ -33,6 +34,7 @@
     clampPan(pan, { width, height }, { width: fit.width * zoom, height: fit.height * zoom })
   );
   let percent = $derived(Math.round(zoom * 100));
+  let pannable = $derived(zoom > MIN_ZOOM);
 
   function measureVideo(event: Event & { currentTarget: HTMLVideoElement }): void {
     videoSize = { width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight };
@@ -90,7 +92,7 @@
   }
 
   function startDrag(event: PointerEvent & { currentTarget: HTMLElement }): void {
-    if (event.button !== 0 || zoom === MIN_ZOOM || drag) return;
+    if (event.button !== 0 || !pannable || drag) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
   }
@@ -104,12 +106,27 @@
   function endDrag(event: PointerEvent): void {
     if (drag?.pointerId === event.pointerId) drag = undefined;
   }
+
+  function panWithKeyboard(event: KeyboardEvent): void {
+    if (!pannable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const x = event.key === 'ArrowLeft' ? PAN_STEP : event.key === 'ArrowRight' ? -PAN_STEP : 0;
+    const y = event.key === 'ArrowUp' ? PAN_STEP : event.key === 'ArrowDown' ? -PAN_STEP : 0;
+    if (x === 0 && y === 0) return;
+    event.preventDefault();
+    pan = { x: offset.x + x, y: offset.y + y };
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Arrow keys pan the focused viewport.) -->
 <div
   class="screen-share-viewport"
-  class:pannable={zoom > MIN_ZOOM}
+  class:pannable
   class:dragging={drag !== undefined}
+  role="group"
+  aria-label={i18n.t('call.screenPan')}
+  aria-keyshortcuts={pannable ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined}
+  tabindex={pannable ? 0 : undefined}
+  onkeydown={panWithKeyboard}
   bind:clientWidth={width}
   bind:clientHeight={height}
   {@attach zoomGestures}
@@ -145,6 +162,11 @@
     inset: 0;
     overflow: hidden;
     position: absolute;
+  }
+
+  .screen-share-viewport:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring);
+    outline-offset: calc(-1 * var(--focus-ring-width));
   }
 
   .pannable {

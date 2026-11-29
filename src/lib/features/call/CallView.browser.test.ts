@@ -1,13 +1,15 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 vi.mock('./call-telemetry', () => ({ CallTelemetry: vi.fn() }));
 
+import { setLanguage } from '#lib/i18n.js';
 import type { CallSession } from './call-session.svelte.js';
 import { idleTransportState } from './call-transport';
 import CallViewHarness from './CallViewHarness.test.svelte';
 
+beforeEach(() => setLanguage('en'));
 afterEach(() => vi.restoreAllMocks());
 
 function activeCall({
@@ -48,7 +50,11 @@ function activeCall({
       ...idleTransportState(),
       connection: 'connected',
       microphoneEnabled: true,
-      self: { identity: 'me', local: true },
+      self: {
+        identity: 'me',
+        local: true,
+        camera: sharing ? { ...track, id: 'self-camera' } : undefined,
+      },
       participants: [{ identity: 'bob', camera: track, microphone: track, screenShare }],
     },
     roomFor: () => undefined,
@@ -67,9 +73,20 @@ async function renderCall(session = activeCall(), splitChat = false) {
   return screen;
 }
 
+function playSharedScreen(video: HTMLVideoElement): MediaStream {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280;
+  canvas.height = 720;
+  const stream = canvas.captureStream();
+  video.srcObject = stream;
+  canvas.getContext('2d')?.fillRect(0, 0, canvas.width, canvas.height);
+  return stream;
+}
+
 test('the wrapped controls dock floats inside the stage without reserving space below the video', async () => {
   await page.viewport(402, 874);
-  const { container } = await renderCall();
+  const screen = await renderCall();
+  const { container } = screen;
   const stage = container.querySelector<HTMLElement>('.stage');
   const controls = container.querySelector<HTMLElement>('.dock .controls');
   const video = container.querySelector<HTMLElement>('.tile .video');
@@ -82,24 +99,60 @@ test('the wrapped controls dock floats inside the stage without reserving space 
   expect(controlsBox.right).toBeLessThanOrEqual(stageBox.right);
   expect(controlsBox.bottom).toBeLessThanOrEqual(stageBox.bottom);
   expect(video.getBoundingClientRect().bottom).toBeGreaterThan(controlsBox.top);
+  await expect
+    .element(screen.getByRole('button', { name: 'Collapse participant panel' }))
+    .not.toBeInTheDocument();
 });
 
-test.for(['grid', 'strip'] as const)('the arrow above the %s toggles avatars', async (layout) => {
-  await page.viewport(1200, 800);
-  const screen = await renderCall(activeCall({ sharing: layout === 'strip' }));
-  screen.container.style.width = '980px';
-  expect(screen.container.querySelector('.tile .avatar-root')).toBeVisible();
+test.for([
+  { width: 980, axis: 'clientWidth' },
+  { width: 402, axis: 'clientHeight' },
+] as const)(
+  'collapsing the participant panel frees up $axis without interrupting screen share',
+  async ({ width, axis }, { onTestFinished }) => {
+    await page.viewport(width + 32, 800);
+    const screen = await renderCall(activeCall({ sharing: true, native: false }));
+    screen.container.style.width = `${width}px`;
+    const focus = screen.container.querySelector<HTMLElement>('.focus');
+    const viewport = screen.container.querySelector<HTMLElement>('.screen-share-viewport');
+    const video = viewport?.querySelector('video');
+    if (!focus || !viewport || !video) throw new Error('Shared screen not rendered');
 
-  const hide = screen.getByRole('button', { name: 'Hide avatars' });
-  expect(hide.element().closest(`.participant-${layout}`)).toBeInTheDocument();
-  await userEvent.click(hide);
-  expect(screen.container.querySelector('.tile .avatar-root')).not.toBeInTheDocument();
-  await expect.element(screen.getByText('me', { exact: true })).toBeVisible();
-  expect(screen.container.querySelector('.tile .video')).toBeVisible();
+    const stream = playSharedScreen(video);
+    onTestFinished(() => {
+      for (const track of stream.getTracks()) track.stop();
+    });
+    await expect.poll(() => video.videoWidth).toBe(1280);
+    const strip = screen.getByRole('list', { name: '2 participants' });
+    const collapse = screen.getByRole('button', { name: 'Collapse participant panel' });
+    const expand = screen.getByRole('button', { name: 'Expand participant panel' });
+    await expect.element(strip).toBeVisible();
+    await expect.element(collapse).toHaveAttribute('aria-expanded', 'true');
+    const expandedSize = viewport[axis];
+    const gap = Number.parseFloat(getComputedStyle(focus).gap);
+    const panelSize = (strip.element() as HTMLElement)[axis];
+    if (axis === 'clientHeight') {
+      const dock = screen.container.querySelector('.dock');
+      if (!dock) throw new Error('Call dock not rendered');
+      expect(strip.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        dock.getBoundingClientRect().top
+      );
+    }
 
-  await userEvent.click(screen.getByRole('button', { name: 'Show avatars' }));
-  expect(screen.container.querySelector('.tile .avatar-root')).toBeVisible();
-});
+    await userEvent.click(collapse);
+    await expect.element(expand).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(strip).not.toBeInTheDocument();
+    await expect.poll(() => viewport[axis]).toBe(expandedSize + panelSize + gap);
+    expect(screen.container.querySelector('.featured video')).toBe(video);
+    expect(video.srcObject).toBe(stream);
+    expect(new DOMMatrixReadOnly(getComputedStyle(video).transform).isIdentity).toBe(true);
+
+    await userEvent.click(expand);
+    await expect.element(strip).toBeVisible();
+    await expect.poll(() => viewport[axis]).toBe(expandedSize);
+    expect(screen.container.querySelector('.featured video')).toBe(video);
+  }
+);
 
 test('keeps the toolbar visible over the participant menu and removal confirmation', async () => {
   await page.viewport(1200, 800);
@@ -144,14 +197,11 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
     .element(page.elementLocator(layout))
     .toHaveAttribute('data-call-layout', 'side-by-side');
 
-  const canvas = document.createElement('canvas');
-  canvas.width = 1280;
-  canvas.height = 720;
-  const stream = canvas.captureStream();
-  onTestFinished(() => stream.getTracks().forEach((track) => track.stop()));
-  video.srcObject = stream;
-  canvas.getContext('2d')?.fillRect(0, 0, canvas.width, canvas.height);
-  await expect.poll(() => video.videoWidth).toBe(canvas.width);
+  const stream = playSharedScreen(video);
+  onTestFinished(() => {
+    for (const track of stream.getTracks()) track.stop();
+  });
+  await expect.poll(() => video.videoWidth).toBe(1280);
 
   const surface = page.elementLocator(viewport);
   const width = viewport.clientWidth;
@@ -169,6 +219,22 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   const transform = () => new DOMMatrixReadOnly(getComputedStyle(video).transform);
   await expect.poll(() => transform().a).toBeGreaterThan(1);
   expect(getComputedStyle(viewport).cursor).toBe('grab');
+
+  await userEvent.click(slider);
+  const sliderZoom = transform().a;
+  await userEvent.tab({ shift: true });
+  await expect.element(screen.getByRole('group', { name: 'Pan shared screen' })).toHaveFocus();
+  await userEvent.keyboard('{ArrowLeft}{ArrowUp}');
+  await expect.poll(() => transform().e).toBeGreaterThan(0);
+  expect(transform().f).toBeGreaterThan(0);
+  expect(transform().a).toBe(sliderZoom);
+  await userEvent.keyboard('{ArrowRight}{ArrowDown}');
+  await expect.poll(() => transform().e).toBe(0);
+  expect(transform().f).toBe(0);
+  await userEvent.tab();
+  await expect.element(slider).toHaveFocus();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.poll(() => transform().a).toBeGreaterThan(sliderZoom);
 
   const initialZoom = transform().a;
   const box = viewport.getBoundingClientRect();
