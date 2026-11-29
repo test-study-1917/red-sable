@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 import { nextFrames } from './fixtures/settle';
 
 const entry = '/tests/e2e/fixtures/call-termination.html?dual';
@@ -12,7 +13,9 @@ async function open(page: Page, width = 1440, height = 900) {
   await expect(page.locator('.ProseMirror')).toBeVisible();
 }
 async function turn(page: Page) {
-  await page.getByRole('button', { name: /Place chat (below|beside) call/ }).click();
+  const stage = page.getByRole('region', { name: 'Call', exact: true });
+  await stage.hover();
+  await stage.getByRole('button', { name: /Place chat (below|beside) call/ }).click();
 }
 async function geometry(page: Page) {
   return page.evaluate(() => {
@@ -176,6 +179,145 @@ test('mouse, directional keyboard and Shift resize persist independently', async
   expect((await geometry(page)).call.width).toBeCloseTo(beside.call.width, 0);
 });
 
+type ScreenPlacement = { y: number; gridWidth: number; expectedTop: number; trackId: string };
+
+const voiceGridModes = ['web', 'native without round', 'native without container units'] as const;
+for (const mode of voiceGridModes) {
+  test(`the voice chat splitter keeps grid rows stable throughout a drag (${mode})`, async ({
+    page,
+  }, info) => {
+    const native = mode !== 'web';
+    if (native) {
+      await page.addInitScript((noContainerUnits) => {
+        const supports = CSS.supports.bind(CSS);
+        CSS.supports = (property: string, value?: string): boolean => {
+          const probe = value ?? property;
+          if (probe.includes('round(') || (noContainerUnits && /cqi|cqb/.test(probe))) return false;
+          return value === undefined ? supports(property) : supports(property, value);
+        };
+      }, mode === 'native without container units');
+    }
+    await page.setViewportSize({ width: 1200, height: 740 });
+    await page.goto(entry + '&voice&share' + (native ? '&native-video' : ''));
+    await page.getByRole('button', { name: /^Watch .+’s screen$/ }).click();
+    await page.getByRole('button', { name: 'Grid view', exact: true }).click();
+    await page.getByRole('button', { name: 'Show chat', exact: true }).click();
+
+    const grid = page.locator('.media .grid');
+    await expect(grid.locator('.tile')).toHaveCount(3);
+    const drag = page.getByRole('slider', { name: 'Chat', exact: true });
+    await expect(drag).toBeVisible();
+    const bounds = await drag.boundingBox();
+    if (!bounds) throw new Error('Missing chat splitter');
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + 100;
+
+    const probe = await grid.evaluateHandle((node) => {
+      function sample() {
+        const stage = node.getBoundingClientRect();
+        const tiles = [...node.querySelectorAll(':scope > .tile')];
+        const rows: { y: number; left: number; right: number; count: number }[] = [];
+        for (const tile of tiles) {
+          const { left, right, top, bottom } = tile.getBoundingClientRect();
+          const y = (top + bottom) / 2;
+          const row = rows.find((row) => Math.abs(row.y - y) < 1);
+          if (row) {
+            row.left = Math.min(row.left, left);
+            row.right = Math.max(row.right, right);
+            row.count += 1;
+          } else {
+            rows.push({ y, left, right, count: 1 });
+          }
+        }
+        return {
+          width: stage.width,
+          rows: rows.map((row) => row.count).join('+'),
+          centered: rows.every(
+            (row) => Math.abs((row.left + row.right - stage.left - stage.right) / 2) < 1
+          ),
+        };
+      }
+      const frames: ReturnType<typeof sample>[] = [];
+      // Start sampling before pointerdown to catch the first layout of every
+      // pointer move, before asynchronous dimension bindings could catch up.
+      let frame = requestAnimationFrame(function record() {
+        frames.push(sample());
+        frame = requestAnimationFrame(record);
+      });
+      return {
+        frames,
+        sample,
+        stop: () => {
+          cancelAnimationFrame(frame);
+        },
+      };
+    });
+
+    await page.mouse.move(x, y);
+    const initial = await probe.evaluate(({ sample }) => sample());
+    const takePlacements = () =>
+      page.evaluate(() =>
+        (window as unknown as { callGridPlacements: ScreenPlacement[] }).callGridPlacements.splice(
+          0
+        )
+      );
+    if (native) await takePlacements();
+    await page.mouse.down();
+    for (let delta = 3; delta <= 102; delta += 3) {
+      await page.mouse.move(x - delta, y);
+      await nextFrames(page, 1);
+    }
+    const duringDrag = await probe.evaluate(({ frames, stop }) => {
+      stop();
+      return frames;
+    });
+    const placements = native ? await takePlacements() : [];
+    const sizing = await grid.evaluate((node) => {
+      const { style } = node as HTMLElement;
+      return {
+        width: style.getPropertyValue('--wide-tile-width'),
+        measuredHeight: style.getPropertyValue('--measured-grid-height'),
+      };
+    });
+    const dragGeometry = info.outputPath('drag-geometry.json');
+    await writeFile(dragGeometry, JSON.stringify({ duringDrag, placements, sizing }, null, 2));
+    await info.attach('drag geometry', { path: dragGeometry, contentType: 'application/json' });
+    await page.screenshot({ path: info.outputPath('splitter-held.png') });
+    expect(duringDrag.at(-1)?.width).toBeLessThan(initial.width - 95);
+    expect(new Set(duringDrag.map((frame) => frame.width)).size).toBeGreaterThan(10);
+    expect.soft([...new Set(duringDrag.map((frame) => frame.rows))]).toEqual(['2+1']);
+    if (native) {
+      expect(new Set(placements.map((rect) => rect.gridWidth)).size).toBeGreaterThan(10);
+      expect
+        .soft(
+          placements.filter(
+            (rect) => rect.trackId !== 'fixture-screen' || Math.abs(rect.y - rect.expectedTop) > 1
+          )
+        )
+        .toEqual([]);
+      expect(sizing.width).not.toContain('round(');
+      expect(sizing.width).toContain('100%');
+      if (mode === 'native without container units') {
+        expect(sizing.width).not.toMatch(/cq[ib]/);
+        expect(sizing.measuredHeight).toMatch(/^\d+px$/);
+      } else {
+        expect(sizing.width).toContain('100cqb');
+        expect(sizing.measuredHeight).toBe('');
+      }
+    }
+    expect(duringDrag.every((frame) => frame.centered)).toBe(true);
+
+    // The grid still chooses a single column when the stage warrants it.
+    await page.mouse.move(x - 167, y);
+    await expect.poll(() => probe.evaluate(({ sample }) => sample().rows)).toBe('1+1+1');
+    await page.mouse.up();
+
+    await page.setViewportSize({ width: 2200, height: 740 });
+    await expect.poll(() => probe.evaluate(({ sample }) => sample().rows)).toBe('3');
+    await probe.dispose();
+  });
+}
+
 test('narrow, short and wrapping controls leave composer usable; menus and notices stay visible', async ({
   page,
 }, info) => {
@@ -232,13 +374,19 @@ test('fullscreen hides the layout action, restores hosts and responds to resized
 }) => {
   await open(page);
   const before = await geometry(page);
-  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  const stage = page.getByRole('region', { name: 'Call', exact: true });
+  const toolbar = stage.locator('.top');
+  const expand = toolbar.getByRole('button', { name: 'Expand call view', exact: true });
+  const restore = toolbar.getByRole('button', { name: 'Restore call view', exact: true });
+  await stage.hover();
+  await expand.click();
   await expect(page.getByRole('button', { name: /Place chat/ })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await restore.click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(layout(page)).toHaveAttribute('data-call-layout', 'side-by-side');
   expect((await geometry(page)).call.width).toBeCloseTo(before.call.width, 0);
-  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await stage.hover();
+  await expand.click();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 700,
@@ -246,7 +394,8 @@ test('fullscreen hides the layout action, restores hosts and responds to resized
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await stage.hover();
+  await restore.click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(layout(page)).toHaveAttribute('data-call-layout', 'stacked');
 });

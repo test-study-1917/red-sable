@@ -9,8 +9,6 @@ export type CallTile = {
   watching: boolean;
 };
 
-export type CallGrid = { columns: number; width: number; height: number };
-
 const visible = (participant: CallParticipant, track: CallParticipant['camera']): boolean =>
   track !== undefined && !track.muted && (participant.local === true || track.subscribed);
 
@@ -83,26 +81,75 @@ export function togglePin(
 }
 
 export const GRID_GAP_PX = 8;
-export const NARROW_STAGE_PX = 560;
+const NARROW_STAGE_PX = 560;
 
-export function bestGrid(
-  count: number,
-  width: number,
-  height: number,
-  gap: number,
-  aspect = 16 / 9
-): CallGrid {
-  let best: CallGrid = { columns: 1, width: 0, height: 0 };
-  if (count <= 0 || width <= 0 || height <= 0) return best;
+function* gridCandidates(count: number) {
+  let previousRows = 0;
   for (let columns = 1; columns <= count; columns += 1) {
     const rows = Math.ceil(count / columns);
-    const cellWidth = (width - gap * (columns - 1)) / columns;
-    const cellHeight = (height - gap * (rows - 1)) / rows;
-    if (cellWidth <= 0 || cellHeight <= 0) break;
-    const tileWidth = Math.min(cellWidth, cellHeight * aspect);
-    if (tileWidth > best.width) {
-      best = { columns, width: tileWidth, height: tileWidth / aspect };
-    }
+    if (rows === previousRows) continue;
+    previousRows = rows;
+    yield { columns, rows };
   }
-  return best;
+}
+
+function fluidTileWidth(count: number, blockSize: string, aspect: string): string {
+  const candidates = ['0px'];
+  for (const { columns, rows } of gridCandidates(count)) {
+    // Leave a few layout subpixels of slack per tile so rounding cannot wrap a full row.
+    const width = `(100% - ${GRID_GAP_PX * (columns - 1)}px) / ${columns} - 0.0625px`;
+    const height = `(${blockSize} - ${GRID_GAP_PX * (rows - 1)}px) / ${rows}`;
+    candidates.push(`min(${width}, ${height} * ${aspect})`);
+  }
+  return `max(${candidates.join(', ')})`;
+}
+
+const measuredGrids = new WeakMap<Element, () => void>();
+
+export function refreshMeasuredCallGrid(slot: HTMLElement): void {
+  const grid = slot.closest('[data-measured-call-grid]');
+  if (grid) measuredGrids.get(grid)?.();
+}
+
+export function sizeCallGrid(
+  node: HTMLElement,
+  count: number,
+  squareWhenNarrow = false
+): (() => void) | undefined {
+  const usesContainerUnits = CSS.supports('block-size', '1cqb');
+  const blockSize = usesContainerUnits ? '100cqb' : 'var(--measured-grid-height, 0px)';
+  node.style.setProperty('--wide-tile-width', fluidTileWidth(count, blockSize, '(16 / 9)'));
+  if (squareWhenNarrow)
+    node.style.setProperty('--square-tile-width', fluidTileWidth(count, blockSize, '1'));
+  if (usesContainerUnits) return;
+
+  // Older WebViews still use the same CSS fit and real-time percentage width.
+  // Measure only the height budget and (for the regular grid) the aspect breakpoint.
+  let height = -1;
+  let square: boolean | undefined;
+  const measure = () => {
+    const nextHeight = node.clientHeight;
+    const nextSquare = squareWhenNarrow && node.clientWidth < NARROW_STAGE_PX;
+    if (nextHeight !== height) {
+      height = nextHeight;
+      node.style.setProperty('--measured-grid-height', `${height}px`);
+    }
+    if (!squareWhenNarrow || nextSquare === square) return;
+    square = nextSquare;
+    node.style.setProperty('--measured-tile-aspect', square ? '1' : '16 / 9');
+    node.style.setProperty(
+      '--measured-tile-width',
+      square ? 'var(--square-tile-width)' : 'var(--wide-tile-width)'
+    );
+  };
+  measuredGrids.set(node, measure);
+  node.dataset.measuredCallGrid = '';
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(node);
+  return () => {
+    observer.disconnect();
+    measuredGrids.delete(node);
+    delete node.dataset.measuredCallGrid;
+  };
 }

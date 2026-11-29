@@ -4088,6 +4088,8 @@
     "sortFlagsHidden": "Hide from the picker"
   },
   "call": {
+    "collapseParticipants": "Collapse participant panel",
+    "expandParticipants": "Expand participant panel",
     "participantVolume": "Volume for {{name}}",
     "muteParticipant": "Mute {{name}} for me",
     "unmuteParticipant": "Unmute {{name}} for me",
@@ -4175,6 +4177,9 @@
     "statsKbps": "{{value, number}} kbps",
     "statsMbps": "{{value, number}} Mbps",
     "watchScreen": "Watch {{name}}’s screen",
+    "screenZoom": "Screen share zoom",
+    "screenZoomLevel": "Screen share zoom level",
+    "screenPan": "Pan shared screen",
     "watch": "Watch",
     "stopWatching": "Stop watching",
     "stopWatchingScreen": "Stop watching {{name}}’s screen",
@@ -4192,6 +4197,8 @@
     "focusView": "Focus view",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",
+    "expandCallView": "Expand call view",
+    "restoreCallView": "Restore call view",
     "resizeStage": "Resize call",
     "stackChat": "Place chat below call",
     "chatBeside": "Place chat beside call",
