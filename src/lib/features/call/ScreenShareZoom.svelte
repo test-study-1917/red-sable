@@ -197,8 +197,11 @@
     display: flex;
     gap: var(--space-150);
     inline-size: min(14rem, calc(100% - var(--space-400)));
-    inset: calc(var(--space-200) + var(--control-height-300) + var(--space-100)) var(--space-200)
-      auto auto;
+    inset: calc(
+        var(--tile-top-clearance, 0px) + var(--space-200) + var(--control-height-300) +
+          var(--space-100)
+      )
+      var(--space-200) auto auto;
     padding: var(--space-150) var(--space-200);
     position: absolute;
   }

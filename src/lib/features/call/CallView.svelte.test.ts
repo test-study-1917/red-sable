@@ -115,9 +115,12 @@ test('pins either screen of an account sharing from two devices, and unpins to t
     return within(featured);
   };
   const strip = () => within(screen.getByRole('list', { name: /participants?$/ }));
+  const top = container.querySelector<HTMLElement>('.top');
+  if (!top) throw new Error('no call toolbar');
+  const toolbar = within(top);
 
   expect(
-    spotlight().getByRole('button', { name: 'Unpin @there:x’s screen', pressed: true })
+    toolbar.getByRole('button', { name: 'Unpin @there:x’s screen', pressed: true })
   ).toBeInTheDocument();
 
   await user.click(strip().getByRole('button', { name: 'Pin @here:x’s screen' }));
@@ -125,9 +128,9 @@ test('pins either screen of an account sharing from two devices, and unpins to t
   expect(strip().getAllByRole('button', { name: /^Pin .*’s screen$/ })).toHaveLength(1);
 
   await user.click(spotlight().getByRole('button', { name: 'Unpin @here:x’s screen' }));
-  expect(spotlight().getByRole('button', { name: 'Unpin @there:x’s screen' })).toBeInTheDocument();
+  expect(toolbar.getByRole('button', { name: 'Unpin @there:x’s screen' })).toBeInTheDocument();
 
-  await user.click(spotlight().getByRole('button', { name: 'Unpin @there:x’s screen' }));
+  await user.click(toolbar.getByRole('button', { name: 'Unpin @there:x’s screen' }));
   expect(container.querySelector('.featured')).not.toBeInTheDocument();
   expect(container.querySelector('.grid')).toBeInTheDocument();
 });
@@ -251,7 +254,7 @@ test('exits native fullscreen before opening call settings', async () => {
   );
   const stage = screen.getByRole('region', { name: 'Call' });
   const user = userEvent.setup();
-  await user.click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await user.click(within(stage).getByRole('button', { name: 'Expand call view' }));
   expect(request).not.toHaveBeenCalled();
   expect(stage.parentElement).toBe(document.body);
   expect(stage).toHaveClass('expanded');
@@ -263,7 +266,7 @@ test('exits native fullscreen before opening call settings', async () => {
   expect(container).toContainElement(stage);
   expect(stage).not.toHaveClass('expanded');
 
-  await user.click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await user.click(within(stage).getByRole('button', { name: 'Expand call view' }));
   unmount();
   expect(stage).not.toBeInTheDocument();
 });
@@ -272,7 +275,7 @@ test('web call fullscreen still uses the browser API', async () => {
   const request = mockBrowserFullscreen();
   mountBothSharing();
   const stage = screen.getByRole('region', { name: 'Call' });
-  await userEvent.setup().click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await userEvent.setup().click(within(stage).getByRole('button', { name: 'Expand call view' }));
   expect(request).toHaveBeenCalledOnce();
   expect(request.mock.instances[0]).toBe(stage);
 });

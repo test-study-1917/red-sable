@@ -1,5 +1,6 @@
 <script lang="ts">
   import { i18n } from '#lib/i18n.js';
+  import { Portal } from 'bits-ui';
   import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
   import CornersInIcon from 'phosphor-svelte/lib/CornersInIcon';
   import CornersOutIcon from 'phosphor-svelte/lib/CornersOutIcon';
@@ -11,7 +12,7 @@
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlashIcon';
   import CellSignalLowIcon from 'phosphor-svelte/lib/CellSignalLowIcon';
   import CellSignalSlashIcon from 'phosphor-svelte/lib/CellSignalSlashIcon';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { on } from 'svelte/events';
   import type { Participant, Room as LivekitRoom } from 'livekit-client';
   import { Track } from 'livekit-client';
@@ -19,6 +20,7 @@
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
   import IconButton from '#lib/ui/primitives/IconButton.svelte';
+  import ResponsivePopover from '#lib/ui/primitives/ResponsivePopover.svelte';
   import Slider from '#lib/ui/primitives/Slider.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -54,6 +56,7 @@
     avatar: string | null;
     pinned?: boolean;
     featured?: boolean;
+    shareToolbar?: HTMLElement;
     onPin?: () => void;
     watchingScreen?: boolean;
     onWatchScreen?: () => void;
@@ -74,6 +77,7 @@
     avatar,
     pinned = false,
     featured = false,
+    shareToolbar,
     onPin,
     watchingScreen = false,
     onWatchScreen,
@@ -113,10 +117,29 @@
   let zoomOpen = $state(false);
   let revealed = $state(false);
   let element = $state<HTMLLIElement>();
+  let actions = $state<HTMLElement>();
+  let fullscreenHadFocus = false;
   const fullscreen = callFullscreen(
     () => element,
-    () => remoteSlot !== undefined
+    () => remoteSlot !== undefined,
+    () => {
+      fullscreenHadFocus = fullscreenButton() === document.activeElement;
+    }
   );
+  let headerTools = $derived(fullscreen.active ? undefined : shareToolbar);
+
+  function fullscreenButton(): HTMLButtonElement | undefined {
+    return actions?.querySelector<HTMLButtonElement>('[data-fullscreen-toggle]') ?? undefined;
+  }
+
+  $effect.pre(() => {
+    void fullscreen.active;
+    const keepFocus =
+      fullscreenHadFocus || untrack(() => fullscreenButton() === document.activeElement);
+    fullscreenHadFocus = false;
+    if (!keepFocus || !untrack(() => shareToolbar)) return;
+    void tick().then(() => fullscreenButton()?.focus({ preventScroll: true }));
+  });
 
   $effect(() => {
     if (videoOn) return;
@@ -148,7 +171,6 @@
   }
 
   function dismissVolume(panel: HTMLElement) {
-    const tile = panel.closest('li');
     const offPointer = on(
       document,
       'pointerdown',
@@ -156,7 +178,7 @@
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (panel.contains(target)) return;
-        if (tile?.contains(target) && target.closest('[data-volume-toggle]')) return;
+        if (actions?.contains(target) && target.closest('[data-volume-toggle]')) return;
         volumeOpen = false;
       },
       { capture: true }
@@ -212,6 +234,7 @@
       audible: screen && adjustable,
       'video-on': videoOn,
       expanded: fullscreen.expanded,
+      'with-header-tools': headerTools !== undefined,
       overlaid: videoOn && remoteSlot !== undefined,
     },
   ]}
@@ -260,97 +283,109 @@
     </div>
   {/if}
 
-  {#if screen && videoOn && onWatchScreen}
-    <div class="stop-watching">
-      <Button
-        variant="ghost"
-        size="small"
-        class="tile-action"
-        aria-label={i18n.t('call.stopWatchingScreen', { name })}
-        onclick={onWatchScreen}
-      >
-        {i18n.t('call.stopWatching')}
-      </Button>
-    </div>
-  {/if}
+  {#snippet tileTools()}
+    {#if screen && videoOn && onWatchScreen}
+      <div class="stop-watching">
+        <Button
+          variant="ghost"
+          size="small"
+          class="tile-action"
+          aria-label={i18n.t('call.stopWatchingScreen', { name })}
+          onclick={onWatchScreen}
+        >
+          {i18n.t('call.stopWatching')}
+        </Button>
+      </div>
+    {/if}
 
-  <div class="actions">
-    {#if onModerate && !participant.local && !screen}
-      <CallParticipantActions
-        {name}
-        {muted}
-        busy={moderationPending}
-        {onModerate}
-        onOverlayChange={onModerationOverlayChange}
-      />
-    {/if}
-    {#if onPin}
-      <IconButton
-        variant="ghost"
-        size="small"
-        class="tile-action"
-        label={i18n.t(pinned ? 'call.unpin' : 'call.pin', { name: label })}
-        aria-pressed={pinned}
-        onclick={onPin}
-      >
-        {#if pinned}
-          <PushPinSlashIcon />
-        {:else}
-          <PushPinIcon />
-        {/if}
-      </IconButton>
-    {/if}
-    {#if screen && videoOn && fullscreen.available}
-      <IconButton
-        variant="ghost"
-        size="small"
-        class="tile-action"
-        label={i18n.t(fullscreen.active ? 'call.exitFullscreen' : 'call.fullscreen')}
-        onclick={fullscreen.toggle}
-      >
-        {#if fullscreen.active}
-          <CornersInIcon />
-        {:else}
-          <CornersOutIcon />
-        {/if}
-      </IconButton>
-    {/if}
-    {#if canZoom}
-      <IconButton
-        variant="ghost"
-        size="small"
-        class="tile-action"
-        label={i18n.t('call.screenZoom')}
-        aria-expanded={zoomOpen}
-        onclick={() => {
-          zoomOpen = !zoomOpen;
-          volumeOpen = false;
-        }}
-      >
-        <MagnifyingGlassIcon weight="bold" />
-      </IconButton>
-    {/if}
-    {#if adjustable}
-      <IconButton
-        variant="ghost"
-        size="small"
-        class="tile-action"
-        label={volumeLabel}
-        aria-expanded={volumeOpen}
-        data-volume-toggle
-        onclick={() => {
-          volumeOpen = !volumeOpen;
-          zoomOpen = false;
-        }}
-      >
-        {#if volume === 0}
-          <SpeakerSlashIcon />
-        {:else}
-          <SpeakerHighIcon />
-        {/if}
-      </IconButton>
-    {/if}
-  </div>
+    <div class="actions" bind:this={actions}>
+      {#if onModerate && !participant.local && !screen}
+        <CallParticipantActions
+          {name}
+          {muted}
+          busy={moderationPending}
+          {onModerate}
+          onOverlayChange={onModerationOverlayChange}
+        />
+      {/if}
+      {#if onPin}
+        <IconButton
+          variant="ghost"
+          size="small"
+          class="tile-action"
+          label={i18n.t(pinned ? 'call.unpin' : 'call.pin', { name: label })}
+          aria-pressed={pinned}
+          onclick={onPin}
+        >
+          {#if pinned}
+            <PushPinSlashIcon />
+          {:else}
+            <PushPinIcon />
+          {/if}
+        </IconButton>
+      {/if}
+      {#if screen && videoOn && fullscreen.available}
+        <IconButton
+          variant="ghost"
+          size="small"
+          class="tile-action"
+          label={i18n.t(fullscreen.active ? 'call.exitFullscreen' : 'call.fullscreen')}
+          data-fullscreen-toggle
+          onclick={fullscreen.toggle}
+        >
+          {#if fullscreen.active}
+            <CornersInIcon />
+          {:else}
+            <CornersOutIcon />
+          {/if}
+        </IconButton>
+      {/if}
+      {#if canZoom}
+        <IconButton
+          variant="ghost"
+          size="small"
+          class="tile-action"
+          label={i18n.t('call.screenZoom')}
+          aria-expanded={zoomOpen}
+          onclick={() => {
+            zoomOpen = !zoomOpen;
+            volumeOpen = false;
+          }}
+        >
+          <MagnifyingGlassIcon weight="bold" />
+        </IconButton>
+      {/if}
+      {#if adjustable}
+        <IconButton
+          variant="ghost"
+          size="small"
+          class="tile-action"
+          label={volumeLabel}
+          aria-expanded={volumeOpen}
+          data-volume-toggle
+          onclick={() => {
+            volumeOpen = !volumeOpen;
+            zoomOpen = false;
+          }}
+        >
+          {#if volume === 0}
+            <SpeakerSlashIcon />
+          {:else}
+            <SpeakerHighIcon />
+          {/if}
+        </IconButton>
+      {/if}
+    </div>
+  {/snippet}
+  {#if headerTools}
+    <Portal to={headerTools}>
+      <div class="header-tools">{@render tileTools()}</div>
+    </Portal>
+  {:else if screen && videoOn && remoteSlot}
+    <div class="native-tools">{@render tileTools()}</div>
+  {:else}
+    {@render tileTools()}
+  {/if}
 
   {#if !screen || videoOn}
     <div class="tag">
@@ -402,7 +437,7 @@
   {/if}
 
   {#if volumeOpen && adjustable}
-    <div class="volume" {@attach dismissVolume}>
+    {#snippet volumeControls()}
       <Slider
         min={0}
         max={MAX_PARTICIPANT_VOLUME}
@@ -425,13 +460,30 @@
           <SpeakerHighIcon />
         {/if}
       </IconButton>
-    </div>
+    {/snippet}
+    {#if screen && remoteSlot}
+      <ResponsivePopover
+        bind:open={volumeOpen}
+        anchor={actions?.querySelector<HTMLElement>('[data-volume-toggle]') ?? null}
+        label={volumeLabel}
+        closeLabel={i18n.t('common.dismiss')}
+      >
+        <div class="volume detached">{@render volumeControls()}</div>
+      </ResponsivePopover>
+    {:else}
+      <div class="volume" {@attach dismissVolume}>{@render volumeControls()}</div>
+    {/if}
   {/if}
 </li>
 
 <style>
-  .tile {
+  .tile,
+  .header-tools {
     --tile-scrim: color-mix(in srgb, var(--picker-black) 62%, transparent);
+  }
+
+  .tile {
+    --tile-top-clearance: 0px;
 
     background: var(--surface-var-container);
     border-radius: var(--radii-400);
@@ -521,8 +573,87 @@
   }
 
   .stop-watching {
-    inset: var(--space-200) auto auto var(--space-200);
+    inset: calc(var(--tile-top-clearance, 0px) + var(--space-200)) auto auto var(--space-200);
     position: absolute;
+  }
+
+  .header-tools {
+    display: contents;
+  }
+
+  .header-tools .stop-watching {
+    flex: 1 0 0;
+    grid-area: stop;
+    justify-self: start;
+    max-inline-size: 100%;
+    min-inline-size: var(--stop-watching-min);
+    order: -1;
+    position: static;
+  }
+
+  .screen:has(:global(.screen-share-viewport)) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  @container (width < 17rem) and (height >= 9rem) {
+    .screen:not(.overlaid) > :is(.actions, .stop-watching, .volume),
+    .screen:not(.overlaid) > :global(.zoom-controls) {
+      inset: auto;
+      margin: var(--space-100) var(--space-200) 0;
+      position: relative;
+      z-index: 1;
+    }
+
+    .screen:not(.overlaid) > .actions {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      margin-block-start: calc(var(--tile-top-clearance) + var(--space-200));
+      order: -2;
+    }
+
+    .screen:not(.overlaid) > .stop-watching {
+      align-self: flex-start;
+      order: -1;
+    }
+  }
+
+  @media (pointer: coarse) {
+    @container (width < 17rem) and (9rem <= height < 17rem) {
+      .screen:not(.overlaid)
+        > .actions:has(:global(.tile-action[aria-expanded='true']))
+        > :global(.tile-action:not([aria-expanded='true'])) {
+        display: none;
+      }
+
+      .screen:not(.overlaid) > .volume,
+      .screen:not(.overlaid) > :global(.zoom-controls) {
+        box-sizing: border-box;
+        inline-size: auto;
+        inset-block-start: calc(var(--tile-top-clearance, 0px) + var(--space-200));
+        inset-inline: var(--space-200) calc(var(--space-300) + var(--target-hit));
+        margin: 0;
+        padding-block: 0;
+        position: absolute;
+      }
+    }
+  }
+
+  @media (pointer: coarse) {
+    @container (width <= 12rem) and (height >= 15rem) {
+      .screen:not(.overlaid) > .volume {
+        align-items: center;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        inset: auto;
+        margin: var(--space-100) var(--space-200) 0;
+        position: relative;
+      }
+
+      .volume > :global(.slider) {
+        grid-column: 1 / -1;
+      }
+    }
   }
 
   .placeholder :global(.avatar-root) {
@@ -583,6 +714,31 @@
     flex-direction: column;
   }
 
+  .native-tools {
+    display: contents;
+  }
+
+  @container (width < 17rem) {
+    .native-tools {
+      align-items: center;
+      display: flex;
+      flex: none;
+      gap: var(--space-100);
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+
+    .native-tools .actions {
+      flex: none;
+      order: -1;
+      position: static;
+    }
+
+    .native-tools .stop-watching {
+      flex: none;
+    }
+  }
+
   .overlaid .video {
     block-size: auto;
     flex: 1;
@@ -619,24 +775,35 @@
   .actions {
     display: flex;
     gap: var(--space-100);
-    inset: var(--space-200) var(--space-200) auto auto;
+    inset: calc(var(--tile-top-clearance, 0px) + var(--space-200)) var(--space-200) auto auto;
     opacity: 0;
     pointer-events: none;
     position: absolute;
     transition: opacity var(--motion-normal) var(--motion-easing-emphasized);
   }
 
-  .expanded .actions {
+  .header-tools .actions {
+    flex: 1 0 0;
+    grid-area: share;
+    justify-content: flex-end;
+    justify-self: end;
+    min-inline-size: max-content;
+    opacity: 1;
+    position: static;
+  }
+
+  .expanded .actions,
+  .tile:where(:fullscreen) .actions {
     inset-block-start: calc(var(--safe-top) + var(--space-200));
     inset-inline-end: calc(var(--safe-right) + var(--space-200));
     opacity: 1;
     pointer-events: auto;
   }
 
-  .actions:focus-within,
   .revealed .actions,
   .audible .actions,
-  .actions:has(:global([aria-pressed='true'], [aria-expanded='true'])) {
+  .tile .actions:focus-within,
+  .tile .actions:has(:global([aria-pressed='true'], [aria-expanded='true'])) {
     opacity: 1;
     pointer-events: auto;
   }
@@ -674,10 +841,19 @@
     display: flex;
     gap: var(--space-150);
     inline-size: min(14rem, calc(100% - var(--space-400)));
-    inset: calc(var(--space-200) + var(--control-height-300) + var(--space-100)) var(--space-200)
-      auto auto;
+    inset: calc(
+        var(--tile-top-clearance, 0px) + var(--space-200) + var(--control-height-300) +
+          var(--space-100)
+      )
+      var(--space-200) auto auto;
     padding: var(--space-150) var(--space-200);
     position: absolute;
+  }
+
+  .volume.detached {
+    box-sizing: border-box;
+    inline-size: 100%;
+    position: static;
   }
 
   .overlaid .volume {
@@ -685,6 +861,14 @@
     inline-size: auto;
     margin: var(--space-100) var(--space-200);
     position: static;
+  }
+
+  .tile.with-header-tools > :is(.volume, :global(.zoom-controls)) {
+    box-sizing: border-box;
+    inline-size: min(14rem, calc(100% - var(--space-400)));
+    inset: max(var(--space-200), var(--tile-top-clearance)) var(--space-200) auto auto;
+    margin: 0;
+    position: absolute;
   }
 
   .reading {
@@ -697,7 +881,8 @@
   }
 
   @supports not (color: color-mix(in srgb, black, white)) {
-    .tile {
+    .tile,
+    .header-tools {
       --tile-scrim: var(--call-tile-scrim);
     }
 

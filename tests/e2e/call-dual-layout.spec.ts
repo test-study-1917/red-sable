@@ -232,13 +232,19 @@ test('fullscreen hides the layout action, restores hosts and responds to resized
 }) => {
   await open(page);
   const before = await geometry(page);
-  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  const stage = page.getByRole('region', { name: 'Call', exact: true });
+  const toolbar = stage.locator('.top');
+  const expand = toolbar.getByRole('button', { name: 'Expand call view', exact: true });
+  const restore = toolbar.getByRole('button', { name: 'Restore call view', exact: true });
+  await stage.hover();
+  await expand.click();
   await expect(page.getByRole('button', { name: /Place chat/ })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await restore.click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(layout(page)).toHaveAttribute('data-call-layout', 'side-by-side');
   expect((await geometry(page)).call.width).toBeCloseTo(before.call.width, 0);
-  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await stage.hover();
+  await expand.click();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 700,
@@ -246,7 +252,8 @@ test('fullscreen hides the layout action, restores hosts and responds to resized
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await stage.hover();
+  await restore.click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(layout(page)).toHaveAttribute('data-call-layout', 'stacked');
 });

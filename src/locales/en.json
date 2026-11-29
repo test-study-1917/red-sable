@@ -4197,6 +4197,8 @@
     "focusView": "Focus view",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",
+    "expandCallView": "Expand call view",
+    "restoreCallView": "Restore call view",
     "resizeStage": "Resize call",
     "stackChat": "Place chat below call",
     "chatBeside": "Place chat beside call",

@@ -3,8 +3,8 @@
   import ColumnsIcon from 'phosphor-svelte/lib/ColumnsIcon';
   import RowsIcon from 'phosphor-svelte/lib/RowsIcon';
   import type { RoomCallLayoutState } from '../room/room-call-layout.svelte.js';
-  import CornersInIcon from 'phosphor-svelte/lib/CornersInIcon';
-  import CornersOutIcon from 'phosphor-svelte/lib/CornersOutIcon';
+  import BrowserIcon from 'phosphor-svelte/lib/BrowserIcon';
+  import BrowsersIcon from 'phosphor-svelte/lib/BrowsersIcon';
   import LockIcon from 'phosphor-svelte/lib/LockSimpleIcon';
   import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
   import MonitorArrowUpIcon from 'phosphor-svelte/lib/MonitorArrowUpIcon';
@@ -155,6 +155,12 @@
     featured.length > 0 || tiles.some((tile) => tile.source === 'screen' && tile.watching)
   );
 
+  let watching = $derived(tiles.some((tile) => tile.watching));
+  let nativeVideo = $derived(session.localVideo !== undefined || session.remoteVideo !== undefined);
+  let singleShare = $derived(featured.length === 1 && featured[0].watching);
+  let focusedShare = $derived(singleShare && !featured[0].participant.local);
+  let floating = $derived(!nativeVideo && singleShare);
+
   let noticeHeight = $state(0);
   let dockHeight = $state(0);
   let topHeight = $state(0);
@@ -194,9 +200,10 @@
   } as const;
 
   let stage = $state<HTMLElement>();
+  let top = $state<HTMLElement>();
   const fullscreen = callFullscreen(
     () => stage,
-    () => session.localVideo !== undefined || session.remoteVideo !== undefined
+    () => nativeVideo
   );
 
   let chromeVisible = $derived.by(() => {
@@ -265,13 +272,23 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
-  class={['stage', { resting: !chromeVisible, expanded: fullscreen.expanded }]}
+  class={[
+    'stage',
+    {
+      watching,
+      'web-share': watching && !nativeVideo,
+      'focused-share': focusedShare,
+      floating,
+      resting: !chromeVisible,
+      expanded: fullscreen.expanded,
+    },
+  ]}
   aria-label={i18n.t('call.title')}
   bind:this={stage}
-  style:--dock-height={chromeVisible && (roomLayout || busy)
+  style:--dock-height={(watching || chromeVisible) && (roomLayout || busy || watching)
     ? `${failed ? 0 : dockHeight}px`
     : undefined}
-  style:--overlay-dock-inset={chromeVisible && !roomLayout && !busy
+  style:--overlay-dock-inset={floating || (chromeVisible && !roomLayout && !busy && !watching)
     ? `max(0px, ${dockHeight}px - var(--space-300))`
     : undefined}
   style:--top-height="{topHeight}px"
@@ -287,125 +304,136 @@
   }}
   onfocusout={() => (chromeHeld = false)}
 >
-  <header class="top chrome" bind:clientHeight={topHeight}>
-    <p class="status" role="status">
-      {#if busy}
-        <Spinner small />
-      {:else}
-        <span class="live-dot {health}"></span>
-      {/if}
-      <span>{statusLabel}</span>
-      {#if session.startedAt !== null && !failed}
-        {@const startedAt = session.startedAt}
-        {@const durationLabel = i18n.t('call.duration')}
-        <Tooltip label={durationLabel}>
-          {#snippet trigger({ props })}
-            <span {...props} class="meta">
-              <TimerIcon aria-hidden="true" weight="bold" />
-              <span class="screen-reader-only">{durationLabel}</span>
-              {formatClockDuration(Math.max(0, Math.floor((now - startedAt) / 1000)))}
-            </span>
-          {/snippet}
-        </Tooltip>
-      {/if}
-      {#if ready && others > 0}
-        {@const othersLabel = i18n.t('call.others', { count: others })}
-        <Tooltip label={othersLabel}>
-          {#snippet trigger({ props })}
-            <span {...props} class="meta">
-              <UsersIcon aria-hidden="true" weight="bold" />
-              {others}
-              <span class="screen-reader-only">{othersLabel}</span>
-            </span>
-          {/snippet}
-        </Tooltip>
-      {/if}
-      {#if session.encryptsMedia && !failed}
-        {@const encryptedLabel = i18n.t('call.encrypted')}
-        <Tooltip label={encryptedLabel}>
-          {#snippet trigger({ props })}
-            <span {...props} class="encrypted">
-              <LockIcon aria-hidden="true" weight="bold" />
-              <span class="screen-reader-only">{encryptedLabel}</span>
-            </span>
-          {/snippet}
-        </Tooltip>
-      {/if}
-    </p>
-    <div class="top-actions">
-      {#if !failed && strip.length > 0}
-        {@const label = i18n.t(
-          participantsCollapsed ? 'call.expandParticipants' : 'call.collapseParticipants'
-        )}
-        <Tooltip {label}>
-          {#snippet trigger({ props })}
-            <IconButton
-              {...props}
-              variant="secondary"
-              size="small"
-              {label}
-              aria-expanded={!participantsCollapsed}
-              aria-controls={participantStripId}
-              onclick={() => (participantsCollapsed = !participantsCollapsed)}
-            >
-              <UsersIcon weight={participantsCollapsed ? 'regular' : 'fill'} />
-            </IconButton>
-          {/snippet}
-        </Tooltip>
-      {/if}
-      {#if canSpotlight}
-        <IconButton
-          variant="secondary"
-          size="small"
-          label={i18n.t(spotlight ? 'call.gridView' : 'call.focusView')}
-          onclick={toggleLayout}
-        >
-          {#if spotlight}
-            <SquaresFourIcon weight="fill" />
-          {:else}
-            <MonitorIcon weight="fill" />
-          {/if}
-        </IconButton>
-      {/if}
-      {#if roomLayout && !fullscreen.active}
-        {@const label = i18n.t(
-          roomLayout.horizontal
-            ? 'call.stackChat'
-            : roomLayout.wide
-              ? 'call.chatBeside'
-              : 'call.chatBesideUnavailable'
-        )}
-        <Tooltip {label}>
-          {#snippet trigger({ props })}
-            <IconButton
-              {...props}
-              variant="secondary"
-              size="small"
-              {label}
-              aria-disabled={!roomLayout.horizontal && !roomLayout.wide}
-              onclick={() => roomLayout?.toggle()}
-            >
-              {#if roomLayout.horizontal}<RowsIcon weight="bold" />{:else}<ColumnsIcon
-                  weight="bold"
-                />{/if}
-            </IconButton>
-          {/snippet}
-        </Tooltip>
-      {/if}
-      {#if fullscreen.available}
-        <IconButton
-          variant="secondary"
-          size="small"
-          label={i18n.t(fullscreen.active ? 'call.exitFullscreen' : 'call.fullscreen')}
-          onclick={fullscreen.toggle}
-        >
-          {#if fullscreen.active}
-            <CornersInIcon weight="bold" />
-          {:else}
-            <CornersOutIcon weight="bold" />
-          {/if}
-        </IconButton>
-      {/if}
+  <header
+    class="top chrome"
+    bind:this={top}
+    bind:clientHeight={topHeight}
+    style:--focused-share-width={focusedShare ? `${featuredWidth}px` : undefined}
+  >
+    <div class="top-center">
+      <p class="status" role="status">
+        {#if busy}
+          <Spinner small />
+        {:else}
+          <span class="live-dot {health}"></span>
+        {/if}
+        <span>{statusLabel}</span>
+        {#if session.startedAt !== null && !failed}
+          {@const startedAt = session.startedAt}
+          {@const durationLabel = i18n.t('call.duration')}
+          <Tooltip label={durationLabel}>
+            {#snippet trigger({ props })}
+              <span {...props} class="meta">
+                <TimerIcon aria-hidden="true" weight="bold" />
+                <span class="screen-reader-only">{durationLabel}</span>
+                {formatClockDuration(Math.max(0, Math.floor((now - startedAt) / 1000)))}
+              </span>
+            {/snippet}
+          </Tooltip>
+        {/if}
+        {#if ready && others > 0}
+          {@const othersLabel = i18n.t('call.others', { count: others })}
+          <Tooltip label={othersLabel}>
+            {#snippet trigger({ props })}
+              <span {...props} class="meta">
+                <UsersIcon aria-hidden="true" weight="bold" />
+                {others}
+                <span class="screen-reader-only">{othersLabel}</span>
+              </span>
+            {/snippet}
+          </Tooltip>
+        {/if}
+        {#if session.encryptsMedia && !failed}
+          {@const encryptedLabel = i18n.t('call.encrypted')}
+          <Tooltip label={encryptedLabel}>
+            {#snippet trigger({ props })}
+              <span {...props} class="encrypted">
+                <LockIcon aria-hidden="true" weight="bold" />
+                <span class="screen-reader-only">{encryptedLabel}</span>
+              </span>
+            {/snippet}
+          </Tooltip>
+        {/if}
+      </p>
+      <div class="top-actions">
+        {#if !failed && strip.length > 0}
+          {@const label = i18n.t(
+            participantsCollapsed ? 'call.expandParticipants' : 'call.collapseParticipants'
+          )}
+          <Tooltip {label}>
+            {#snippet trigger({ props })}
+              <IconButton
+                {...props}
+                variant="secondary"
+                size="small"
+                {label}
+                aria-expanded={!participantsCollapsed}
+                aria-controls={participantStripId}
+                onclick={() => (participantsCollapsed = !participantsCollapsed)}
+              >
+                <UsersIcon weight={participantsCollapsed ? 'regular' : 'fill'} />
+              </IconButton>
+            {/snippet}
+          </Tooltip>
+        {/if}
+        {#if canSpotlight}
+          <IconButton
+            variant="secondary"
+            size="small"
+            label={i18n.t(spotlight ? 'call.gridView' : 'call.focusView')}
+            onclick={toggleLayout}
+          >
+            {#if spotlight}
+              <SquaresFourIcon weight="fill" />
+            {:else}
+              <MonitorIcon weight="fill" />
+            {/if}
+          </IconButton>
+        {/if}
+        {#if roomLayout && !fullscreen.active}
+          {@const label = i18n.t(
+            roomLayout.horizontal
+              ? 'call.stackChat'
+              : roomLayout.wide
+                ? 'call.chatBeside'
+                : 'call.chatBesideUnavailable'
+          )}
+          <Tooltip {label}>
+            {#snippet trigger({ props })}
+              <IconButton
+                {...props}
+                variant="secondary"
+                size="small"
+                {label}
+                aria-disabled={!roomLayout.horizontal && !roomLayout.wide}
+                onclick={() => roomLayout?.toggle()}
+              >
+                {#if roomLayout.horizontal}<RowsIcon weight="bold" />{:else}<ColumnsIcon
+                    weight="bold"
+                  />{/if}
+              </IconButton>
+            {/snippet}
+          </Tooltip>
+        {/if}
+        {#if fullscreen.available}
+          {@const label = i18n.t(
+            fullscreen.active ? 'call.restoreCallView' : 'call.expandCallView'
+          )}
+          <IconButton
+            variant="secondary"
+            size="small"
+            {label}
+            title={label}
+            onclick={fullscreen.toggle}
+          >
+            {#if fullscreen.active}
+              <BrowsersIcon weight="bold" />
+            {:else}
+              <BrowserIcon weight="bold" />
+            {/if}
+          </IconButton>
+        {/if}
+      </div>
     </div>
   </header>
 
@@ -614,6 +642,7 @@
     onModerationOverlayChange={updateModerationOverlay}
     moderationPending={session.moderationPending}
     featured={large}
+    shareToolbar={large && focusedShare ? top : undefined}
     pinned={featured.length === 1 && featured[0].key === item.key}
     onPin={tiles.length > 1 && (item.source === 'camera' || item.watching)
       ? () => pin(item)
@@ -641,6 +670,10 @@
     min-width: 0;
     overflow: hidden;
     position: relative;
+  }
+
+  .stage.watching {
+    container: call-stage / size;
   }
 
   .stage.resting {
@@ -684,7 +717,8 @@
     inset: var(--safe-top) var(--safe-right) auto var(--safe-left);
   }
 
-  .top > * {
+  .top-center > *,
+  .top > :global(:where(.header-tools) button) {
     pointer-events: auto;
   }
 
@@ -796,8 +830,93 @@
     padding-block-start: calc(var(--top-height) + var(--space-200) + var(--notice-height));
   }
 
-  .resting .media:not(.with-notice) {
+  .floating .media {
+    padding-block-end: var(--space-300);
+  }
+
+  .floating .media:not(.with-notice),
+  .resting:not(.watching) .media:not(.with-notice) {
     padding-block-start: var(--space-300);
+  }
+
+  .top-center {
+    display: contents;
+  }
+
+  :is(.floating, .focused-share) .top {
+    gap: var(--space-100);
+    justify-content: center;
+    padding-block-start: var(--space-500);
+  }
+
+  .focused-share .top {
+    --stop-watching-min: max-content;
+  }
+
+  .focused-share .top-center {
+    align-items: center;
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--space-100);
+    grid-area: center;
+    justify-content: center;
+    max-inline-size: 100%;
+  }
+
+  @container call-stage (width >= 30rem) {
+    .focused-share .top {
+      box-sizing: border-box;
+      margin-inline-start: var(--space-300);
+      max-inline-size: var(--focused-share-width);
+    }
+  }
+
+  @container call-stage (width < 30rem) {
+    .focused-share .top {
+      --stop-watching-min: 0px;
+
+      display: grid;
+      grid-template-areas: 'center center' 'stop share';
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding-block-start: var(--space-200);
+    }
+
+    .floating.focused-share .media:not(.with-notice) .strip {
+      --strip-top-clearance: max(0px, calc(var(--top-height) - var(--space-300)));
+    }
+  }
+
+  :is(.floating, .focused-share) :is(.status, .top-actions) {
+    backdrop-filter: blur(0.75rem);
+    background: color-mix(in srgb, var(--bg-container) 88%, transparent);
+    box-shadow: var(--shadow-float);
+  }
+
+  :is(.floating, .focused-share) .top-actions {
+    border-radius: var(--radii-500);
+    padding: var(--space-050);
+  }
+
+  .floating .media:not(.with-notice) .featured > :global(.tile:not(.expanded, :fullscreen)) {
+    --tile-top-clearance: var(--top-height);
+  }
+
+  .web-share .media :global(.grid > .tile.screen),
+  .web-share .featured.several > :global(.tile.screen) {
+    aspect-ratio: 16 / 9;
+    min-block-size: 9rem;
+    min-inline-size: min(100%, 17rem);
+  }
+
+  .resting .chrome :global(*),
+  .resting :global(.tile.with-header-tools > :is(.volume, .zoom-controls) *) {
+    pointer-events: none;
+  }
+
+  .resting :global(.tile.with-header-tools > :is(.volume, .zoom-controls)) {
+    opacity: 0;
+    pointer-events: none;
   }
 
   .failed {
@@ -856,6 +975,13 @@
     place-content: center;
   }
 
+  .web-share .media :global(.grid),
+  .web-share .featured.several {
+    align-content: safe center;
+    align-items: center;
+    overflow-y: auto;
+  }
+
   .featured.several > :global(.tile) {
     aspect-ratio: 16 / 9;
     flex: none;
@@ -869,6 +995,7 @@
     gap: var(--space-200);
     list-style: none;
     margin: 0;
+    margin-block-start: var(--strip-top-clearance, 0);
     min-height: 0;
     overflow-y: auto;
     padding: 0;
@@ -891,18 +1018,29 @@
     scroll-snap-align: start;
   }
 
+  .web-share .strip > :global(.screen.video-on) {
+    min-block-size: var(--strip-screen-height, var(--column-screen-height, 9rem));
+  }
+
+  @media (pointer: coarse) {
+    .strip {
+      --column-screen-height: 15rem;
+    }
+  }
+
   @container (aspect-ratio < 1.1) {
     .focus {
       flex-direction: column;
     }
 
-    .focus:has(.strip) {
+    .focus:has(.strip:not([hidden])) {
       padding-block-end: var(--overlay-dock-inset, 0);
     }
 
     .strip {
       flex: 0 0 clamp(4.5rem, 22%, 8rem);
       flex-direction: row;
+      margin-block-start: 0;
       overflow: auto hidden;
       scroll-snap-type: x proximity;
     }
@@ -913,8 +1051,48 @@
       padding-inline-end: var(--space-800);
     }
 
+    .web-share .strip:has(> :global(.screen.video-on)) {
+      --strip-screen-height: 9rem;
+
+      flex-basis: var(--strip-screen-height);
+    }
+
     .strip > :global(.tile) {
       block-size: 100%;
+    }
+  }
+
+  @container call-stage (height < 22rem) and (width < 34rem) {
+    .web-share .focus {
+      flex-direction: row;
+    }
+
+    .web-share .focus:has(.strip:not([hidden])) {
+      padding-block-end: 0;
+    }
+
+    .web-share .strip {
+      flex: 0 0 4.5rem;
+      flex-direction: column;
+      margin-block: var(--strip-top-clearance, 0) var(--overlay-dock-inset, 0);
+      overflow: hidden auto;
+      scroll-snap-type: y proximity;
+    }
+
+    .web-share .strip > :global(.tile) {
+      block-size: auto;
+    }
+
+    .web-share .strip:global([data-overflow='true']) {
+      mask-image: linear-gradient(to bottom, black calc(100% - var(--space-700)), transparent);
+      padding-block-end: var(--space-700);
+      padding-inline-end: 0;
+    }
+
+    .web-share .strip:has(> :global(.screen.video-on)) {
+      --strip-screen-height: var(--column-screen-height, 9rem);
+
+      flex-basis: 50%;
     }
   }
 
