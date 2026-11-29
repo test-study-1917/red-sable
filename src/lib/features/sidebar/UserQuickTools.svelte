@@ -2,6 +2,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { i18n } from '#lib/i18n.js';
+  import type { InboxCounts } from '#src/generated/protocol';
   import { useCoreClient } from '#lib/core/context.js';
   import {
     defaultSettingsSection,
@@ -28,34 +29,32 @@
 
   let { mobile = false, compact = false, onNavigate }: Props = $props();
   const alertProviders = useAlertProviders();
-  const focusedCore = useCoreClient();
-  let focusedInboxCount = $state(0);
+  const core = useCoreClient();
+  let inboxCounts = $state.raw<InboxCounts | null>(null);
+  let showInboxBadge = $derived((inboxCounts?.replies ?? 0) + (inboxCounts?.mentions ?? 0) > 0);
   $effect(() => {
-    const account = focusedCore.session?.account_id;
-    if (!account) {
-      focusedInboxCount = 0;
-      return;
-    }
+    inboxCounts = null;
+    if (!core.session) return;
     let active = true;
     let serial = 0;
     async function refresh(): Promise<void> {
       const current = ++serial;
       try {
-        const response = await focusedCore.rpc.notifications.inbox({
+        const response = await core.rpc.notifications.inbox({
           filter: 'all',
           include_read: false,
           focused: true,
-          limit: 20000,
+          limit: 0,
           before_ts: null,
         });
         if (active && current === serial) {
-          focusedInboxCount = response.items.length;
+          inboxCounts = response.counts ?? null;
         }
       } catch (cause) {
         console.warn('[sable inbox bell] unread check failed', cause);
       }
     }
-    const stop = focusedCore.subscribeEvents((event) => {
+    const stop = core.subscribeEvents((event) => {
       if (event.type === 'inbox_changed') void refresh();
     });
     void refresh();
@@ -100,8 +99,11 @@
 
   /** The badge is decorative, so the count has to reach the accessible name. */
   function toolLabel(item: { href: string | null; label: string }): string {
-    if (item.href !== '/inbox' || focusedInboxCount === 0) return i18n.t(item.label);
-    return i18n.t('inbox.navLabel', { count: focusedInboxCount });
+    if (item.label !== 'nav.inbox' || !showInboxBadge || !inboxCounts) return i18n.t(item.label);
+    return i18n.t('inbox.navCounts', {
+      replies: inboxCounts.replies,
+      mentions: inboxCounts.mentions,
+    });
   }
 
   function isToolActive(href: string): boolean {
@@ -118,6 +120,12 @@
     return mobileTools.findIndex((item) => isToolActive(item.href));
   });
 </script>
+
+{#snippet inboxBadge(label: string)}
+  {#if label === 'nav.inbox' && showInboxBadge && inboxCounts}
+    <span class="inbox-count" aria-hidden="true">{inboxCounts.replies}/{inboxCounts.mentions}</span>
+  {/if}
+{/snippet}
 
 {#snippet roomSwitcher(toolClass: string, side: 'top' | 'right')}
   {#snippet switcherTrigger({ props }: { props: Record<string, unknown> })}
@@ -161,10 +169,7 @@
             <span class="mobile-icon" aria-hidden="true"
               ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
             >
-            {#if item.href === '/inbox'}
-              {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-                ></span>{/if}
-            {/if}
+            {@render inboxBadge(item.label)}
           </a>
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
         </div>
@@ -201,10 +206,7 @@
           <span class="tool-icon" aria-hidden="true"
             ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
           >
-          {#if item.href === '/inbox'}
-            {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-              ></span>{/if}
-          {/if}
+          {@render inboxBadge(item.label)}
         </a>
         <!-- eslint-enable svelte/no-navigation-without-resolve -->
       {/snippet}
@@ -238,10 +240,7 @@
             <span class="tool-icon" aria-hidden="true"
               ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
             >
-            {#if item.href === '/inbox'}
-              {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-                ></span>{/if}
-            {/if}
+            {@render inboxBadge(item.label)}
           </a>
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
         {/snippet}
@@ -252,16 +251,21 @@
 {/if}
 
 <style>
-  .sable-inbox-red-dot {
-    background: var(--supporter-red);
-    border-radius: 50%;
+  .inbox-count {
+    background: var(--crit-main);
+    border-radius: var(--radii-pill);
     box-shadow: 0 0 0 2px var(--surface-container);
-    height: 0.55rem;
-    inset-inline-end: 0.36rem;
+    color: var(--crit-on-main);
+    font-size: var(--font-size-small);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--font-weight-medium);
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    line-height: 1.1rem;
+    padding-inline: var(--space-100);
     pointer-events: none;
     position: absolute;
-    top: 0.36rem;
-    width: 0.55rem;
+    white-space: nowrap;
     z-index: 2;
   }
 

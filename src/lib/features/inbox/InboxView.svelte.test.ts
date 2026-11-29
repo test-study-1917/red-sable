@@ -104,12 +104,6 @@ test('keeps the notification filter while navigating tabs with the keyboard', as
   const user = userEvent.setup();
   screen.getByRole('tab', { name: 'Notifications' }).focus();
   await user.keyboard('{ArrowRight}');
-  expect(screen.getByRole('tab', { name: 'Bookmarks' })).toHaveFocus();
-  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions&tab=bookmarks', {
-    replace: true,
-    reset: false,
-  });
-  await user.keyboard('{ArrowRight}');
   expect(screen.getByRole('tab', { name: 'Invites' })).toHaveFocus();
   expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions&tab=invites', {
     replace: true,
@@ -127,19 +121,26 @@ test('shows the pending invite count on the invites tab', () => {
   expect(screen.getByRole('tab', { name: /Invites/ })).toHaveTextContent('2');
 });
 
-test('lands on the invites tab when only invites are waiting', () => {
+test('lands on all notifications when only invites are waiting', () => {
   roomList.rooms = [room, { ...room, room_id: '!a:example.org', state: 'invited' }];
   render(InboxViewHarness);
-  expect(screen.getByRole('tab', { name: /Invites/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Notifications' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
+  expect(screen.getByRole('button', { name: /^All$/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('lands on the invites tab ahead of notifications', () => {
+test('lands on the notifications tab with unread rooms and pending invites', () => {
   roomList.rooms = [
     withCounts({ ...room, unread: 1, notifying: 1, highlight: 1 }),
     { ...room, room_id: '!a:example.org', state: 'invited' },
   ];
   render(InboxViewHarness);
-  expect(screen.getByRole('tab', { name: /Invites/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Notifications' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
 });
 
 test('keeps an explicit tab over pending invites', () => {
@@ -152,7 +153,7 @@ test('keeps an explicit tab over pending invites', () => {
   );
 });
 
-test('a room behind the badge with nothing in the feed still gets a row', async () => {
+test('an ordinary room badge does not add a row to all notifications', async () => {
   roomList.rooms = [
     withCounts({
       ...room,
@@ -163,19 +164,8 @@ test('a room behind the badge with nothing in the feed still gets a row', async 
       notification: { room: null, default: 'all' },
     }),
   ];
-  Object.assign(roomList, {
-    badgeUnreadFor: () => ({ unread: 2, notifying: 2, highlight: 0, marked: false }),
-  });
   render(InboxViewHarness);
-  const user = userEvent.setup();
-
-  expect(await screen.findByText('2 unread notifications')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Mark Room as read' }));
-  expect(core.rpc.timeline.markRead).toHaveBeenCalledWith({
-    room_id: '!room:example.org',
-    event_id: null,
-    thread_root: null,
-    subscription: null,
-    fully_read: true,
-  });
+  expect(await screen.findByText('No unread replies or mentions.')).toBeInTheDocument();
+  expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Mark all as read' })).toBeDisabled();
 });

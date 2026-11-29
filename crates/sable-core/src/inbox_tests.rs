@@ -20,8 +20,8 @@ use wiremock::{
 };
 
 use super::{
-    Entry, InboxScope, MAX_ENTRIES, PreviewEmote, RoomReadState, UnreadScan, is_reply, is_unread,
-    merge, preview,
+    Entry, InboxScope, MAX_ENTRIES, PreviewEmote, RoomReadState, UnreadScan, is_unread, merge,
+    preview, reply_event_id,
 };
 use crate::{Core, api::notifications::InboxFilter, session::Session, store::MemorySessionStore};
 
@@ -874,6 +874,7 @@ fn entry(event: &str, ts: u64) -> Entry {
         undecryptable: false,
         thread_root: None,
         reply: false,
+        reply_to_own: None,
         kind: String::new(),
         target_event_id: None,
         reaction_key: None,
@@ -883,36 +884,24 @@ fn entry(event: &str, ts: u64) -> Entry {
 
 #[test]
 fn only_real_replies_count_as_replies() {
-    let event = |relation: serde_json::Value| {
-        Raw::<AnySyncTimelineEvent>::from_json_string(
-            json!({
-                "type": "m.room.message",
-                "event_id": "$e",
-                "sender": "@a:example.org",
-                "origin_server_ts": 1,
-                "content": { "msgtype": "m.text", "body": "hi", "m.relates_to": relation },
-            })
-            .to_string(),
-        )
-        .unwrap()
+    let is_reply = |relation: serde_json::Value| {
+        reply_event_id(&json!({ "m.relates_to": relation })).is_some()
     };
 
-    assert!(is_reply(&event(
-        json!({ "m.in_reply_to": { "event_id": "$p" } })
-    )));
-    assert!(!is_reply(&event(json!({
+    assert!(is_reply(json!({ "m.in_reply_to": { "event_id": "$p" } })));
+    assert!(!is_reply(json!({
         "rel_type": "m.thread",
         "event_id": "$root",
         "is_falling_back": true,
         "m.in_reply_to": { "event_id": "$p" },
-    }))));
-    assert!(is_reply(&event(json!({
+    })));
+    assert!(is_reply(json!({
         "rel_type": "m.thread",
         "event_id": "$root",
         "is_falling_back": false,
         "m.in_reply_to": { "event_id": "$p" },
-    }))));
-    assert!(!is_reply(&event(json!({}))));
+    })));
+    assert!(!is_reply(json!({})));
 }
 
 #[test]
@@ -1019,7 +1008,7 @@ async fn marking_a_notification_seen_wakes_the_inbox_persister() {
     assert!(stored.seen_notifications.is_empty());
 
     session
-        .mark_notifications_seen([event_id.to_owned()])
+        .mark_notifications_seen(Some(vec![event_id.to_owned()]))
         .await
         .unwrap();
     tokio::time::sleep(super::INBOX_FLUSH_INTERVAL * 2).await;
@@ -1155,14 +1144,11 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
         .await
         .unwrap();
 
-    let focused = InboxScope {
-        focused: true,
-        ..InboxScope::default()
-    };
-    let (items, _) = session
-        .inbox_notifications(InboxFilter::All, false, 30, None, focused)
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
         .await
         .unwrap();
+    let items = page.items;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].event_id, "$old");
     assert!(!items[0].read);
@@ -1199,16 +1185,116 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
     assert!(mentions.is_empty());
 
     session
-        .mark_notifications_seen([event_id!("$old").to_owned()])
+        .mark_notifications_seen(Some(vec![event_id!("$old").to_owned()]))
         .await
         .unwrap();
-    let (items, _) = session
-        .inbox_notifications(InboxFilter::All, true, 30, None, focused)
+    let page = session
+        .focused_inbox(InboxFilter::All, true, 30, None, InboxScope::default())
         .await
         .unwrap();
+    let items = page.items;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].event_id, "$old");
     assert!(items[0].read);
+}
+
+#[tokio::test]
+async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 8).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id())
+                .set_joined_members_count(3)
+                .set_unread_notifications_count(
+                    json!({ "notification_count": 8, "highlight_count": 8 }),
+                )
+                .add_state_event(factory.create(User::Alice, ruma::RoomVersionId::V11))
+                .add_state_event(factory.power_levels().set_users([(User::Alice, 100i32)])),
+        )
+        .await;
+    let mut original = message("$original", 100, None);
+    original["sender"] = json!(client.user_id().unwrap());
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*original$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(original))
+        .mount(server.server())
+        .await;
+    let mut reply = message("$reply", 400, client.user_id());
+    reply["content"]["m.relates_to"] = json!({
+        "rel_type": "m.thread", "event_id": "$root",
+        "m.in_reply_to": { "event_id": "$original" }
+    });
+    let reply = session
+        .inbox_entry(&room, &serde_json::from_value(reply).unwrap(), &[])
+        .await
+        .unwrap();
+    assert_eq!(reply.reply_to_own, Some(true));
+    let mut room_mention = message("$room-mention", 150, None);
+    room_mention["content"]["body"] = json!("@room please review");
+    room_mention["content"]["m.mentions"] = json!({ "room": true });
+    let room_mention = session
+        .inbox_entry(&room, &serde_json::from_value(room_mention).unwrap(), &[])
+        .await
+        .unwrap();
+    assert_eq!(room_mention.kind, "mention");
+
+    session
+        .record_inbox(
+            vec![
+                reply,
+                room_mention,
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention", 300)
+                },
+                Entry {
+                    kind: "keyword".to_owned(),
+                    ..entry("keyword", 200)
+                },
+                Entry {
+                    kind: "direct".to_owned(),
+                    ..entry("ordinary", 500)
+                },
+            ],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 2, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$reply", "$mention"]
+    );
+    assert!(page.has_more);
+    let counts = page.counts.unwrap();
+    assert_eq!(
+        (
+            counts.replies,
+            counts.mentions,
+            counts.threads,
+            counts.direct
+        ),
+        (1, 3, 1, false)
+    );
+    session.mark_notifications_seen(None).await.unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::Mentions, false, 0, None, InboxScope::default())
+        .await
+        .unwrap();
+    let counts = page.counts.unwrap();
+    assert_eq!((counts.replies, counts.mentions, counts.threads), (0, 0, 0));
+    assert_eq!(room.unread_notification_counts().notification_count, 8);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

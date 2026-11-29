@@ -13,7 +13,7 @@ import { hasUnread, type RoomUnread } from '#lib/rooms/unread.js';
 import type { UnreadCount } from '#lib/rooms/unread.js';
 
 export type NotificationFilter = InboxFilter;
-export type InboxTab = 'notifications' | 'bookmarks' | 'invites' | 'requests';
+export type InboxTab = 'notifications' | 'invites' | 'requests';
 
 export const NOTIFICATION_GROUP_LIMIT = 5;
 
@@ -27,7 +27,10 @@ export interface NotificationGroup {
   highlight: boolean;
 }
 
-export function groupNotifications(items: readonly InboxItemView[]): NotificationGroup[] {
+export function groupNotifications(
+  items: readonly InboxItemView[],
+  itemLimit = NOTIFICATION_GROUP_LIMIT
+): NotificationGroup[] {
   const rooms = new Map<string, InboxItemView[]>();
   for (const item of [...items].sort((left, right) => right.ts - left.ts)) {
     const group = rooms.get(item.room_id) ?? [];
@@ -37,8 +40,8 @@ export function groupNotifications(items: readonly InboxItemView[]): Notificatio
   return [...rooms].map(([roomId, entries]) => ({
     roomId,
     latest: entries[0],
-    items: entries.slice(0, NOTIFICATION_GROUP_LIMIT),
-    hasMore: entries.length > NOTIFICATION_GROUP_LIMIT,
+    items: entries.slice(0, itemLimit),
+    hasMore: entries.length > itemLimit,
     firstEventId: entries[entries.length - 1].event_id,
     read: entries.every((item) => item.read),
     highlight: entries.some((item) => item.highlight),
@@ -49,16 +52,15 @@ export function parseInboxTab(
   value: string | null,
   fallback: InboxTab = 'notifications'
 ): InboxTab {
-  return value === 'notifications' ||
-    value === 'bookmarks' ||
-    value === 'invites' ||
-    value === 'requests'
+  return value === 'notifications' || value === 'invites' || value === 'requests'
     ? value
     : fallback;
 }
 
 export function parseFilter(value: string | null): NotificationFilter {
-  return value === 'mentions' || value === 'direct' || value === 'threads' ? value : 'all';
+  return value === 'replies' || value === 'mentions' || value === 'direct' || value === 'threads'
+    ? value
+    : 'all';
 }
 
 export function notificationCount(counts: UnreadCount): number {
@@ -76,6 +78,7 @@ function matchesFilter(
       return room.is_direct && pending;
     case 'mentions':
       return counts.highlight > 0;
+    case 'replies':
     case 'threads':
       return false;
     default:

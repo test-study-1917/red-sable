@@ -59,3 +59,13 @@ test('a reply recorded before replies were tracked is read from the loaded messa
   });
   expect(container.textContent.trim()).toBe('Replied to you');
 });
+
+test('shows the actual thread title alongside the reason in the inbox', () => {
+  loaded.set('$titled-thread', { forum_title: 'Release schedule' });
+  render(NotificationReason, {
+    item: item({ kind: 'reply', thread_root: '$titled-thread' }),
+    focused: true,
+  });
+  expect(screen.getByText('Release schedule')).toBeInTheDocument();
+  expect(screen.getByText('Replied to you')).toBeInTheDocument();
+});

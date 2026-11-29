@@ -153,7 +153,7 @@ test.describe('on a pristine account', () => {
     const row = inbox.getByRole('listitem').filter({ hasText: roomName });
     await expect(row).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
 
-    await inbox.getByRole('button', { name: 'Mentions' }).click();
+    await inbox.getByRole('button', { name: /^Mentions/ }).click();
     await expect(page).toHaveURL(/\?filter=mentions$/);
     await expect(row).toBeVisible();
 
@@ -181,7 +181,9 @@ test.describe('on a pristine account', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await app.openRooms();
 
-    await expect(page.getByRole('link', { name: 'Inbox, 2 waiting' }).first()).toBeVisible({
+    await expect(
+      page.getByRole('link', { name: 'Inbox, 0 unread replies and 1 unread mentions' }).first()
+    ).toBeVisible({
       timeout: COLD_BOOT_TIMEOUT,
     });
     const rooms = page.locator('a[href="/rooms"]').first();

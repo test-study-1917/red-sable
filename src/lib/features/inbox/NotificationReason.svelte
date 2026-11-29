@@ -6,29 +6,52 @@
   import type { ClassValue } from 'svelte/elements';
 
   import { useEventItems } from '#lib/features/room/messages/event-items.svelte.js';
+  import { replyPreviewBody } from '#lib/features/room/messages/reply-preview.js';
   import { i18n } from '#lib/i18n.js';
 
-  let { item, class: className }: { item: InboxItemView; class?: ClassValue } = $props();
+  let {
+    item,
+    class: className,
+    focused = false,
+  }: {
+    item: InboxItemView;
+    class?: ClassValue;
+    focused?: boolean;
+  } = $props();
   const eventItems = useEventItems();
 
   let reply = $derived(
-    item.reply || (eventItems.get(item.room_id, item.event_id)?.in_reply_to ?? null) !== null
+    focused
+      ? item.kind === 'reply'
+      : item.reply || (eventItems.get(item.room_id, item.event_id)?.in_reply_to ?? null) !== null
   );
+  let threadTitle = $derived.by(() => {
+    if (!focused || !item.thread_root) return '';
+    const root = eventItems.get(item.room_id, item.thread_root);
+    return root
+      ? (root.forum_title ?? replyPreviewBody(root.content)).replace(/\s+/g, ' ').trim()
+      : '';
+  });
 </script>
 
-{#if reply || item.highlight || item.thread_root}
+{#if reply || (!focused && item.highlight) || item.thread_root}
   <p class={['reason', className]}>
     {#if reply}
       <span
         ><ArrowBendUpLeftIcon class="mirror-rtl" aria-hidden="true" />{i18n.t(
-          item.highlight ? 'inbox.repliedToYou' : 'inbox.reply'
+          focused || item.highlight ? 'inbox.repliedToYou' : 'inbox.reply'
         )}</span
       >
-    {:else if item.highlight}
+    {:else if !focused && item.highlight}
       <span><AtIcon aria-hidden="true" />{i18n.t('inbox.mention')}</span>
     {/if}
     {#if item.thread_root}
-      <span><ThreadIcon aria-hidden="true" />{i18n.t('inbox.inThread')}</span>
+      <span class="thread">
+        <ThreadIcon aria-hidden="true" />
+        <span class="thread-title" title={threadTitle || undefined}>
+          {threadTitle || i18n.t('inbox.inThread')}
+        </span>
+      </span>
     {/if}
   </p>
 {/if}
@@ -47,5 +70,22 @@
     align-items: center;
     display: inline-flex;
     gap: var(--space-100);
+  }
+
+  .thread {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .thread :global(svg) {
+    flex: none;
+  }
+
+  .thread-title {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

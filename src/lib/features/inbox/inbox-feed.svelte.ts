@@ -1,4 +1,4 @@
-import type { InboxFilter, InboxItemView, Rpc } from '#src/generated/protocol';
+import type { InboxCounts, InboxFilter, InboxItemView, Rpc } from '#src/generated/protocol';
 import { SvelteSet } from 'svelte/reactivity';
 import { NOTIFICATION_GROUP_LIMIT } from './inbox';
 
@@ -6,6 +6,7 @@ export type InboxFeedCommands = Pick<Rpc['notifications'], 'inbox' | 'backfillIn
 
 export class InboxFeed {
   items = $state.raw<InboxItemView[]>([]);
+  counts = $state.raw<InboxCounts>({ replies: 0, mentions: 0, threads: 0, direct: false });
   hasMore = $state(false);
   loaded = $state(false);
   backfilling = $state(false);
@@ -22,14 +23,16 @@ export class InboxFeed {
   /** A feed for `roomId` counts `limit` in events instead of rooms. */
   constructor(
     private readonly commands: InboxFeedCommands,
-    private readonly roomId: string | null = null
+    private readonly roomId: string | null = null,
+    private readonly focused = false
   ) {}
 
   async load(filter: InboxFilter, includeRead: boolean, limit: number, query = ''): Promise<void> {
     if (this.#disposed) return;
     const revision = ++this.#revision;
     try {
-      let queryLimit = this.roomId === null ? limit * NOTIFICATION_GROUP_LIMIT : limit;
+      let queryLimit =
+        this.roomId === null && !this.focused ? limit * NOTIFICATION_GROUP_LIMIT : limit;
       for (;;) {
         const page = await this.commands.inbox({
           filter,
@@ -38,11 +41,13 @@ export class InboxFeed {
           before_ts: null,
           room_id: this.roomId,
           query: query === '' ? null : query,
+          ...(this.focused ? { focused: true } : {}),
         });
         if (revision !== this.#revision) return;
-        if (this.roomId !== null) {
+        if (this.roomId !== null || this.focused) {
           this.items = page.items;
           this.hasMore = page.has_more;
+          if (page.counts) this.counts = page.counts;
           break;
         }
         const groups = new SvelteSet(page.items.map((item) => item.room_id)).size;

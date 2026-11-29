@@ -549,7 +549,14 @@ export type ImageSourcePackView = {
 
 export type ImageUsageView = "emoticon" | "sticker";
 
-export type InboxFilter = "all" | "mentions" | "direct" | "threads";
+export type InboxCounts = {
+	replies: number,
+	mentions: number,
+	threads: number,
+	direct: boolean,
+};
+
+export type InboxFilter = "all" | "replies" | "mentions" | "direct" | "threads";
 
 export type InboxItemView = {
 	room_id: string,
@@ -3314,6 +3321,7 @@ export type Rpc = {
 }) => Promise<{
 	items: InboxItemView[],
 	has_more: boolean,
+	counts?: InboxCounts | null,
 }>;
     backfillInbox: (params: {
 	include_read: boolean,
@@ -3328,6 +3336,7 @@ export type Rpc = {
     markNotificationsSeen: (params: {
 	event_ids: string[],
 }) => Promise<null>;
+    markAllNotificationsSeen: (params?: Record<string, never>) => Promise<null>;
     setOptions: (params: {
 	enabled: boolean,
 	content: boolean,
@@ -4239,6 +4248,7 @@ export type RpcMethods = {
   'notifications.backfill_inbox': Rpc['notifications']['backfillInbox'];
   'notifications.mark_notification_seen': Rpc['notifications']['markNotificationSeen'];
   'notifications.mark_notifications_seen': Rpc['notifications']['markNotificationsSeen'];
+  'notifications.mark_all_notifications_seen': Rpc['notifications']['markAllNotificationsSeen'];
   'notifications.set_options': Rpc['notifications']['setOptions'];
   'notifications.push_rules': Rpc['notifications']['pushRules'];
   'notifications.set_push_rule_enabled': Rpc['notifications']['setPushRuleEnabled'];
@@ -4616,6 +4626,7 @@ export function createRpc(call: RpcCall): Rpc {
       backfillInbox: (params) => call('notifications.backfill_inbox', params) as ReturnType<Rpc['notifications']['backfillInbox']>,
       markNotificationSeen: (params) => call('notifications.mark_notification_seen', params) as ReturnType<Rpc['notifications']['markNotificationSeen']>,
       markNotificationsSeen: (params) => call('notifications.mark_notifications_seen', params) as ReturnType<Rpc['notifications']['markNotificationsSeen']>,
+      markAllNotificationsSeen: (params = {}) => call('notifications.mark_all_notifications_seen', params) as ReturnType<Rpc['notifications']['markAllNotificationsSeen']>,
       setOptions: (params) => call('notifications.set_options', params) as ReturnType<Rpc['notifications']['setOptions']>,
       pushRules: (params = {}) => call('notifications.push_rules', params) as ReturnType<Rpc['notifications']['pushRules']>,
       setPushRuleEnabled: (params) => call('notifications.set_push_rule_enabled', params) as ReturnType<Rpc['notifications']['setPushRuleEnabled']>,

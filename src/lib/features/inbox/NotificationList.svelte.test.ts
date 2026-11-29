@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import { render } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest';
-import type { InboxItemView, RoomListItemView } from '#src/generated/protocol';
+import type { InboxItemView, RoomListItemView, Rpc } from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
@@ -24,9 +24,13 @@ import { setPreference } from '#lib/settings/preferences.svelte.js';
 import NotificationList from './NotificationList.svelte';
 
 const roomList = new RoomList(core as unknown as CoreClient);
-const inbox = vi.fn(() => Promise.resolve({ items: [] as InboxItemView[], has_more: false }));
+const inbox = vi.fn<Rpc['notifications']['inbox']>(() =>
+  Promise.resolve({ items: [], has_more: false })
+);
+const markAllNotificationsSeen = vi.fn(() => Promise.resolve(null));
 Object.assign(core.rpc.notifications, {
   inbox,
+  markAllNotificationsSeen,
   backfillInbox: vi.fn(() => Promise.resolve({ recorded: 0, has_more: false })),
 });
 
@@ -49,8 +53,71 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(() => {
-  inbox.mockClear();
+  inbox.mockReset();
+  inbox.mockResolvedValue({ items: [], has_more: false });
   roomList.rooms = [room('!a:example.org'), room('!b:example.org')];
+});
+
+test('sorts by time initially, groups by room on demand and shows exact unread counts', async () => {
+  const mention = {
+    room_id: '!a:example.org',
+    event_id: '$mention',
+    ts: 300,
+    sender: '@bob:example.org',
+    sender_name: 'Bob',
+    body: 'Before @room after',
+    emotes: [],
+    kind: 'mention',
+    jump_event_id: '$mention',
+    reaction_key: null,
+    keyword: null,
+    highlight: true,
+    is_direct: false,
+    encrypted: false,
+    read: false,
+    thread_root: null,
+    reply: false,
+  } satisfies InboxItemView;
+  inbox.mockResolvedValue({
+    items: [
+      mention,
+      {
+        ...mention,
+        event_id: '$reply',
+        ts: 200,
+        room_id: '!b:example.org',
+        kind: 'reply',
+        reply: true,
+      },
+      {
+        ...mention,
+        event_id: '$keyword',
+        ts: 100,
+        body: 'See the release notes',
+        kind: 'keyword',
+        keyword: 'release',
+      },
+    ],
+    has_more: false,
+    counts: { replies: 1, mentions: 2, threads: 1, direct: true },
+  });
+  render(NotificationList, { filter: 'all', onFilter: vi.fn() });
+  const filters = within(screen.getByRole('group', { name: 'Filter notifications' }));
+  await screen.findByRole('button', { name: 'All 3' });
+  expect(
+    filters.getAllByRole('button').map((button) => button.textContent?.trim().replace(/\s+/g, ' '))
+  ).toEqual(['All 3', 'Replies 1', 'Mentions 2', 'Threads 1', 'DMs Unread']);
+  expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('!b:example.org');
+  await fireEvent.click(screen.getByRole('button', { name: 'Group by room' }));
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('release notes');
+  await waitFor(() =>
+    expect(screen.getByText('release', { selector: 'mark' })).toBeInTheDocument()
+  );
+  await fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
+  expect(markAllNotificationsSeen).toHaveBeenCalledWith({});
+  expect(core.rpc.timeline.markRead).not.toHaveBeenCalled();
 });
 
 test('does not reload the feed when the room list only reorders', async () => {
@@ -100,7 +167,7 @@ test.each([
           sender_name: 'Bob',
           body: 'hi :blob:',
           emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob' }],
-          kind: 'direct',
+          kind: 'mention',
           jump_event_id: '$e',
           reaction_key: null,
           keyword: null,

@@ -38,6 +38,7 @@ domain! {
     backfill_inbox,
     mark_notification_seen,
     mark_notifications_seen,
+    mark_all_notifications_seen,
     set_options,
     push_rules,
     set_push_rule_enabled,
@@ -51,6 +52,7 @@ domain! {
 #[serde(rename_all = "snake_case")]
 pub enum InboxFilter {
     All,
+    Replies,
     Mentions,
     Direct,
     Threads,
@@ -444,34 +446,59 @@ pub struct InboxParams {
 pub struct InboxOk {
     pub items: Vec<InboxItemView>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    pub counts: Option<InboxCounts>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct InboxCounts {
+    pub replies: u32,
+    pub mentions: u32,
+    pub threads: u32,
+    pub direct: bool,
 }
 
 impl SessionHandler for InboxParams {
     type Ok = InboxOk;
 
     async fn run(self, session: &SignedIn) -> Result<InboxOk, RpcError> {
-        let (items, has_more) = session
-            .inbox_notifications(
-                self.filter,
-                self.include_read,
-                self.limit,
-                self.before_ts,
-                crate::inbox::InboxScope {
-                    room_id: self.room_id.as_deref(),
-                    query: self.query.as_deref(),
-                    focused: self.focused,
-                },
-            )
-            .await?;
+        let scope = crate::inbox::InboxScope {
+            room_id: self.room_id.as_deref(),
+            query: self.query.as_deref(),
+        };
+        let mut page = if self.focused {
+            session
+                .focused_inbox(
+                    self.filter,
+                    self.include_read,
+                    self.limit,
+                    self.before_ts,
+                    scope,
+                )
+                .await?
+        } else {
+            let (items, has_more) = session
+                .inbox_notifications(
+                    self.filter,
+                    self.include_read,
+                    self.limit,
+                    self.before_ts,
+                    scope,
+                )
+                .await?;
+            InboxOk {
+                items,
+                has_more,
+                counts: None,
+            }
+        };
         let nicknames = session.core().nicknames();
-        let items = items
-            .into_iter()
-            .map(|mut item| {
-                nicknames.apply_inbox(&mut item);
-                item
-            })
-            .collect();
-        Ok(InboxOk { items, has_more })
+        for item in &mut page.items {
+            nicknames.apply_inbox(item);
+        }
+        Ok(page)
     }
 }
 
@@ -514,7 +541,9 @@ impl SessionHandler for MarkNotificationSeenParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
-        session.mark_notifications_seen([self.event_id]).await
+        session
+            .mark_notifications_seen(Some(vec![self.event_id]))
+            .await
     }
 }
 
@@ -529,7 +558,19 @@ impl SessionHandler for MarkNotificationsSeenParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
-        session.mark_notifications_seen(self.event_ids).await
+        session.mark_notifications_seen(Some(self.event_ids)).await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct MarkAllNotificationsSeenParams {}
+
+impl SessionHandler for MarkAllNotificationsSeenParams {
+    type Ok = ();
+
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.mark_notifications_seen(None).await
     }
 }
 
