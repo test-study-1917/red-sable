@@ -86,6 +86,42 @@ function playSharedScreen(video: HTMLVideoElement): MediaStream {
   return stream;
 }
 
+test.for([
+  { width: 1600, height: 500, count: 1, columns: 1 },
+  { width: 1600, height: 900, count: 2, columns: 2 },
+  { width: 400, height: 900, count: 2, columns: 1 },
+  { width: 1600, height: 900, count: 9, columns: 3 },
+])(
+  'lays out $count call tiles at $width×$height in $columns columns',
+  async ({ width, height, count, columns }) => {
+    const session = activeCall({ native: false });
+    session.transport.self = undefined;
+    session.transport.participants = Array.from({ length: count }, (_, index) => ({
+      identity: `guest-${index}`,
+      microphone: { id: `microphone-${index}`, muted: false, subscribed: true },
+    }));
+    const screen = await renderCall(session);
+    screen.container.style.width = `${width}px`;
+    screen.container.style.height = `${height}px`;
+    const grid = screen.container.querySelector('.grid');
+    if (!grid) throw new Error('Call grid not rendered');
+    const tiles = [...grid.querySelectorAll('.tile')];
+    expect(tiles).toHaveLength(count);
+    await expect
+      .poll(() => {
+        const bounds = tiles.map((tile) => tile.getBoundingClientRect());
+        if (bounds.some((box) => box.width === 0)) return 0;
+        return bounds.filter((box) => Math.abs(box.top - bounds[0].top) < 1).length;
+      })
+      .toBe(columns);
+    if (count === 1) {
+      const { width: tileWidth, height: tileHeight } = tiles[0].getBoundingClientRect();
+      expect(tileHeight).toBeCloseTo(grid.getBoundingClientRect().height, 0);
+      expect(tileWidth / tileHeight).toBeCloseTo(16 / 9);
+    }
+  }
+);
+
 test('the wrapped controls dock floats inside the stage without reserving space below the video', async () => {
   await page.viewport(402, 874);
   const screen = await renderCall();

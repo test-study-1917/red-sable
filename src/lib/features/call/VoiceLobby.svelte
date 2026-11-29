@@ -13,7 +13,6 @@
   import CallControls from './CallControls.svelte';
   import CallTileGrid from './CallTileGrid.svelte';
   import LobbyTile from './LobbyTile.svelte';
-  import { bestGrid, GRID_GAP_PX, NARROW_STAGE_PX } from './call-layout';
   import { DEVICE_PREFERENCE } from './devices';
   import { numberedName, participantKeys } from './participant-keys.js';
   import type { CallMedia } from './call-session.svelte.js';
@@ -60,13 +59,6 @@
   );
   let otherKeys = $derived(participantKeys(others.map((person) => person.userId)));
   let alone = $derived(others.length === 0);
-
-  let mediaWidth = $state(0);
-  let mediaHeight = $state(0);
-  let aspect = $derived(mediaWidth > 0 && mediaWidth < NARROW_STAGE_PX ? 1 : 16 / 9);
-  let grid = $derived(
-    bestGrid(alone ? 1 : others.length + 1, mediaWidth, mediaHeight, GRID_GAP_PX, aspect)
-  );
 
   let stream = $state.raw<MediaStream | undefined>(undefined);
   let cameraFailed = $state(false);
@@ -192,14 +184,9 @@
     </p>
   </header>
 
-  <div class="media" style:--tile-aspect={aspect}>
+  <div class="media">
     {#if canJoin}
-      <CallTileGrid
-        {alone}
-        tileWidth={grid.width}
-        bind:width={mediaWidth}
-        bind:height={mediaHeight}
-      >
+      <CallTileGrid {alone} count={others.length + (self ? 1 : 0)}>
         {#if self}
           <LobbyTile
             name={self.name}

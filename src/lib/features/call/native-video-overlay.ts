@@ -1,5 +1,6 @@
 import { on } from 'svelte/events';
 
+import { refreshMeasuredCallGrid } from './call-layout';
 import type { CallVideoOverlay } from './call-transport';
 import { ignoreError } from './call-transport';
 
@@ -17,6 +18,8 @@ export function nativeVideoSlot(overlay: CallVideoOverlay): (slot: HTMLElement) 
 
     const report = (): void => {
       if (document.visibilityState !== 'visible') return;
+      // This frame can run before the legacy grid's ResizeObserver callback.
+      refreshMeasuredCallGrid(slot);
       const rect = slot.getBoundingClientRect();
       if (hidden(slot, rect)) {
         if (placed === '') return;

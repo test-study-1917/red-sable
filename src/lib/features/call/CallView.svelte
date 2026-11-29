@@ -39,11 +39,10 @@
   import CallParticipantTile from './CallParticipantTile.svelte';
   import CallTileGrid from './CallTileGrid.svelte';
   import {
-    bestGrid,
     callTiles,
     presentParticipants,
     GRID_GAP_PX,
-    NARROW_STAGE_PX,
+    sizeCallGrid,
     featuredTiles,
     togglePin,
     type CallTile,
@@ -164,15 +163,7 @@
   let noticeHeight = $state(0);
   let dockHeight = $state(0);
   let topHeight = $state(0);
-  let mediaWidth = $state(0);
-  let mediaHeight = $state(0);
-  let aspect = $derived(mediaWidth > 0 && mediaWidth < NARROW_STAGE_PX ? 1 : 16 / 9);
-  let grid = $derived(bestGrid(tiles.length, mediaWidth, mediaHeight, GRID_GAP_PX, aspect));
   let featuredWidth = $state(0);
-  let featuredHeight = $state(0);
-  let featuredGrid = $derived(
-    bestGrid(featured.length, featuredWidth, featuredHeight, GRID_GAP_PX, 16 / 9)
-  );
 
   function pin(tile: CallTile): void {
     session.layout = togglePin(tiles, featured, tile);
@@ -535,7 +526,6 @@
 
   <div
     class={['media', { 'with-notice': noticeHeight > 0 }]}
-    style:--tile-aspect={aspect}
     style:--notice-height="{noticeHeight}px"
   >
     {#if session.failure}
@@ -564,8 +554,8 @@
         <ul
           class={['featured', { several: featured.length > 1 }]}
           bind:clientWidth={featuredWidth}
-          bind:clientHeight={featuredHeight}
-          style:--tile-width="{Math.floor(featuredGrid.width)}px"
+          {@attach (node) =>
+            featured.length > 1 ? sizeCallGrid(node, featured.length) : undefined}
           style:--grid-gap="{GRID_GAP_PX}px"
         >
           {#each featured as item (item.key)}
@@ -587,12 +577,7 @@
         {/if}
       </div>
     {:else}
-      <CallTileGrid
-        {alone}
-        tileWidth={grid.width}
-        bind:width={mediaWidth}
-        bind:height={mediaHeight}
-      >
+      <CallTileGrid {alone} count={tiles.length}>
         {#each tiles as item (item.key)}
           {@render tile(item, false)}
         {/each}
@@ -970,6 +955,7 @@
   }
 
   .featured.several {
+    container-type: size;
     flex-wrap: wrap;
     gap: var(--grid-gap);
     place-content: center;
@@ -985,7 +971,7 @@
   .featured.several > :global(.tile) {
     aspect-ratio: 16 / 9;
     flex: none;
-    inline-size: var(--tile-width);
+    inline-size: var(--wide-tile-width, 0);
   }
 
   .strip {
