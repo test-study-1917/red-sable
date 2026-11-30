@@ -118,7 +118,7 @@ async fn test_the_crawl_resumes_from_the_checkpoint_it_persisted() {
 }
 
 #[async_test]
-async fn test_chinese_search_survives_a_reopen() {
+async fn test_chinese_search_survives_a_reopen_with_an_old_crawl_checkpoint() {
     let directory = tempfile::tempdir().unwrap();
     let room = room_id!("!chinese:localhost").to_owned();
     {
@@ -136,11 +136,22 @@ async fn test_chinese_search_survives_a_reopen() {
                 Vec::new(),
             ),
         );
+        let checkpoint = serde_json::json!({
+            "version": 4,
+            "rooms": { (room.as_str()): { "token": null, "reached_start": true } }
+        });
+        index
+            .store()
+            .set_meta("crawl", serde_json::to_vec(&checkpoint).unwrap())
+            .await
+            .unwrap();
     }
 
     let index = MessageIndex::with_store(
         crate::search::store::Store::open_account(&store_id(&directory)).await,
     );
+    let crawl = crate::search::persist::load_crawl(index.store()).await;
+    assert!(crawl.rooms.is_empty());
     let hits = index
         .search_pinned(
             "搜索",

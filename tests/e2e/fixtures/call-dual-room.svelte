@@ -111,6 +111,8 @@
     avatar_url: null,
     canonical_alias: null,
     space_children: [],
+    can_manage_children: false,
+    group_members: [],
     call_participants: [],
     screen_sharers: [],
     counts: { unread: 0, notifying: 0, highlight: 0, marked: false },

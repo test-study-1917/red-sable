@@ -35,8 +35,8 @@ test('bookmarking a message surfaces it in the inbox and opens the event', async
 
   await page.getByRole('link', { name: 'Inbox' }).click();
   await expect(page).toHaveURL(/\/inbox$/);
-  await page.getByRole('link', { name: 'Bookmarks', exact: true }).click();
-  await expect(page).toHaveURL(/\/bookmarks$/);
+  await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
+  await expect(page).toHaveURL(/\/inbox\?tab=bookmarks$/);
   const bookmarks = page.getByRole('region', { name: 'Bookmarks' });
   const row = bookmarks.getByRole('listitem').filter({ hasText: roomName });
   await expect(row).toBeVisible({ timeout: 15_000 });
@@ -68,8 +68,8 @@ test('removing a bookmark from the inbox takes it out of the list', async ({
 
   await page.getByRole('link', { name: 'Inbox' }).click();
   await expect(page).toHaveURL(/\/inbox$/);
-  await page.getByRole('link', { name: 'Bookmarks', exact: true }).click();
-  await expect(page).toHaveURL(/\/bookmarks$/);
+  await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
+  await expect(page).toHaveURL(/\/inbox\?tab=bookmarks$/);
   const bookmarks = page.getByRole('region', { name: 'Bookmarks' });
   const row = bookmarks.getByRole('listitem').filter({ hasText: roomName });
   await expect(row).toBeVisible({ timeout: 15_000 });

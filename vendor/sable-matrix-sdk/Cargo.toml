@@ -117,20 +117,20 @@ wiremock = { version = "0.6.5", default-features = false }
 zeroize = "1.9.2"
 zxcvbn = { version = "3.1.1", default-features = false }
 
-matrix-sdk = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0", default-features = false }
-matrix-sdk-base = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-common = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-contentscanner = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-crypto = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-ffi-macros = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.7.0" }
-matrix-sdk-indexeddb = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0", default-features = false }
-matrix-sdk-qrcode = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-sqlite = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0", default-features = false }
-matrix-sdk-store-encryption = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-test = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-test-utils = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
-matrix-sdk-ui = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0", default-features = false }
-matrix-sdk-search = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "7614a19dd8fcde9355815d2d00be07c8777c6d57", version = "0.20.0" }
+matrix-sdk = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0", default-features = false }
+matrix-sdk-base = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-common = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-contentscanner = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-crypto = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-ffi-macros = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.7.0" }
+matrix-sdk-indexeddb = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0", default-features = false }
+matrix-sdk-qrcode = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-sqlite = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0", default-features = false }
+matrix-sdk-store-encryption = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-test = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-test-utils = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
+matrix-sdk-ui = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0", default-features = false }
+matrix-sdk-search = { git = "https://git.sable.moe/SableClient/matrix-rust-sdk", rev = "1a20e6c360de1ec6ed9cb4ec8cbc7a9cb82aeb07", version = "0.20.0" }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn"

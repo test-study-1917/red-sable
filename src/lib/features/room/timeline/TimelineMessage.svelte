@@ -86,6 +86,7 @@
     onVotePoll,
     onEndPoll,
     events,
+    replyTarget: fetchedReply = null,
     onMenuOpenChange,
     placeholder = false,
     placeholderCharacters = 35,
@@ -139,9 +140,10 @@
   }));
   let replyPreviewHeight = $state(0);
   let replyTarget = $derived(
-    item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? null) : null
+    item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? fetchedReply) : null
   );
   let replySender = $derived(item.in_reply_to?.sender ?? replyTarget?.sender ?? null);
+  let replyToMe = $derived(!item.is_own && currentUserId !== null && replySender === currentUserId);
   let shieldShown = $derived(
     item.shield !== null && (item.shield.critical || !preferences.hideMessageShields)
   );
@@ -344,7 +346,9 @@
         persona: sender.tint,
         own: item.is_own,
         'align-own': alignOwn,
-        'mention-silent': preferences.highlightMentions && item.mention === 'silent',
+        'mention-silent':
+          preferences.highlightMentions &&
+          (item.mention === 'silent' || (replyToMe && item.mention !== 'loud')),
         'mention-loud': preferences.highlightMentions && item.mention === 'loud',
         'menu-open': row.actionsPinned || row.menu.isOpen(item.id),
       },
@@ -912,7 +916,8 @@
   @media (hover: hover) and (pointer: fine) {
     .message:hover,
     .message.menu-open {
-      background-color: var(--surface-container-hover);
+      backdrop-filter: var(--message-hover-backdrop, none);
+      background-color: var(--message-hover-container, var(--surface-container-hover));
     }
 
     .message:hover :global(.message-actions) {

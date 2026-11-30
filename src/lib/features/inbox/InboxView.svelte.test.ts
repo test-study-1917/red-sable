@@ -3,7 +3,7 @@
 import { render, screen } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
-import type { RoomPermissionsView, RoomListItemView } from '#src/generated/protocol';
+import type { InboxItemView, RoomPermissionsView, RoomListItemView } from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
@@ -109,12 +109,6 @@ test('keeps the notification filter while navigating tabs with the keyboard', as
     replace: true,
     reset: false,
   });
-  await user.keyboard('{ArrowRight}');
-  expect(screen.getByRole('tab', { name: 'Invites' })).toHaveFocus();
-  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions&tab=invites', {
-    replace: true,
-    reset: false,
-  });
 });
 
 test('shows the pending invite count on the invites tab', () => {
@@ -127,19 +121,26 @@ test('shows the pending invite count on the invites tab', () => {
   expect(screen.getByRole('tab', { name: /Invites/ })).toHaveTextContent('2');
 });
 
-test('lands on the invites tab when only invites are waiting', () => {
+test('lands on all notifications when only invites are waiting', () => {
   roomList.rooms = [room, { ...room, room_id: '!a:example.org', state: 'invited' }];
   render(InboxViewHarness);
-  expect(screen.getByRole('tab', { name: /Invites/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Notifications' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
+  expect(screen.getByRole('button', { name: /^All$/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('lands on the invites tab ahead of notifications', () => {
+test('lands on the notifications tab with unread rooms and pending invites', () => {
   roomList.rooms = [
     withCounts({ ...room, unread: 1, notifying: 1, highlight: 1 }),
     { ...room, room_id: '!a:example.org', state: 'invited' },
   ];
   render(InboxViewHarness);
-  expect(screen.getByRole('tab', { name: /Invites/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Notifications' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
 });
 
 test('keeps an explicit tab over pending invites', () => {
@@ -152,7 +153,7 @@ test('keeps an explicit tab over pending invites', () => {
   );
 });
 
-test('a room behind the badge with nothing in the feed still gets a row', async () => {
+test('an ordinary room badge does not add a row to all notifications', async () => {
   roomList.rooms = [
     withCounts({
       ...room,
@@ -163,19 +164,66 @@ test('a room behind the badge with nothing in the feed still gets a row', async 
       notification: { room: null, default: 'all' },
     }),
   ];
-  Object.assign(roomList, {
-    badgeUnreadFor: () => ({ unread: 2, notifying: 2, highlight: 0, marked: false }),
-  });
   render(InboxViewHarness);
-  const user = userEvent.setup();
+  expect(await screen.findByText('No unread replies or mentions.')).toBeInTheDocument();
+  expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Mark all as read' })).toBeDisabled();
+});
 
-  expect(await screen.findByText('2 unread notifications')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Mark Room as read' }));
-  expect(core.rpc.timeline.markRead).toHaveBeenCalledWith({
-    room_id: '!room:example.org',
-    event_id: null,
+test('shows a background catch-up failure and retries unread rooms from the inbox', async () => {
+  const mention = {
+    room_id: room.room_id,
+    event_id: '$mention',
+    ts: 100,
+    sender: '@alice:example.org',
+    sender_name: 'Alice',
+    body: 'A mention recovered after going back online',
+    emotes: [],
+    kind: 'mention',
+    reply_to_event_id: null,
+    jump_event_id: '$mention',
+    reaction_key: null,
+    keyword: null,
+    highlight: true,
+    is_direct: false,
+    encrypted: false,
+    read: false,
     thread_root: null,
-    subscription: null,
-    fully_read: true,
+    reply: false,
+  } satisfies InboxItemView;
+  roomList.rooms = [withCounts({ ...room, unread: 1, notifying: 1 })];
+  core.session = { account_id: 'test-account' };
+  Object.assign(core, { status: 'ready' });
+  core.subscribeEvents.mockClear();
+  const backfill = core.rpc.notifications.backfillInbox;
+  backfill.mockClear();
+  const offline = Promise.withResolvers<Awaited<ReturnType<typeof backfill>>>();
+  backfill.mockReturnValueOnce(offline.promise);
+  const inbox = core.rpc.notifications.inbox;
+  backfill.mockImplementationOnce(() => {
+    inbox.mockResolvedValue({ items: [mention], has_more: false });
+    for (const [handler] of core.subscribeEvents.mock.calls) handler({ type: 'inbox_changed' });
+    return Promise.resolve({ recorded: 1, has_more: false });
   });
+  try {
+    const { rerender } = render(InboxViewHarness, { showInbox: false });
+    expect(backfill).toHaveBeenCalledWith({ include_read: false, room_id: null });
+    await rerender({ showInbox: true });
+    expect(screen.getByText('Checking your rooms…')).toBeInTheDocument();
+    offline.reject(new Error('offline'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load notifications.');
+    expect(screen.queryByText('No unread replies or mentions.')).not.toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(mention.body)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(backfill.mock.calls).toEqual([
+      [{ include_read: false, room_id: null }],
+      [{ include_read: false, room_id: null }],
+    ]);
+  } finally {
+    core.session = null;
+    Object.assign(core, { status: 'signed-out' });
+    inbox.mockResolvedValue({ items: [], has_more: false });
+  }
 });

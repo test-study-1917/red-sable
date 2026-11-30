@@ -79,10 +79,10 @@ test('the ending menu and confirmation can be operated with the keyboard', async
   await userEvent.keyboard('{Enter}');
   const dialog = screen.getByRole('dialog', { name: 'End the call for everyone?' });
   await expect.element(dialog).toBeVisible();
-  expect(dialog.element().contains(document.activeElement)).toBe(true);
-  expect(document.activeElement?.textContent).toContain('Cancel');
+  await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(options).toHaveFocus();
   expect(onEnd).not.toHaveBeenCalled();
 });
 

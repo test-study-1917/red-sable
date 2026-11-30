@@ -1,8 +1,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use hashlink::LinkedHashSet;
 use matrix_sdk::ruma::{OwnedEventId, owned_room_id, owned_user_id, push::Action, serde::Raw};
 use matrix_sdk::{
     Client, Room,
+    deserialized_responses::TimelineEvent,
     ruma::{
         event_id,
         events::AnySyncTimelineEvent,
@@ -20,12 +22,27 @@ use wiremock::{
 };
 
 use super::{
-    Entry, InboxScope, MAX_ENTRIES, PreviewEmote, RoomReadState, UnreadScan, is_reply, is_unread,
-    merge, preview,
+    Entry, InboxScope, InboxUpdate, MAX_ENTRIES, PreviewEmote, RoomReadState, UnreadScan,
+    is_unread, merge, preview, reply_event_id,
 };
-use crate::{Core, api::notifications::InboxFilter, session::Session, store::MemorySessionStore};
+use crate::{
+    Core, CoreEvent, api::notifications::InboxFilter, session::Session, store::MemorySessionStore,
+};
 
 async fn setup(server: &MatrixMockServer, notified: u64) -> (Arc<Core>, Client, Room) {
+    let (core, client, room, _events) = setup_with_events(server, notified).await;
+    (core, client, room)
+}
+
+async fn setup_with_events(
+    server: &MatrixMockServer,
+    notified: u64,
+) -> (
+    Arc<Core>,
+    Client,
+    Room,
+    tokio::sync::mpsc::UnboundedReceiver<CoreEvent>,
+) {
     let client = server.client_builder().build().await;
     let room_id = room_id!("!room:example.org");
     let factory = EventFactory::new().room(room_id).sender(User::Alice);
@@ -42,7 +59,7 @@ async fn setup(server: &MatrixMockServer, notified: u64) -> (Arc<Core>, Client, 
                 ),
         )
         .await;
-    let (core, _) = Core::new("inbox", Box::new(MemorySessionStore::default()));
+    let (core, events) = Core::new("inbox", Box::new(MemorySessionStore::default()));
     crate::test_support::set_session(
         &core,
         Some(Session {
@@ -54,7 +71,20 @@ async fn setup(server: &MatrixMockServer, notified: u64) -> (Arc<Core>, Client, 
             state: Arc::default(),
         }),
     );
-    (core, client, room)
+    (core, client, room, events)
+}
+
+fn notifying(entries: Vec<Entry>) -> Vec<InboxUpdate> {
+    entries
+        .into_iter()
+        .map(Box::new)
+        .map(InboxUpdate::Notifies)
+        .collect()
+}
+
+fn announced_inbox_change(mut events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>) -> bool {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .any(|event| matches!(event, CoreEvent::InboxChanged))
 }
 
 fn message(event_id: &str, ts: u64, user: Option<&ruma::UserId>) -> serde_json::Value {
@@ -89,13 +119,17 @@ async fn recorded_notifications_reach_the_store_only_on_flush() {
     let session = core.signed_in().unwrap();
     for (event, ts) in [("first", 100), ("second", 200)] {
         session
-            .record_inbox(vec![entry(event, ts)], BTreeMap::new(), BTreeMap::new())
+            .record_inbox(
+                notifying(vec![entry(event, ts)]),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
             .await
             .unwrap();
     }
     assert_eq!(super::load(&client).await.unwrap().entries, []);
 
-    session.flush_inbox().await;
+    session.flush_inbox().await.unwrap();
 
     let stored = super::load(&client).await.unwrap();
     assert_eq!(stored.entries.len(), 2);
@@ -109,7 +143,11 @@ async fn suspending_with_unsaved_notifications_saves_them_and_lets_sync_resume()
     let (core, client, _room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     session
-        .record_inbox(vec![entry("first", 100)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("first", 100)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
 
@@ -130,7 +168,11 @@ async fn suspending_during_the_first_inbox_load_does_not_deadlock() {
     let (core, _client, _room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     let closing = core.activity.closing_stores().await;
-    let record = session.record_inbox(vec![entry("first", 100)], BTreeMap::new(), BTreeMap::new());
+    let record = session.record_inbox(
+        notifying(vec![entry("first", 100)]),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
     tokio::pin!(record);
     assert!(futures_util::poll!(record.as_mut()).is_pending());
 
@@ -151,7 +193,11 @@ async fn the_inbox_can_be_limited_to_one_room() {
     let (core, _client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     session
-        .record_inbox(vec![entry("here", 200)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("here", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
 
@@ -192,7 +238,7 @@ async fn the_inbox_can_be_searched_by_sender() {
     let session = core.signed_in().unwrap();
     session
         .record_inbox(
-            vec![entry("from-alice", 200)],
+            notifying(vec![entry("from-alice", 200)]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
@@ -223,7 +269,11 @@ async fn highlights_keep_inbox_notifications_unread() {
     let (core, client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     session
-        .record_inbox(vec![entry("unread", 200)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("unread", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     server
@@ -252,12 +302,13 @@ async fn a_stored_encrypted_preview_is_hidden_once_the_setting_is_off() {
         emotes: vec![PreviewEmote {
             alt: ":blob:".to_owned(),
             source: "mxc://example.org/blob".to_owned(),
+            offset: 0,
         }],
         encrypted: true,
         ..entry("secret", 200)
     };
     session
-        .record_inbox(vec![stored], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(notifying(vec![stored]), BTreeMap::new(), BTreeMap::new())
         .await
         .unwrap();
     core.settings
@@ -291,7 +342,11 @@ async fn direct_filter_uses_current_room_status() {
     let (core, client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     session
-        .record_inbox(vec![entry("unread", 200)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("unread", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
@@ -341,7 +396,7 @@ async fn a_direct_room_records_messages_the_push_rules_did_not_notify() {
 #[tokio::test]
 async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
     let server = MatrixMockServer::new().await;
-    let (core, client, room) = setup(&server, 0).await;
+    let (core, client, room, mut events) = setup_with_events(&server, 0).await;
     let session = core.signed_in().unwrap();
     let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
     server
@@ -371,16 +426,34 @@ async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
     };
     session
         .record_inbox(
-            vec![
+            notifying(vec![
                 in_thread("seen", 200),
                 in_thread("new", 300),
                 entry("main", 100),
-            ],
+            ]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
         .await
         .unwrap();
+
+    let initial = session
+        .focused_inbox(InboxFilter::Threads, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert!(initial.items.is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    let focused = session
+        .focused_inbox(InboxFilter::Threads, true, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(focused.items.len(), 2);
+    assert!(!focused.items[0].read);
+    assert!(focused.items[1].read);
 
     let (items, _) = session
         .inbox_notifications(InboxFilter::Threads, true, 30, None, InboxScope::default())
@@ -431,7 +504,7 @@ async fn a_room_receipt_reads_thread_replies_in_a_room_without_notifications() {
     };
     session
         .record_inbox(
-            vec![in_thread("seen", 200), in_thread("new", 300)],
+            notifying(vec![in_thread("seen", 200), in_thread("new", 300)]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
@@ -482,11 +555,11 @@ async fn a_mention_after_the_receipt_stays_unread_when_the_server_clears_its_cou
     };
     session
         .record_inbox(
-            vec![
+            notifying(vec![
                 mention("seen", 100),
                 mention("ping", 200),
                 entry("after", 300),
-            ],
+            ]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
@@ -557,7 +630,11 @@ async fn delayed_receipt_does_not_hide_a_newer_unread_message() {
         .mount(server.server())
         .await;
     session
-        .record_inbox(vec![entry("unread", 200)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("unread", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
 
@@ -635,7 +712,7 @@ async fn an_unfetchable_receipt_event_falls_back_to_the_receipt_time() {
         .await;
     session
         .record_inbox(
-            vec![entry("old", 100), entry("new", 200)],
+            notifying(vec![entry("old", 100), entry("new", 200)]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
@@ -654,6 +731,86 @@ async fn an_unfetchable_receipt_event_falls_back_to_the_receipt_time() {
             .collect::<Vec<_>>(),
         ["$new"]
     );
+}
+
+#[tokio::test]
+async fn focused_inbox_corrects_a_receipt_estimate_when_the_same_target_becomes_available() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room, mut events) = setup_with_events(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id()).add_receipt(
+                factory
+                    .read_receipts()
+                    .add_with_timestamp(
+                        event_id!("$old"),
+                        client.user_id().unwrap(),
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                        Some(ruma::MilliSecondsSinceUnixEpoch(300u32.into())),
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    session
+        .record_inbox(
+            notifying(vec![
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention-after-receipt", 400)
+                },
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention-before-receipt", 200)
+                },
+            ]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    let unavailable =
+        Mock::given(method("GET"))
+            .and(path_regex("/event/.*old$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(
+                json!({"errcode": "M_NOT_FOUND", "error": "temporarily unavailable"}),
+            ))
+            .expect(1)
+            .mount_as_scoped(server.server())
+            .await;
+    let unread = || session.focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default());
+    assert!(unread().await.unwrap().items.is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    drop(unavailable);
+
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*old$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message("$old", 100, None)))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    // Keep mentions newer than the estimate visible while re-fetching the target.
+    let estimated = unread().await.unwrap();
+    assert_eq!(estimated.items.len(), 1);
+    assert_eq!(estimated.items[0].event_id, "$mention-after-receipt");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    let page = unread().await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[1].event_id, "$mention-before-receipt");
+    assert_eq!(page.counts.unwrap().mentions, 2);
 }
 
 #[tokio::test]
@@ -812,12 +969,12 @@ async fn backfill_can_be_limited_to_one_room() {
 #[tokio::test]
 async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
     let server = MatrixMockServer::new().await;
-    let (core, client, _) = setup(&server, 2).await;
+    let (core, client, room) = setup(&server, 2).await;
     let session = core.signed_in().unwrap();
+    let known = serde_json::from_value(message("$known", 200, client.user_id())).unwrap();
     session
-        .record_inbox(vec![entry("known", 200)], BTreeMap::new(), BTreeMap::new())
-        .await
-        .unwrap();
+        .record_live_inbox(&room, &known, &[Action::Notify], session.generation())
+        .await;
     for (from, end, id, ts) in [
         (None, Some("older"), "$known", 200),
         (Some("older"), None, "$missing", 100),
@@ -844,6 +1001,65 @@ async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
             .len(),
         2
     );
+}
+
+#[tokio::test]
+async fn a_silent_reaction_does_not_hide_an_unread_mention() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, _) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let mut original = message("$original", 50, None);
+    original["sender"] = json!(client.user_id().unwrap());
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*original$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(original))
+        .mount(server.server())
+        .await;
+    let reaction = json!({
+        "type": "m.reaction",
+        "room_id": "!room:example.org",
+        "event_id": "$reaction",
+        "sender": User::Alice,
+        "origin_server_ts": 200,
+        "content": {"m.relates_to": {
+            "rel_type": "m.annotation", "event_id": "$original", "key": "👍"
+        }}
+    });
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param_is_missing("from"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "older", "chunk": [reaction], "state": []
+        })))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param("from", "older"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "older", "chunk": [message("$mention", 100, client.user_id())], "state": []
+        })))
+        .mount(server.server())
+        .await;
+
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (2, false)
+    );
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$mention"]
+    );
+    let counts = page.counts.unwrap();
+    assert_eq!((counts.total, counts.mentions), (1, 1));
+    assert!(!counts.room_events);
 }
 
 #[test]
@@ -874,52 +1090,46 @@ fn entry(event: &str, ts: u64) -> Entry {
         undecryptable: false,
         thread_root: None,
         reply: false,
+        reply_to_own: None,
         kind: String::new(),
         target_event_id: None,
         reaction_key: None,
         keyword: None,
+        activity: super::InboxActivity::Legacy,
     }
 }
 
 #[test]
 fn only_real_replies_count_as_replies() {
-    let event = |relation: serde_json::Value| {
-        Raw::<AnySyncTimelineEvent>::from_json_string(
-            json!({
-                "type": "m.room.message",
-                "event_id": "$e",
-                "sender": "@a:example.org",
-                "origin_server_ts": 1,
-                "content": { "msgtype": "m.text", "body": "hi", "m.relates_to": relation },
-            })
-            .to_string(),
-        )
-        .unwrap()
+    let is_reply = |relation: serde_json::Value| {
+        reply_event_id(&json!({ "m.relates_to": relation })).is_some()
     };
 
-    assert!(is_reply(&event(
-        json!({ "m.in_reply_to": { "event_id": "$p" } })
-    )));
-    assert!(!is_reply(&event(json!({
+    assert!(is_reply(json!({ "m.in_reply_to": { "event_id": "$p" } })));
+    assert!(!is_reply(json!({
         "rel_type": "m.thread",
         "event_id": "$root",
         "is_falling_back": true,
         "m.in_reply_to": { "event_id": "$p" },
-    }))));
-    assert!(is_reply(&event(json!({
+    })));
+    assert!(is_reply(json!({
         "rel_type": "m.thread",
         "event_id": "$root",
         "is_falling_back": false,
         "m.in_reply_to": { "event_id": "$p" },
-    }))));
-    assert!(!is_reply(&event(json!({}))));
+    })));
+    assert!(!is_reply(json!({})));
 }
 
 #[test]
 fn merge_skips_known_events_and_keeps_newest_first() {
     let mut entries = vec![entry("a", 10), entry("b", 30)];
 
-    let added = merge(&mut entries, vec![entry("a", 10), entry("c", 20)]);
+    let added = merge(
+        &mut entries,
+        notifying(vec![entry("a", 10), entry("c", 20)]),
+        &mut LinkedHashSet::new(),
+    );
 
     assert_eq!(added, 1);
     let order: Vec<u64> = entries.iter().map(|entry| entry.ts).collect();
@@ -935,15 +1145,389 @@ fn merge_replaces_an_undecryptable_entry_with_its_decrypted_version() {
     decrypted.body = Some("hello".to_owned());
     let mut entries = vec![stale];
 
-    let changed = merge(&mut entries, vec![decrypted.clone()]);
+    let changed = merge(
+        &mut entries,
+        notifying(vec![decrypted.clone()]),
+        &mut LinkedHashSet::new(),
+    );
 
     assert_eq!(changed, 1);
     assert_eq!(entries, vec![decrypted.clone()]);
 
     let mut still_encrypted = entry("a", 10);
     still_encrypted.undecryptable = true;
-    assert_eq!(merge(&mut entries, vec![still_encrypted]), 0);
+    assert_eq!(
+        merge(
+            &mut entries,
+            notifying(vec![still_encrypted]),
+            &mut LinkedHashSet::new()
+        ),
+        0
+    );
     assert_eq!(entries, vec![decrypted]);
+}
+
+fn placeholder(event: &str, ts: u64) -> Entry {
+    Entry {
+        undecryptable: true,
+        ..entry(event, ts)
+    }
+}
+
+fn redaction() -> serde_json::Value {
+    json!({"type": "m.room.redaction", "event_id": "$deleted", "redacts": "$message",
+           "room_id": "!room:example.org", "sender": User::Alice, "origin_server_ts": 200,
+           "content": {"redacts": "$message"}})
+}
+
+#[tokio::test]
+async fn a_decrypted_event_that_no_longer_notifies_leaves_the_inbox() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room, events) = setup_with_events(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("deleted", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let revision = session.state().inbox.cache.lock().await.revision;
+    let redaction =
+        TimelineEvent::from_plaintext(Raw::from_json_string(redaction().to_string()).unwrap());
+
+    session
+        .refresh_undecryptable_inbox_entry(&room, &redaction, &[], core.lifecycle.current())
+        .await;
+
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
+    assert!(session.state().inbox.cache.lock().await.revision > revision);
+    assert!(announced_inbox_change(events));
+}
+
+#[tokio::test]
+async fn a_decrypted_event_that_still_notifies_replaces_its_placeholder() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room, events) = setup_with_events(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let decrypted = TimelineEvent::from_plaintext(
+        Raw::from_json_string(message("$message", 200, None).to_string()).unwrap(),
+    );
+
+    session
+        .refresh_undecryptable_inbox_entry(
+            &room,
+            &decrypted,
+            &[Action::Notify],
+            core.lifecycle.current(),
+        )
+        .await;
+
+    let entries = session.stored_inbox().await.unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].undecryptable);
+    assert!(announced_inbox_change(events));
+}
+
+fn encrypted(event_id: &str, ts: u64) -> serde_json::Value {
+    json!({"type": "m.room.encrypted", "event_id": event_id, "room_id": "!room:example.org",
+           "sender": User::Alice, "origin_server_ts": ts,
+           "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgAEnAC", "sender_key": "SENDERKEY",
+                       "device_id": "DEVICE", "session_id": "SESSION"}})
+}
+
+async fn backfill_one(server: &MatrixMockServer, event: serde_json::Value) {
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"start": "p0", "chunk": [event], "state": []})),
+        )
+        .expect(1)
+        .mount(server.server())
+        .await;
+}
+
+#[tokio::test]
+async fn a_backfilled_decrypted_copy_that_no_longer_notifies_removes_its_placeholder() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, _room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("deleted", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    backfill_one(&server, redaction()).await;
+
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (1, false)
+    );
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
+}
+
+#[tokio::test]
+async fn a_backfilled_copy_that_is_still_undecryptable_keeps_its_placeholder() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, _room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    backfill_one(&server, encrypted("$message", 200)).await;
+
+    session.backfill_inbox(false, None).await.unwrap();
+
+    assert_eq!(
+        session.stored_inbox().await.unwrap().entries,
+        [placeholder("message", 200)]
+    );
+}
+
+#[tokio::test]
+async fn a_backfilled_deleted_encrypted_copy_removes_its_placeholder() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, _room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let mut deleted = encrypted("$message", 200);
+    deleted["content"] = json!({});
+    deleted["unsigned"] = json!({"redacted_because": {
+        "type": "m.room.redaction", "event_id": "$deletion", "redacts": "$message",
+        "sender": User::Alice, "origin_server_ts": 300, "content": {"redacts": "$message"}
+    }});
+    backfill_one(&server, deleted).await;
+
+    session.backfill_inbox(false, None).await.unwrap();
+
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
+}
+
+#[tokio::test]
+async fn a_copy_that_is_still_encrypted_or_does_not_parse_says_nothing_about_its_entry() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room) = setup(&server, 1).await;
+    let still_encrypted =
+        Raw::<AnySyncTimelineEvent>::from_json_string(encrypted("$message", 200).to_string())
+            .unwrap();
+    let mut malformed = message("$message", 200, None);
+    malformed["origin_server_ts"] = json!("yesterday");
+    let malformed = Raw::from_json_string(malformed.to_string()).unwrap();
+
+    assert!(
+        core.signed_in()
+            .unwrap()
+            .inbox_update(&room, &still_encrypted, &[])
+            .await
+            .is_none()
+    );
+    assert!(
+        core.signed_in()
+            .unwrap()
+            .inbox_update(&room, &malformed, &[])
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_decrypted_event_that_does_not_parse_keeps_its_placeholder() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![placeholder("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let mut malformed = message("$message", 200, None);
+    malformed["origin_server_ts"] = json!("yesterday");
+    let malformed =
+        TimelineEvent::from_plaintext(Raw::from_json_string(malformed.to_string()).unwrap());
+
+    session
+        .refresh_undecryptable_inbox_entry(&room, &malformed, &[], core.lifecycle.current())
+        .await;
+
+    assert_eq!(
+        session.stored_inbox().await.unwrap().entries,
+        [placeholder("message", 200)]
+    );
+}
+
+#[test]
+fn a_stale_undecryptable_copy_does_not_bring_back_a_silenced_placeholder() {
+    let mut entries = vec![placeholder("a", 10)];
+    let mut dropped = LinkedHashSet::new();
+
+    let changed = merge(
+        &mut entries,
+        vec![InboxUpdate::Silent(event_id!("$a").to_owned())],
+        &mut dropped,
+    );
+    assert_eq!(changed, 1);
+    assert_eq!(entries, []);
+
+    assert_eq!(
+        merge(
+            &mut entries,
+            notifying(vec![placeholder("a", 10)]),
+            &mut dropped
+        ),
+        0
+    );
+    assert_eq!(entries, []);
+}
+
+#[test]
+fn a_silent_copy_leaves_a_decrypted_entry_alone() {
+    let mut entries = vec![entry("a", 10)];
+
+    let changed = merge(
+        &mut entries,
+        vec![InboxUpdate::Silent(event_id!("$a").to_owned())],
+        &mut LinkedHashSet::new(),
+    );
+
+    assert_eq!(changed, 0);
+    assert_eq!(entries, vec![entry("a", 10)]);
+}
+
+#[tokio::test]
+async fn a_backfilled_redacted_copy_removes_a_decrypted_entry() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, _room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![entry("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    backfill_one(
+        &server,
+        json!({"type": "m.room.message", "event_id": "$message", "room_id": "!room:example.org",
+               "sender": User::Alice, "origin_server_ts": 200, "content": {},
+               "unsigned": {"redacted_because": {"type": "m.room.redaction", "event_id": "$redaction",
+                   "sender": User::Alice, "origin_server_ts": 300, "redacts": "$message",
+                   "content": {"redacts": "$message"}}}}),
+    )
+    .await;
+
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (1, false)
+    );
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
+}
+
+#[tokio::test]
+async fn a_live_redaction_removes_the_entry_it_deletes() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room, events) = setup_with_events(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            notifying(vec![entry("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    session.watch_inbox_redactions(core.lifecycle.current());
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                Raw::new(
+                    &json!({"type": "m.room.redaction", "event_id": "$redaction",
+                    "sender": User::Alice, "origin_server_ts": 300, "redacts": "$message",
+                    "content": {"redacts": "$message"}}),
+                )
+                .unwrap()
+                .cast_unchecked(),
+            ),
+        )
+        .await;
+
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
+    assert!(announced_inbox_change(events));
+}
+
+#[test]
+fn a_redacted_copy_removes_a_decrypted_entry_for_good() {
+    let mut entries = vec![entry("a", 10)];
+    let mut dropped = LinkedHashSet::new();
+
+    let changed = merge(
+        &mut entries,
+        vec![InboxUpdate::Redacted(event_id!("$a").to_owned())],
+        &mut dropped,
+    );
+    assert_eq!(changed, 1);
+    assert_eq!(
+        merge(&mut entries, notifying(vec![entry("a", 10)]), &mut dropped),
+        0
+    );
+    assert_eq!(entries, []);
+}
+
+#[tokio::test]
+async fn a_deletion_recorded_first_keeps_a_later_copy_of_its_event_out() {
+    let server = MatrixMockServer::new().await;
+    let (core, _client, _room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    session
+        .record_inbox(
+            vec![InboxUpdate::Redacted(event_id!("$message").to_owned())],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    let added = session
+        .record_inbox(
+            notifying(vec![entry("message", 200)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(added, 0);
+    assert_eq!(session.stored_inbox().await.unwrap().entries, []);
 }
 
 #[test]
@@ -952,7 +1536,11 @@ fn merge_drops_the_oldest_past_the_cap() {
         .map(|index| entry(&format!("e{index}"), index + 1))
         .collect();
 
-    merge(&mut entries, vec![entry("newest", u64::MAX)]);
+    merge(
+        &mut entries,
+        notifying(vec![entry("newest", u64::MAX)]),
+        &mut LinkedHashSet::new(),
+    );
 
     assert_eq!(entries.len(), MAX_ENTRIES);
     assert_eq!(entries.first().map(|entry| entry.ts), Some(u64::MAX));
@@ -981,13 +1569,41 @@ fn previews_are_truncated_on_characters() {
     assert!(short.ends_with('…'));
 }
 
+#[test]
+fn previews_are_truncated_on_whole_grapheme_clusters() {
+    let lead = "a".repeat(super::PREVIEW_LIMIT - 1);
+
+    assert_eq!(preview(format!("{lead}🇫🇷🇫🇷")), format!("{lead}…"));
+}
+
+#[test]
+fn an_emote_past_a_cluster_the_preview_drops_is_dropped() {
+    let emote = |alt: &str, offset| PreviewEmote {
+        alt: alt.to_owned(),
+        source: "mxc://x/e".to_owned(),
+        offset,
+    };
+    let lead = "a".repeat(super::PREVIEW_LIMIT - 1);
+    let body = format!("{lead}👍🏽b");
+    let at = u32::try_from(lead.len()).unwrap();
+
+    assert_eq!(
+        super::preview_with_emotes(body, vec![emote("a", 0), emote("👍🏽", at)]),
+        (format!("{lead}…"), vec![emote("a", 0)])
+    );
+}
+
 #[tokio::test]
 async fn logging_out_while_suspended_with_unsaved_notifications_finishes() {
     let server = MatrixMockServer::new().await;
     let (core, _client, _room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     session
-        .record_inbox(vec![entry("first", 100)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("first", 100)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     *core.accounts.lock().await = Some(crate::session::AccountRegistry::empty());
@@ -1009,7 +1625,11 @@ async fn marking_a_notification_seen_wakes_the_inbox_persister() {
     let session = core.signed_in().unwrap();
     session.watch_inbox_persist();
     session
-        .record_inbox(vec![entry("first", 100)], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![entry("first", 100)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     tokio::time::sleep(super::INBOX_FLUSH_INTERVAL * 2).await;
@@ -1019,13 +1639,46 @@ async fn marking_a_notification_seen_wakes_the_inbox_persister() {
     assert!(stored.seen_notifications.is_empty());
 
     session
-        .mark_notifications_seen([event_id.to_owned()])
+        .mark_notifications_seen(Some(vec![event_id.to_owned()]))
         .await
         .unwrap();
     tokio::time::sleep(super::INBOX_FLUSH_INTERVAL * 2).await;
 
     let stored = super::load(&client).await.unwrap();
     assert!(stored.seen_notifications.contains(event_id));
+}
+
+#[tokio::test]
+async fn mark_all_stays_read_after_reload_and_late_backfill() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, _) = setup(&server, 4).await;
+    let session = core.signed_in().unwrap();
+    session.mark_notifications_seen(None).await.unwrap();
+    let cutoff = super::load(&client).await.unwrap().seen_through;
+    assert!(cutoff > 0);
+    session.state().inbox.cache.lock().await.stored = None;
+    let mention = |id, ts| Entry {
+        kind: "mention".to_owned(),
+        ..entry(id, ts)
+    };
+    session
+        .record_inbox(
+            notifying(vec![
+                mention("older", cutoff - 1),
+                mention("later", cutoff + 1),
+            ]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(page.counts.unwrap().total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].event_id, "$later");
 }
 
 #[tokio::test]
@@ -1052,7 +1705,7 @@ async fn leaving_a_joined_room_invalidates_the_inbox_without_writing_notificatio
         tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await
             .unwrap(),
-        Some(crate::protocol::CoreEvent::InboxChanged)
+        Some(CoreEvent::InboxChanged)
     ));
 }
 
@@ -1105,7 +1758,7 @@ async fn sync_records_inbox_events_while_session_retirement_is_queued() {
 }
 
 #[tokio::test]
-async fn receipt_time_clears_room_mentions_but_not_focused_history() {
+async fn receipt_time_clears_unread_mentions_and_keeps_focused_history() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
@@ -1118,7 +1771,7 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
                     factory
                         .read_receipts()
                         .add_with_timestamp(
-                            event_id!("$gone"),
+                            event_id!("$old"),
                             client.user_id().unwrap(),
                             ReceiptType::Read,
                             ReceiptThread::Unthreaded,
@@ -1131,50 +1784,35 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
                 ),
         )
         .await;
-    Mock::given(method("GET"))
-        .and(path_regex("/event/.*gone$"))
-        .respond_with(
-            ResponseTemplate::new(404)
-                .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "gone"})),
-        )
-        .mount(server.server())
-        .await;
     session
         .record_inbox(
-            vec![
+            notifying(vec![
                 Entry {
                     kind: "mention".to_owned(),
                     highlight: true,
                     ..entry("old", 100)
                 },
                 entry("new", 200),
-            ],
+            ]),
             BTreeMap::new(),
             BTreeMap::new(),
         )
         .await
         .unwrap();
 
-    let focused = InboxScope {
-        focused: true,
-        ..InboxScope::default()
-    };
-    let (items, _) = session
-        .inbox_notifications(InboxFilter::All, false, 30, None, focused)
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
         .await
         .unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].event_id, "$old");
-    assert!(!items[0].read);
+    assert!(page.items.is_empty());
+    assert_eq!(page.counts.unwrap().total, 0);
     assert!(
         !server
             .received_requests()
             .await
             .unwrap()
             .iter()
-            .any(|request| {
-                request.url.path().contains("/event/") && request.url.path().ends_with("gone")
-            })
+            .any(|request| { request.url.path().contains("/event/") })
     );
 
     let (items, _) = session
@@ -1199,16 +1837,191 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
     assert!(mentions.is_empty());
 
     session
-        .mark_notifications_seen([event_id!("$old").to_owned()])
+        .mark_notifications_seen(Some(vec![event_id!("$old").to_owned()]))
         .await
         .unwrap();
-    let (items, _) = session
-        .inbox_notifications(InboxFilter::All, true, 30, None, focused)
+    let page = session
+        .focused_inbox(InboxFilter::All, true, 30, None, InboxScope::default())
         .await
         .unwrap();
+    let items = page.items;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].event_id, "$old");
     assert!(items[0].read);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario exercises overlapping categories, room counts and read state"
+)]
+async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 8).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id())
+                .set_joined_members_count(2)
+                .set_unread_notifications_count(
+                    json!({ "notification_count": 8, "highlight_count": 8 }),
+                )
+                .add_state_event(factory.create(User::Alice, ruma::RoomVersionId::V11))
+                .add_state_event(factory.power_levels().set_users([(User::Alice, 100i32)])),
+        )
+        .await;
+    let mut original = message("$original", 100, None);
+    original["sender"] = json!(client.user_id().unwrap());
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*original$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(original))
+        .mount(server.server())
+        .await;
+    let mut reply = message("$reply", 400, client.user_id());
+    reply["content"]["m.relates_to"] = json!({
+        "rel_type": "m.thread", "event_id": "$root",
+        "m.in_reply_to": { "event_id": "$original" }
+    });
+    let mut explicit = reply.clone();
+    explicit["event_id"] = json!("$explicit");
+    explicit["origin_server_ts"] = json!(450);
+    explicit["content"]["format"] = json!("org.matrix.custom.html");
+    explicit["content"]["formatted_body"] = json!(format!(
+        "<a href=\"https://matrix.to/#/{}\">You</a>, see this",
+        client.user_id().unwrap()
+    ));
+    let explicit = session
+        .inbox_entry(&room, &serde_json::from_value(explicit).unwrap(), &[])
+        .await
+        .unwrap();
+    assert!(explicit.is_mention());
+    let reply = session
+        .inbox_entry(&room, &serde_json::from_value(reply).unwrap(), &[])
+        .await
+        .unwrap();
+    assert_eq!(reply.reply_to_own, Some(true));
+    assert_eq!(
+        reply.target_event_id.as_deref(),
+        Some(event_id!("$original"))
+    );
+    assert!(!reply.is_mention());
+    let ordinary = serde_json::from_value(message("$ordinary", 500, None)).unwrap();
+    assert!(session.inbox_entry(&room, &ordinary, &[]).await.is_none());
+    let ordinary = session
+        .inbox_entry(&room, &ordinary, &[Action::Notify])
+        .await
+        .unwrap();
+    let state = serde_json::from_value(json!({
+        "type": "m.room.name", "event_id": "$rename", "sender": User::Alice, "state_key": "",
+        "origin_server_ts": 600, "content": {"name": "New name"}
+    }))
+    .unwrap();
+    let state = session
+        .inbox_entry(&room, &state, &[Action::Notify])
+        .await
+        .unwrap();
+    assert!(!ordinary.is_direct);
+    let mut room_mention = message("$room-mention", 150, None);
+    room_mention["content"]["body"] = json!("@room please review");
+    room_mention["content"]["m.mentions"] = json!({ "room": true });
+    let room_mention = session
+        .inbox_entry(&room, &serde_json::from_value(room_mention).unwrap(), &[])
+        .await
+        .unwrap();
+    assert_eq!(room_mention.kind, "mention");
+
+    session
+        .record_inbox(
+            notifying(vec![
+                reply,
+                explicit,
+                Entry {
+                    thread_root: Some(event_id!("$root").to_owned()),
+                    ..entry("thread-only", 350)
+                },
+                state,
+                ordinary,
+                room_mention,
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention", 300)
+                },
+                Entry {
+                    kind: "keyword".to_owned(),
+                    ..entry("keyword", 200)
+                },
+            ]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 2, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$explicit", "$reply"]
+    );
+    assert!(page.has_more);
+    let counts = page.counts.unwrap();
+    assert_eq!(
+        (
+            counts.replies,
+            counts.mentions,
+            counts.threads,
+            counts.direct
+        ),
+        (2, 4, 3, false)
+    );
+    assert_eq!((counts.all, counts.total), (5, 6));
+    assert!(counts.room_messages && counts.room_events);
+    assert_eq!(page.items[0].kind, "mention");
+    for filter in [
+        InboxFilter::Mentions,
+        InboxFilter::Replies,
+        InboxFilter::Threads,
+    ] {
+        let page = session
+            .focused_inbox(filter, false, 10, None, InboxScope::default())
+            .await
+            .unwrap();
+        assert!(page.items.iter().any(|item| item.event_id == "$explicit"));
+    }
+    session
+        .mark_notifications_seen(Some(vec![event_id!("$ordinary").to_owned()]))
+        .await
+        .unwrap();
+    let counts = session
+        .focused_inbox(InboxFilter::All, false, 0, None, InboxScope::default())
+        .await
+        .unwrap()
+        .counts
+        .unwrap();
+    assert!(!counts.room_messages && counts.room_events);
+    session.mark_notifications_seen(None).await.unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::Mentions, false, 0, None, InboxScope::default())
+        .await
+        .unwrap();
+    let counts = page.counts.unwrap();
+    assert_eq!((counts.replies, counts.mentions, counts.threads), (0, 0, 0));
+    assert_eq!(
+        (
+            counts.all,
+            counts.total,
+            counts.room_messages,
+            counts.room_events
+        ),
+        (0, 0, false, false)
+    );
+    assert_eq!(room.unread_notification_counts().notification_count, 8);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1283,12 +2096,16 @@ async fn backfill_cannot_commit_entries_or_cursors_to_a_replacement_account() {
     assert_eq!(cached.cursors, second_cursor);
     let new_entry = entry("new-second", 300);
     second_session
-        .record_inbox(vec![new_entry.clone()], BTreeMap::new(), BTreeMap::new())
+        .record_inbox(
+            notifying(vec![new_entry.clone()]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
-    first_session.flush_inbox().await;
+    first_session.flush_inbox().await.unwrap();
     assert_eq!(super::load(&first).await.unwrap().entries, []);
-    second_session.flush_inbox().await;
+    second_session.flush_inbox().await.unwrap();
     let stored = super::load(&second).await.unwrap();
     assert_eq!(stored.entries, [vec![new_entry], second_entries].concat());
     assert_eq!(stored.cursors, second_cursor);
@@ -1362,4 +2179,43 @@ async fn block_backfill(
         .mount(server.server())
         .await;
     (arrived, release)
+}
+
+#[test]
+fn a_truncated_preview_keeps_only_the_emotes_still_whole() {
+    let tf = |offset| PreviewEmote {
+        alt: "tf".to_owned(),
+        source: "mxc://x/tf".to_owned(),
+        offset,
+    };
+    let limit = u32::try_from(super::PREVIEW_LIMIT).unwrap();
+    let body = format!("{} tf tf", "a".repeat(super::PREVIEW_LIMIT - 5));
+    let (text, emotes) = super::preview_with_emotes(body, vec![tf(limit - 4), tf(limit - 1)]);
+    assert!(text.ends_with(" tf t…"));
+    assert_eq!(emotes, [tf(limit - 4)]);
+    assert_eq!(
+        super::preview_with_emotes("hi tf".to_owned(), vec![tf(3)]),
+        ("hi tf".to_owned(), vec![tf(3)])
+    );
+}
+
+#[test]
+fn a_stored_entry_drops_emotes_from_before_offsets() {
+    let mut stored = serde_json::to_value(Entry {
+        emotes: vec![PreviewEmote {
+            alt: ":blob:".to_owned(),
+            source: "mxc://example.org/blob".to_owned(),
+            offset: 3,
+        }],
+        ..entry("e", 1)
+    })
+    .unwrap();
+    let placed: Entry = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(placed.emotes.len(), 1);
+    stored["emotes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("offset");
+    let legacy: Entry = serde_json::from_value(stored).unwrap();
+    assert_eq!(legacy.emotes, Vec::new());
 }

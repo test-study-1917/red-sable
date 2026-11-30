@@ -8,6 +8,7 @@
   import MonitorIcon from 'phosphor-svelte/lib/MonitorIcon';
   import PushPinIcon from 'phosphor-svelte/lib/PushPinIcon';
   import PushPinSlashIcon from 'phosphor-svelte/lib/PushPinSlashIcon';
+  import ShieldWarningIcon from 'phosphor-svelte/lib/ShieldWarningIcon';
   import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHighIcon';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlashIcon';
   import CellSignalLowIcon from 'phosphor-svelte/lib/CellSignalLowIcon';
@@ -64,6 +65,7 @@
     onModerate?: (action: CallModerationAction) => void;
     onModerationOverlayChange?: (open: boolean) => void;
     moderationPending?: boolean;
+    unverified?: boolean;
   }
 
   let {
@@ -85,6 +87,7 @@
     onModerate,
     onModerationOverlayChange,
     moderationPending = false,
+    unverified = false,
   }: Props = $props();
 
   function applyVolume(next: number): void {
@@ -403,6 +406,17 @@
         </Tooltip>
       {/if}
       <span class="name">{label}</span>
+      {#if unverified}
+        {@const unverifiedLabel = i18n.t('call.unverifiedDevice')}
+        <Tooltip label={unverifiedLabel}>
+          {#snippet trigger({ props })}
+            <span {...props} class="unverified">
+              <ShieldWarningIcon aria-hidden="true" weight="fill" />
+              <span class="screen-reader-only">{unverifiedLabel}</span>
+            </span>
+          {/snippet}
+        </Tooltip>
+      {/if}
       {#if quality === 'poor'}
         {@const qualityLabel = i18n.t('call.connectionPoor')}
         <Tooltip label={qualityLabel}>
@@ -756,7 +770,8 @@
     display: none;
   }
 
-  .muted {
+  .muted,
+  .unverified {
     color: var(--crit-main);
     display: inline-flex;
     flex: none;

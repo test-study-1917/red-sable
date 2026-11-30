@@ -9,6 +9,7 @@ function item(eventId: string): InboxItemView {
     room_id: '!room:example.org',
     event_id: eventId,
     kind: 'message',
+    reply_to_event_id: null,
     jump_event_id: eventId,
     reaction_key: '',
     keyword: '',

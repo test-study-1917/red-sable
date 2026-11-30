@@ -1,146 +1,179 @@
 <script lang="ts">
-  import type { InboxItemView, PerMessageProfileView } from '#src/generated/protocol';
+  import type {
+    InboxItemView,
+    PerMessageProfileView,
+    TimelineItemView,
+  } from '#src/generated/protocol';
   import { goto } from '$app/navigation';
   import { onDestroy, tick } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
-  import AtIcon from 'phosphor-svelte/lib/AtIcon';
   import ChecksIcon from 'phosphor-svelte/lib/ChecksIcon';
-
   import { useCoreClient } from '#lib/core/context.js';
   import { toasts } from '#lib/ui/toasts.svelte.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import {
     backfillSignal,
-    countNotifications,
     focusRowAt,
     groupNotifications,
-    notificationCount,
     senderName,
-    unlistedNotifications,
     type NotificationFilter,
   } from './inbox';
-  import { InboxFeed } from './inbox-feed.svelte';
+  import { InboxFeed, useUnreadInboxBackfill } from './inbox-feed.svelte';
   import InboxFeedRow from './InboxFeedRow.svelte';
   import NotificationReason from './NotificationReason.svelte';
   import MessagePreview from '#lib/features/room/messages/MessagePreview.svelte';
   import PreviewSegments from '#lib/features/room/messages/PreviewSegments.svelte';
   import { previewSegments } from '#lib/features/room/messages/reply-preview.js';
+  import { undecrypted, useEventItems } from '#lib/features/room/messages/event-items.svelte.js';
+  import { markQuote, quoteDocument } from '#lib/features/room/messages/selected-quote.js';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import MentionProfile from '#lib/features/room/members/MentionProfile.svelte';
   import { MemberProfile } from '#lib/features/room/members/member-profile.svelte.js';
-  import type { MatrixLink } from '#lib/rooms/matrix-link.js';
+  import { parseMatrixLink, type MatrixLink } from '#lib/rooms/matrix-link.js';
   import { roomSectionPath } from '#lib/rooms/permalink.js';
   import { splitVia } from '#lib/rooms/join-address.js';
   import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
-  import InboxSectionHeader from './InboxSectionHeader.svelte';
-  import { markRoomUnread, markRoomsRead } from '#lib/features/sidebar/nav-rooms.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
   import Button from '#lib/ui/primitives/Button.svelte';
   import IconButton from '#lib/ui/primitives/IconButton.svelte';
+  import { DisplayNames } from './display-names.svelte.js';
 
   interface Props {
     filter: NotificationFilter;
     onFilter: (filter: NotificationFilter) => void;
-    limit?: number;
   }
 
-  const PAGE_SIZE = 30;
-
-  let { filter, onFilter, limit }: Props = $props();
+  let { filter, onFilter }: Props = $props();
   const core = useCoreClient();
   const roomList = useRoomList();
+  const events = useEventItems();
+  const names = new DisplayNames(core);
   const memberProfile = new MemberProfile(core);
-  let profileRoomId = $state('');
+  const feed = new InboxFeed(core.rpc.notifications, null, true);
+  const unreadBackfill = useUnreadInboxBackfill();
   const headingId = $props.id();
-  const feed = new InboxFeed(core.rpc.notifications);
+  const filters = [
+    { value: 'all', label: 'inbox.filterAll', empty: 'inbox.notificationsEmptyAll' },
+    { value: 'replies', label: 'inbox.filterReplies', empty: 'inbox.notificationsEmptyReplies' },
+    { value: 'mentions', label: 'inbox.filterMentions', empty: 'inbox.notificationsEmptyMentions' },
+    { value: 'threads', label: 'inbox.filterThreads', empty: 'inbox.notificationsEmptyThreads' },
+    { value: 'direct', label: 'inbox.filterDirect', empty: 'inbox.notificationsEmptyDirect' },
+  ] as const;
+  const PAGE_SIZE = 30;
+  let section = $state<HTMLElement>();
+  let heading = $state<HTMLElement>();
+  let profileRoomId = $state('');
+  let includeRead = $state(false);
+  let requestedReadHistory = false;
+  let byRoom = $state(false);
+  let pageSize = $state(PAGE_SIZE);
+  let marking = $state(false);
+  let waiting = $derived(backfillSignal(roomList.rooms));
+  let counts = $derived(feed.counts);
+  let backfilling = $derived(feed.backfilling || unreadBackfill()?.backfilling === true);
+  let failed = $derived(feed.failed || unreadBackfill()?.backfillFailed === true);
+  let ownId = $derived(core.session?.user_id ?? '');
+  let ownName = $derived(ownId ? names.name(ownId) : '');
+  let rows = $derived(feed.items.filter((item) => includeRead || !item.read));
+  let groups = $derived(
+    byRoom
+      ? groupNotifications(rows, rows.length).map((group) => ({
+          key: group.roomId,
+          items: group.items,
+        }))
+      : rows.map((item) => ({ key: item.event_id, items: [item] }))
+  );
+
+  function load(): Promise<void> {
+    return feed.load(filter, includeRead, pageSize);
+  }
+
+  $effect(() => {
+    void waiting;
+    void load();
+  });
+  $effect(() =>
+    core.subscribeEvents((event) => {
+      if (event.type === 'inbox_changed') void load();
+    })
+  );
+
   onDestroy(() => {
     feed.dispose();
     memberProfile.close();
   });
-  const marking = new SvelteSet<string>();
-  const readNow = new SvelteSet<string>();
-  const filters: readonly NotificationFilter[] = ['direct', 'mentions', 'threads', 'all'];
-  const filterLabels: Record<NotificationFilter, string> = {
-    all: 'inbox.filterAll',
-    mentions: 'inbox.filterMentions',
-    direct: 'inbox.filterDirect',
-    threads: 'inbox.filterThreads',
-  };
-  const emptyLabels: Record<NotificationFilter, string> = {
-    all: 'inbox.notificationsEmptyAll',
-    mentions: 'inbox.notificationsEmptyMentions',
-    direct: 'inbox.notificationsEmptyDirect',
-    threads: 'inbox.notificationsEmptyThreads',
-  };
-  let section = $state<HTMLElement>();
-  let heading = $state<HTMLElement>();
-  let announcement = $state('');
-  let includeRead = $state(false);
-  let pageSize = $state(PAGE_SIZE);
-  let size = $derived(limit ?? pageSize);
-  let compact = $derived(limit !== undefined);
 
-  $effect(() => {
-    void feed.load(filter, includeRead, size);
-  });
-
-  $effect(() =>
-    core.subscribeEvents((event) => {
-      if (event.type === 'inbox_changed') void feed.load(filter, includeRead, size);
-    })
-  );
-
-  let waiting = $derived(backfillSignal(roomList.rooms));
-
-  $effect(() => {
-    void waiting;
-    void feed.backfill(false).then(() => feed.load(filter, includeRead, size));
-  });
-
-  let rows = $derived(
-    feed.items
-      .map((item) => (readNow.has(item.event_id) ? { ...item, read: true } : item))
-      .filter((item) => includeRead || !item.read)
-  );
-
-  let groups = $derived(groupNotifications(rows).slice(0, size));
-
-  let unlisted = $derived(
-    feed.loaded && feed.checked && !feed.backfilling && !feed.hasMore
-      ? unlistedNotifications(
-          roomList.rooms,
-          filter,
-          roomList.badgeUnreadFor,
-          rows.filter((item) => !item.read).map((item) => item.room_id)
-        ).slice(0, Math.max(0, size - groups.length))
-      : []
-  );
-
-  let unreadRooms = $derived(
-    roomList.rooms.filter((room) => countNotifications([room], roomList.badgeUnreadFor) > 0)
-  );
-
-  let unreadGroups = $derived(groups.filter((group) => !group.read));
-
-  async function markAllRead(): Promise<void> {
-    const listed = new Set(unreadGroups.map((group) => group.roomId));
-    markRoomsRead(
-      unreadRooms.filter((room) => !listed.has(room.room_id)),
-      core.rpc.timeline
-    );
-    await Promise.all(
-      unreadGroups.map(async (group) => {
-        if (!(await markRoomRead(group.roomId))) return;
-        for (const item of feed.items) {
-          if (item.room_id === group.roomId) readNow.add(item.event_id);
-        }
-      })
-    );
+  function toggleRead(): void {
+    includeRead = !includeRead;
+    pageSize = PAGE_SIZE;
+    if (includeRead && !requestedReadHistory) {
+      requestedReadHistory = true;
+      void feed.backfill(true).then(load);
+    }
   }
 
-  function openMessage(roomId: string, eventId: string): void {
-    // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
-    void afterOverlayPops().then(() => goto(roomSectionPath(roomList.rooms, roomId, eventId)));
+  async function retry(): Promise<void> {
+    const unread = unreadBackfill();
+    if (unread?.backfillFailed) await unread.backfill(false);
+    if (feed.backfillFailed) await feed.backfill(true);
+    if (feed.loadFailed) await load();
+  }
+
+  async function loadOlder(): Promise<void> {
+    if (!feed.hasMore) await feed.backfill(true);
+    pageSize += PAGE_SIZE;
+  }
+
+  async function markSeen(eventIds: string[] | null): Promise<void> {
+    if (eventIds) await core.rpc.notifications.markNotificationsSeen({ event_ids: eventIds });
+    if (!eventIds) await core.rpc.notifications.markAllNotificationsSeen({});
+    await load();
+  }
+
+  async function markRead(
+    group: InboxItemView[] | null,
+    element?: HTMLButtonElement
+  ): Promise<void> {
+    marking = true;
+    const index = group ? groups.findIndex((row) => row.items === group) : 0;
+    const hadFocus = element === document.activeElement;
+    try {
+      await markSeen(
+        group ? group.filter((item) => !item.read).map((item) => item.event_id) : null
+      );
+      if (hadFocus) {
+        await tick();
+        focusRowAt(section, heading, index);
+      }
+    } catch (error) {
+      console.warn('[sable inbox] marking notifications read failed', error);
+      toasts.error(i18n.t('errors.actionFailed'));
+    } finally {
+      marking = false;
+    }
+  }
+
+  async function openMessage(
+    item: InboxItemView,
+    eventId: string,
+    event?: MouseEvent
+  ): Promise<void> {
+    if (
+      event &&
+      (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+    )
+      return;
+    event?.preventDefault();
+    if (!item.read) {
+      try {
+        await markSeen([item.event_id]);
+      } catch (error) {
+        console.warn('[sable inbox] marking the notification read failed', error);
+      }
+    }
+    await afterOverlayPops();
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the route itself
+    void goto(roomSectionPath(roomList.rooms, item.room_id, eventId));
   }
 
   function openProfile(
@@ -150,286 +183,274 @@
     pmp?: PerMessageProfileView | null
   ): void {
     profileRoomId = roomId;
-    if (pmp) memberProfile.showPmp(userId, anchor, pmp);
-    else void memberProfile.show(userId, anchor);
+    if (pmp) {
+      memberProfile.showPmp(userId, anchor, pmp);
+      return;
+    }
+    void memberProfile.show(userId, anchor);
   }
 
   function handleMatrixLink(roomId: string, link: MatrixLink, anchor: HTMLAnchorElement): void {
-    if (link.kind === 'user') openProfile(roomId, link.user_id, anchor);
-    else {
-      const path = roomSectionPath(
-        roomList.rooms,
-        link.room_id,
-        link.kind === 'event' ? link.event_id : null,
-        splitVia(anchor.href).via
-      );
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
-      void afterOverlayPops().then(() => goto(path));
+    if (link.kind === 'user') {
+      openProfile(roomId, link.user_id, anchor);
+      return;
     }
-  }
-
-  function emptyLabel(): string {
-    return i18n.t(includeRead ? 'inbox.notificationsEmptyHistory' : emptyLabels[filter]);
-  }
-
-  async function selectFilter(value: NotificationFilter): Promise<void> {
-    onFilter(value);
-    await tick();
-    await feed.load(value, includeRead, size);
-    announcement =
-      rows.length === 0 ? emptyLabel() : i18n.t('inbox.filterResults', { count: rows.length });
-  }
-
-  function toggleRead(): void {
-    includeRead = !includeRead;
-    pageSize = PAGE_SIZE;
-    if (includeRead) void feed.backfill(true).then(() => feed.load(filter, includeRead, size));
-  }
-
-  async function loadOlder(): Promise<void> {
-    if (!feed.hasMore) await feed.backfill(true);
-    pageSize += PAGE_SIZE;
-  }
-
-  async function markRoomRead(roomId: string): Promise<boolean> {
-    if (marking.has(roomId)) return false;
-    marking.add(roomId);
-    try {
-      await core.rpc.timeline.markRead({
-        room_id: roomId,
-        event_id: null,
-        thread_root: null,
-        subscription: null,
-        fully_read: true,
-      });
-      return true;
-    } catch (error) {
-      console.warn('[sable inbox] marking the room read failed', error);
-      toasts.error(i18n.t('errors.actionFailed'));
-      return false;
-    } finally {
-      marking.delete(roomId);
-    }
-  }
-
-  async function markRead(item: InboxItemView, element: HTMLElement): Promise<void> {
-    if (marking.has(item.event_id)) return;
-    const index = groups.findIndex((group) => group.roomId === item.room_id);
-    const hadFocus = element.contains(document.activeElement);
-    const covered = feed.items.filter(
-      (candidate) => candidate.room_id === item.room_id && candidate.ts <= item.ts
+    const path = roomSectionPath(
+      roomList.rooms,
+      link.room_id,
+      link.kind === 'event' ? link.event_id : null,
+      splitVia(anchor.href).via
     );
-    marking.add(item.event_id);
-    try {
-      await core.rpc.timeline.markRead({
-        room_id: item.room_id,
-        event_id: item.event_id,
-        thread_root: null,
-        subscription: null,
-        fully_read: true,
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the route itself
+    void afterOverlayPops().then(() => goto(path));
+  }
+
+  function highlightMention(
+    item: InboxItemView,
+    userId: string,
+    displayName: string,
+    message: TimelineItemView | null
+  ) {
+    if (item.kind !== 'mention' && item.kind !== 'keyword') return;
+    return (node: HTMLElement) => {
+      let remove: (() => void) | null = null;
+      function center(mark: Element): void {
+        const bounds = mark.getBoundingClientRect();
+        node.scrollTop +=
+          bounds.top - node.getBoundingClientRect().top - (node.clientHeight - bounds.height) / 2;
+      }
+      const frame = requestAnimationFrame(() => {
+        const body = node.querySelector<HTMLElement>(
+          message ? '.formatted-body' : '.fallback-body'
+        );
+        if (!body) return;
+        if (item.kind === 'mention') {
+          const ownLink = [...body.querySelectorAll<HTMLAnchorElement>('a[href]')].find(
+            (anchor) => {
+              const link = parseMatrixLink(anchor.href);
+              return link?.kind === 'user' && link.user_id === userId;
+            }
+          );
+          const mention = ownLink ?? body.querySelector('[data-mx-room-mention]');
+          if (mention) {
+            mention.classList.add('inbox-mention-highlight');
+            remove = () => mention.classList.remove('inbox-mention-highlight');
+            center(mention);
+            return;
+          }
+        }
+        const { body: source } = quoteDocument(body);
+        const names = [userId, '@room', displayName, item.keyword];
+        const terms = (item.kind === 'keyword' ? [item.keyword] : names)
+          .filter((term): term is string => !!term)
+          .sort((left, right) => right.length - left.length);
+        if (terms.length === 0) return;
+        const pattern = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+        const found = new RegExp(pattern, 'iu').exec(source);
+        if (!found) return;
+        remove = markQuote(body, {
+          body: source,
+          text: found[0],
+          start: found.index,
+          end: found.index + found[0].length,
+        });
+        const mark = body.querySelector('mark.quoted-passage-highlight');
+        if (mark) center(mark);
       });
-      for (const candidate of covered) readNow.add(candidate.event_id);
-      await tick();
-      if (hadFocus)
-        focusRowAt(section, heading, includeRead ? index : Math.min(index, groups.length - 1));
-      toasts.undoable(i18n.t('inbox.markedRead', { room: roomList.labelFor(item.room_id) }), {
-        label: i18n.t('common.undo'),
-        onUndo: () => {
-          for (const candidate of covered) readNow.delete(candidate.event_id);
-          markRoomUnread(item.room_id, core.rpc.timeline);
-        },
-      });
-    } catch (error) {
-      console.warn('[sable inbox] marking the room read failed', error);
-      toasts.error(i18n.t('errors.actionFailed'));
-    } finally {
-      marking.delete(item.event_id);
-    }
+      return () => {
+        cancelAnimationFrame(frame);
+        remove?.();
+      };
+    };
+  }
+
+  function previewScroll(node: HTMLElement): () => void {
+    const resize = new ResizeObserver(() => {
+      const overflows = node.scrollHeight > node.clientHeight;
+      node.classList.toggle('has-overflow', overflows);
+      node.tabIndex = overflows ? 0 : -1;
+    });
+    resize.observe(node);
+    resize.observe(node.children[0]);
+    return () => resize.disconnect();
   }
 </script>
 
-<section aria-labelledby={headingId} aria-busy={feed.backfilling} bind:this={section}>
-  <InboxSectionHeader id={headingId} title={i18n.t('inbox.notifications')} bind:heading>
-    <div class="filters" role="group" aria-label={i18n.t('inbox.filterLabel')}>
-      {#each filters as value (value)}
-        <Button
-          variant="ghost"
-          size="small"
-          class="filter choice"
-          aria-pressed={value === filter}
-          onclick={() => {
-            void selectFilter(value);
-          }}
-        >
-          {i18n.t(filterLabels[value])}
-        </Button>
-      {/each}
-      {#if !compact && (unreadRooms.length > 0 || unreadGroups.length > 0)}
-        <Button
-          variant="ghost"
-          size="small"
-          class="filter choice"
-          onclick={() => void markAllRead()}
-        >
-          {i18n.t('inbox.markAllRead')}
-        </Button>
-      {/if}
-      {#if !compact}
-        <Button
-          variant="ghost"
-          size="small"
-          class="filter choice"
-          aria-pressed={includeRead}
-          onclick={toggleRead}
-        >
-          {i18n.t('inbox.showRead')}
-        </Button>
-      {/if}
-    </div>
-  </InboxSectionHeader>
-
-  <p class="screen-reader-only" role="status">{announcement}</p>
-
-  {#if feed.failed}
-    <div class="notice">
-      <p>{i18n.t('inbox.loadFailed')}</p>
+<section aria-labelledby={headingId} aria-busy={backfilling} bind:this={section}>
+  <h2 class="screen-reader-only" id={headingId} tabindex="-1" bind:this={heading}>
+    {i18n.t('inbox.notifications')}
+  </h2>
+  <div class="controls">
+    <div class="filters">
+      <div class="categories" role="group" aria-label={i18n.t('inbox.filterLabel')}>
+        {#each filters as { value, label } (value)}
+          <Button
+            variant="ghost"
+            class="choice"
+            aria-pressed={value === filter}
+            onclick={() => {
+              onFilter(value);
+            }}
+          >
+            {i18n.t(label)}
+            {#if value === 'direct'}
+              {#if counts.direct}<span class="unread-dot"
+                  ><span class="screen-reader-only">{i18n.t('inbox.unread')}</span></span
+                >{/if}
+            {:else if counts[value] > 0}
+              <span class="count">{counts[value]}</span>
+            {/if}
+          </Button>
+        {/each}
+      </div>
       <Button
-        variant="secondary"
-        size="small"
+        variant={byRoom ? 'primary' : 'ghost'}
+        aria-pressed={byRoom}
         onclick={() => {
-          void feed.backfill(includeRead).then(() => feed.load(filter, includeRead, size));
-        }}>{i18n.t('common.tryAgain')}</Button
+          byRoom = !byRoom;
+        }}>{i18n.t('inbox.groupByRoom')}</Button
+      >
+      <Button
+        variant={includeRead ? 'primary' : 'ghost'}
+        aria-pressed={includeRead}
+        onclick={toggleRead}
+      >
+        {i18n.t('inbox.showRead')}
+      </Button>
+    </div>
+    <Button
+      variant="ghost"
+      class="mark-all"
+      disabled={marking ||
+        !(
+          counts.total ||
+          counts.direct ||
+          counts.room_messages ||
+          (preferences.inboxRoomEvents && counts.room_events)
+        )}
+      onclick={() => void markRead(null)}
+    >
+      {i18n.t('inbox.markAllRead')}
+    </Button>
+  </div>
+
+  {#if failed}
+    <div class="notice" role="alert">
+      <p>{i18n.t('inbox.loadFailed')}</p>
+      <Button variant="secondary" size="small" disabled={backfilling} onclick={() => void retry()}
+        >{i18n.t('common.tryAgain')}</Button
       >
     </div>
   {/if}
-  {#if rows.length === 0 && unlisted.length === 0}
-    {#if !feed.failed}
-      {#if !feed.loaded || !feed.checked || feed.backfilling}
-        <p class="empty">{i18n.t('inbox.checking')}</p>
-      {:else}
-        <p class="empty">{emptyLabel()}</p>
-      {/if}
+  {#if groups.length === 0}
+    {#if !failed}
+      <p class="empty" role="status">
+        {i18n.t(
+          !feed.loaded || backfilling
+            ? 'inbox.checking'
+            : includeRead
+              ? 'inbox.notificationsEmptyHistory'
+              : (filters.find((option) => option.value === filter)?.empty ??
+                'inbox.notificationsEmptyAll')
+        )}
+      </p>
     {/if}
   {:else}
     <ul class="feed">
-      {#each groups as group (group.roomId)}
-        {@const name = roomList.labelFor(group.roomId)}
+      {#each groups as group (group.key)}
+        {@const first = group.items[0]}
+        {@const roomId = first.room_id}
+        {@const name = roomList.labelFor(roomId)}
+        {@const read = group.items.every((item) => item.read)}
         <InboxFeedRow
           compact
-          roomId={group.roomId}
-          eventId={group.latest.event_id}
+          {roomId}
+          eventId={first.event_id}
           {name}
-          class={{ read: group.read }}
+          class={{ read }}
+          onOpen={(event) => void openMessage(first, first.event_id, event)}
         >
-          <span class="head">
-            <span class="name">{name}</span>
-            {#if group.highlight}<AtIcon aria-label={i18n.t('inbox.mention')} />{/if}
-          </span>
+          <span class="room-name">{name}</span>
           {#snippet message()}
-            {#each group.items as item, index (item.event_id)}
-              <NotificationReason {item} />
-              <MessagePreview
-                timeline
-                roomId={group.roomId}
-                eventId={item.event_id}
-                previousEventId={group.items[index - 1]?.event_id}
-                loadPreviewProfile
-                onSenderProfile={(userId, anchor, pmp) =>
-                  openProfile(group.roomId, userId, anchor, pmp)}
-                onMatrixLink={(link, anchor) => handleMatrixLink(group.roomId, link, anchor)}
-                onJumpToEvent={(eventId) => openMessage(group.roomId, eventId)}
-                onOpenMedia={(eventId) => openMessage(group.roomId, eventId)}
-                timeAction={{
-                  label: i18n.t('inbox.openMessage'),
-                  run: () => openMessage(group.roomId, item.event_id),
-                }}
-              >
-                {#snippet fallback()}
-                  <p class="preview">
-                    <!-- eslint-disable-next-line no-restricted-properties -- no profile here -->
-                    <strong>{item.sender_name ?? senderName(item.sender)}</strong>
-                    {#if item.body !== null}
-                      <PreviewSegments
-                        segments={previewSegments(
-                          item.body,
-                          mediaPreviewSettings.shownIn(roomList.byId(group.roomId))
-                            ? item.emotes
-                            : []
-                        )}
-                      />
-                    {:else}
-                      {i18n.t(item.encrypted ? 'inbox.encryptedMessage' : 'inbox.noPreview')}
-                    {/if}
-                  </p>
-                {/snippet}
-              </MessagePreview>
+            {#each group.items as item (item.event_id)}
+              {@const event = events.get(roomId, item.event_id) ?? null}
+              {@const message = undecrypted(event) ? null : event}
+              <div class="notification">
+                <NotificationReason {item} {message} focused />
+                <div
+                  class="scrollable-preview"
+                  role="region"
+                  aria-label={i18n.t('inbox.messagePreview')}
+                  {@attach previewScroll}
+                  {@attach highlightMention(item, ownId, ownName, message)}
+                >
+                  <MessagePreview
+                    timeline
+                    {roomId}
+                    eventId={item.event_id}
+                    item={message}
+                    loadPreviewProfile
+                    onSenderProfile={(userId, anchor, pmp) =>
+                      openProfile(roomId, userId, anchor, pmp)}
+                    onMatrixLink={(link, anchor) => handleMatrixLink(roomId, link, anchor)}
+                    onJumpToEvent={(eventId) => void openMessage(item, eventId)}
+                    onOpenMedia={(eventId) => void openMessage(item, eventId)}
+                    timeAction={{
+                      label: i18n.t('inbox.openMessage'),
+                      run: () => void openMessage(item, item.event_id),
+                    }}
+                  >
+                    {#snippet fallback()}
+                      <p class="preview">
+                        <!-- eslint-disable-next-line no-restricted-properties -- no timeline profile is available -->
+                        <strong>{item.sender_name ?? senderName(item.sender)}</strong>
+                        {#if item.body !== null}
+                          {#key item.body}
+                            <span class="fallback-body"
+                              ><PreviewSegments
+                                segments={previewSegments(
+                                  item.body,
+                                  mediaPreviewSettings.shownIn(roomList.byId(roomId))
+                                    ? item.emotes
+                                    : []
+                                )}
+                              /></span
+                            >
+                          {/key}
+                        {:else}
+                          {i18n.t(item.encrypted ? 'inbox.encryptedMessage' : 'inbox.noPreview')}
+                        {/if}
+                      </p>
+                    {/snippet}
+                  </MessagePreview>
+                </div>
+              </div>
             {/each}
-            {#if group.hasMore}
-              <Button
-                variant="ghost"
-                size="small"
-                onclick={() => openMessage(group.roomId, group.firstEventId)}
-              >
-                {i18n.t('inbox.moreNotifications')}
-              </Button>
-            {/if}
           {/snippet}
           {#snippet trailing()}
-            {#if !group.read}
+            {#if !read}
               <IconButton
                 variant="ghost"
                 size="small"
-                disabled={marking.has(group.latest.event_id)}
+                disabled={marking}
                 label={i18n.t('inbox.markRead', { room: name })}
-                onclick={(event) => {
-                  const element = event.currentTarget.closest('li');
-                  if (element) void markRead(group.latest, element);
-                }}><ChecksIcon /></IconButton
+                onclick={(event) => void markRead(group.items, event.currentTarget)}
+                ><ChecksIcon /></IconButton
               >
             {/if}
-          {/snippet}
-        </InboxFeedRow>
-      {/each}
-      {#each unlisted as room (room.room_id)}
-        {@const name = roomList.labelFor(room.room_id)}
-        {@const counts = roomList.badgeUnreadFor(room)}
-        <InboxFeedRow
-          compact
-          roomId={room.room_id}
-          eventId={room.latest_event?.event_id ?? ''}
-          {name}
-        >
-          <span class="head">
-            <span class="name">{name}</span>
-            {#if counts.highlight > 0}<AtIcon aria-label={i18n.t('inbox.mention')} />{/if}
-          </span>
-          {#snippet message()}
-            <p class="preview">
-              {i18n.t('inbox.unlistedNotifications', { count: notificationCount(counts) })}
-            </p>
-          {/snippet}
-          {#snippet trailing()}
-            <IconButton
-              variant="ghost"
-              size="small"
-              disabled={marking.has(room.room_id)}
-              label={i18n.t('inbox.markRead', { room: name })}
-              onclick={() => void markRoomRead(room.room_id)}><ChecksIcon /></IconButton
-            >
           {/snippet}
         </InboxFeedRow>
       {/each}
     </ul>
   {/if}
-  {#if !compact && (feed.hasMore || includeRead)}
+
+  {#if feed.hasMore || (includeRead && feed.olderHistory)}
     <Button
       class="load-older"
       variant="ghost"
       size="small"
       disabled={feed.backfilling}
-      onclick={() => {
-        void loadOlder();
-      }}
+      onclick={() => void loadOlder()}
     >
       {i18n.t(feed.backfilling ? 'inbox.checking' : 'inbox.loadOlder')}
     </Button>
@@ -451,26 +472,54 @@
 <style>
   section {
     display: grid;
+    min-width: 0;
+  }
+
+  .controls,
+  .filters,
+  .categories {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-200);
+  }
+
+  .controls {
+    justify-content: space-between;
+    margin-bottom: var(--space-300);
   }
 
   .filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-100);
+    flex: 1 1 auto;
   }
 
-  :global(.filter) {
-    background: transparent;
-    border-color: transparent;
-    border-radius: var(--radius-pill);
+  .controls :global(.mark-all) {
+    margin-inline-start: auto;
+  }
+
+  .categories :global(.choice) {
+    font-size: var(--font-size-body);
+    gap: var(--space-200);
+    min-height: 2.75rem;
+    padding-inline: var(--space-400);
+  }
+
+  .count {
+    background: var(--surface-var-container);
+    border-radius: var(--radii-pill);
     color: var(--surface-var-on-container);
     font-size: var(--font-size-small);
-    padding: 0 var(--space-300);
+    font-variant-numeric: tabular-nums;
+    min-width: 1.25rem;
+    padding-inline: var(--space-100);
+    text-align: center;
   }
 
-  :global(.filter:hover:not(:disabled)) {
-    background: var(--surface-var-container-hover);
-    color: var(--surface-var-on-container);
+  .unread-dot {
+    background: var(--supporter-red);
+    border-radius: 50%;
+    height: 0.5rem;
+    width: 0.5rem;
   }
 
   .feed {
@@ -479,39 +528,52 @@
     color: var(--bg-on-container);
     list-style: none;
     margin: 0;
+    min-width: 0;
     padding: 0;
   }
 
-  .head {
-    align-items: center;
-    display: flex;
-    gap: var(--space-200);
-    min-width: 0;
-  }
-
-  .name {
-    font-size: var(--font-size-label);
+  .room-name {
     font-weight: var(--font-weight-medium);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
-  .head :global(svg) {
-    color: var(--primary-main);
-    flex-shrink: 0;
-    height: var(--icon-size-small);
-    width: var(--icon-size-small);
-  }
-
-  :global(.read) .name {
+  :global(.read) .room-name {
     color: var(--surface-var-on-container);
     font-weight: var(--font-weight-normal);
+  }
+
+  .notification + .notification {
+    border-block-start: var(--border-width) solid var(--bg-container-line);
+    margin-block-start: var(--space-200);
+    padding-block-start: var(--space-200);
+  }
+
+  .scrollable-preview {
+    max-block-size: 12rem;
+    min-width: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    scrollbar-width: thin;
+  }
+
+  .scrollable-preview:global(.has-overflow) {
+    overscroll-behavior-y: contain;
+  }
+
+  .scrollable-preview :global(mark.quoted-passage-highlight),
+  .scrollable-preview :global(.formatted-body .inbox-mention-highlight) {
+    background: var(--warn-container);
+    border-radius: var(--radii-200);
+    color: var(--warn-on-container);
   }
 
   .preview {
     font-size: var(--font-size-editor);
     margin: var(--space-100) 0;
+  }
+
+  .fallback-body {
+    white-space: pre-wrap;
   }
 
   .empty {
@@ -534,17 +596,5 @@
   :global(.load-older) {
     justify-self: center;
     margin-top: var(--space-300);
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    :global(.filter) {
-      transition: background var(--motion-fast) var(--motion-easing-standard);
-    }
-  }
-
-  @media (pointer: coarse) {
-    :global(.filter) {
-      min-height: 2.75rem;
-    }
   }
 </style>

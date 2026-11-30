@@ -16,6 +16,7 @@ import type {
 
 import { adoptQuietRooms, setUnreadDot } from '#lib/rooms/quiet-rooms.svelte.js';
 import { roomNotifications, roomUnread } from '#lib/rooms/unread.js';
+import { setSortSpaceByLatestMessage } from '#lib/rooms/space-room-sort.svelte.js';
 import { setPreference } from '#lib/settings/preferences.svelte.js';
 import { bannerChanged } from '#lib/features/room/room-banner.svelte.js';
 import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.js';
@@ -238,7 +239,7 @@ test('a room that is not a direct chat can be made one from its menu', async () 
   await mountNav();
 
   await openMenu('Plain');
-  expect(screen.queryByRole('menuitem', { name: /room\.menuConvertToGroup/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /room\.menuConvertToRoom/ })).toBeNull();
   await user.click(await screen.findByRole('menuitem', { name: /room\.menuConvertToDirect/ }));
 
   expect(core.rpc.account.setDirect).toHaveBeenCalledExactlyOnceWith({
@@ -445,6 +446,69 @@ test('each page renders its section in the order the core lists it', async () =>
   visit('/direct');
   await mountNav();
   expect(roomNames()).toEqual(['D', 'C']);
+});
+
+test('the space menu sorts rooms by latest message within their groups', async () => {
+  const spaceId = '!sort:example.org';
+  const empty = makeRoom({ room_id: '!empty:example.org', name: 'Empty' });
+  const older = makeRoom({
+    room_id: '!older:example.org',
+    name: 'Older',
+    latest_event: latest('First', 1),
+  });
+  const newer = makeRoom({
+    room_id: '!newer:example.org',
+    name: 'Newer',
+    latest_event: latest('Second', 2),
+  });
+  const category = makeRoom({
+    room_id: '!category:example.org',
+    name: 'Category',
+    room_kind: 'space',
+  });
+  const nestedFirst = makeRoom({
+    room_id: '!nested-first:example.org',
+    name: 'Nested first',
+    latest_event: latest('First', 1),
+  });
+  const nestedSecond = makeRoom({
+    room_id: '!nested-second:example.org',
+    name: 'Nested second',
+    latest_event: latest('Second', 2),
+  });
+  roomsFixture.rooms = [
+    makeRoom({ room_id: spaceId, name: 'Test space', room_kind: 'space' }),
+    empty,
+    older,
+    newer,
+    category,
+    nestedFirst,
+    nestedSecond,
+  ];
+  listSections(
+    sectionView(spaceId, {
+      rooms: [empty.room_id, older.room_id, newer.room_id],
+      subspaces: [
+        treeCategory(category.room_id, 0, [
+          treeRoom(nestedFirst.room_id, 1),
+          treeRoom(nestedSecond.room_id, 1),
+        ]),
+      ],
+    })
+  );
+  visit('/space/!sort%3Aexample.org', { spaceId });
+  onTestFinished(() => setSortSpaceByLatestMessage(spaceId, false));
+  await mountNav();
+
+  const messageRooms = () => roomNames().filter((name) => name !== category.name);
+  expect(messageRooms()).toEqual(['Empty', 'Older', 'Newer', 'Nested first', 'Nested second']);
+  await user.click(screen.getByRole('button', { name: 'nav.listOptions' }));
+  const sort = await screen.findByRole('menuitemcheckbox', { name: 'nav.sortByLatestMessage' });
+  await user.click(sort);
+  expect(sort).toHaveAttribute('aria-checked', 'true');
+  expect(messageRooms()).toEqual(['Newer', 'Older', 'Empty', 'Nested second', 'Nested first']);
+  await user.click(sort);
+  expect(messageRooms()).toEqual(['Empty', 'Older', 'Newer', 'Nested first', 'Nested second']);
 });
 
 test('favourites sit in their own section above the rest of the list', async () => {
@@ -740,6 +804,28 @@ test('a space with rules offers them beneath the lobby', async () => {
   );
 });
 
+test('a space opened before shows its rules at once', async () => {
+  roomsFixture.rooms = [
+    makeRoom({ room_id: '!ruled:example.org', name: 'Ruled', room_kind: 'space' }),
+  ];
+  visit('/space/!ruled:example.org', { spaceId: '!ruled:example.org' });
+  core.rpc.room_state.rules.mockResolvedValueOnce({
+    source_room_id: '!ruled:example.org',
+    html: '<p>Be kind</p>',
+    version: 1,
+    require_acceptance: false,
+    accepted: false,
+    updated_at: null,
+  });
+  await mountNav();
+  await screen.findByRole('link', { name: 'room.rulesTitle' });
+
+  cleanup();
+  core.rpc.room_state.rules.mockReturnValueOnce(new Promise(() => {}));
+  await mountNav();
+  expect(screen.getByRole('link', { name: 'room.rulesTitle' })).toBeInTheDocument();
+});
+
 test('a space you cannot add rooms to does not show a create action', async () => {
   roomsFixture.rooms = [
     makeRoom({ room_id: '!space:example.org', name: 'Design', room_kind: 'space' }),
@@ -750,13 +836,17 @@ test('a space you cannot add rooms to does not show a create action', async () =
   expect(screen.queryByRole('button', { name: 'nav.newMenu' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'nav.findOrJoin' })).not.toBeInTheDocument();
 
-  core.rpc.members.permissions.mockResolvedValue({
-    can_invite: false,
-    can_manage_children: true,
-  } as RoomPermissionsView);
+  roomsFixture.rooms = [
+    makeRoom({
+      room_id: '!space:example.org',
+      name: 'Design',
+      room_kind: 'space',
+      can_manage_children: true,
+    }),
+  ];
   cleanup();
   await mountNav();
-  expect(await screen.findByRole('button', { name: 'nav.newMenu' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'nav.newMenu' })).toBeInTheDocument();
 });
 
 test('a space list header shows the space banner above it', async () => {
@@ -993,6 +1083,25 @@ test('direct messages and unspaced rooms without an avatar show their initial', 
   const icon = document.querySelector('.room-row .room-avatar-icon');
   expect(icon?.textContent.trim()).toBe('G');
   expect(icon?.querySelector('svg')).toBeNull();
+});
+
+test('a group chat without an avatar shows its people in place of one', async () => {
+  roomsFixture.rooms = [
+    makeRoom({
+      room_id: '!group:example.org',
+      name: 'Trip',
+      is_direct: true,
+      group_members: [
+        { user_id: '@alice:example.org', name: 'Alice', avatar_url: null },
+        { user_id: '@bob:example.org', name: null, avatar_url: null },
+      ],
+    }),
+  ];
+
+  await mountNav();
+  const people = Array.from(document.querySelectorAll('.room-row .group-avatar .avatar-root'));
+  expect(people.map((person) => person.textContent.trim())).toEqual(['A', 'B']);
+  expect(document.querySelector('.room-row .room-avatar-icon')).toBeNull();
 });
 
 test('an active call in a text room shows its participants and count in the room row', async () => {
@@ -1418,7 +1527,7 @@ test('a custom emote in a message preview shows as its image', async () => {
       room_id: '!r:example.org',
       name: 'Room',
       latest_event: latest('hi :blob:', 1, {
-        emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob' }],
+        emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob', offset: 3 }],
       }),
     }),
   ];
@@ -1450,7 +1559,7 @@ test.each([
         join_rule: joinRule,
         media_previews: roomLevel,
         latest_event: latest('hi :blob:', 1, {
-          emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob' }],
+          emotes: [{ alt: ':blob:', source: 'mxc://example.org/blob', offset: 3 }],
         }),
       }),
     ];

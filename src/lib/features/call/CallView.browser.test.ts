@@ -3,6 +3,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
+import { RoomCallLayoutState } from '../room/room-call-layout.svelte.js';
+
+vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
+vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('./call-telemetry', () => ({ CallTelemetry: vi.fn() }));
 
 import { setLanguage } from '#lib/i18n.js';
@@ -124,7 +128,7 @@ test.for([
 
 test('the wrapped controls dock floats inside the stage without reserving space below the video', async () => {
   await page.viewport(402, 874);
-  const screen = await renderCall();
+  const screen = await renderCall(activeCall({ native: false }));
   const { container } = screen;
   const stage = container.querySelector<HTMLElement>('.stage');
   const controls = container.querySelector<HTMLElement>('.dock .controls');
@@ -141,6 +145,19 @@ test('the wrapped controls dock floats inside the stage without reserving space 
   await expect
     .element(screen.getByRole('button', { name: 'Collapse participant panel' }))
     .not.toBeInTheDocument();
+});
+
+test('a native camera view on a phone stays clear of the controls dock', async () => {
+  await page.viewport(402, 874);
+  const { container } = await renderCall();
+  const controls = container.querySelector<HTMLElement>('.dock .controls');
+  const video = container.querySelector<HTMLElement>('.tile .video');
+  if (!controls || !video) throw new Error('call not rendered');
+
+  await expect.poll(() => video.getBoundingClientRect().height).toBeGreaterThan(0);
+  await expect
+    .poll(() => controls.getBoundingClientRect().top - video.getBoundingClientRect().bottom)
+    .toBeGreaterThanOrEqual(0);
 });
 
 test.for([
@@ -454,13 +471,21 @@ test('a short native stage keeps the watched share controls reachable beside a p
 
 test('native screen video keeps its slot when the controls hide', async () => {
   await page.viewport(980, 800);
-  const screen = await renderCall(activeCall({ sharing: true }));
+  const session = activeCall({ sharing: true });
+  session.transport.participants[0].speaking = true;
+  const screen = await renderCall(session);
   const stage = screen.getByRole('region', { name: 'Call' }).element();
   const slot = stage.querySelector('.featured .video');
   const top = stage.querySelector('.top');
   const stop = top?.querySelector('.stop-watching button');
   const enter = top?.querySelector('.actions button[aria-label="Full screen"]');
   if (!slot || !top || !stop || !enter) throw new Error('Native share not rendered');
+  await userEvent.click(screen.getByRole('button', { name: 'Collapse participant panel' }));
+  const speakers = screen.getByRole('list', { name: 'Speaking now' });
+  await expect.element(speakers.getByText('bob', { exact: true })).toBeVisible();
+  expect(speakers.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    slot.getBoundingClientRect().bottom
+  );
   await userEvent.hover(page.elementLocator(slot));
   const bounds = slot.getBoundingClientRect();
   const center = () =>
@@ -482,32 +507,40 @@ test('native screen video keeps its slot when the controls hide', async () => {
   for (const hit of buttonTargets) expect(hit()).toBe(true);
 });
 
-test('keeps the toolbar visible over the participant menu and removal confirmation', async () => {
+test('the participant menu and removal confirmation keep the toolbar and its anchor in place', async () => {
   await page.viewport(1200, 800);
-  const screen = await renderCall(activeCall({ onModerate: vi.fn() }));
-  screen.container.style.width = '980px';
-  const stage = screen.getByRole('region', { name: 'Call' });
-  await userEvent.hover(stage.getByRole('listitem').nth(1));
-  await userEvent.click(stage.getByRole('button', { name: 'Call controls for bob' }));
-
-  const onLeave = vi.fn();
-  stage.element().addEventListener('pointerleave', onLeave);
-  await userEvent.hover(screen.getByRole('menuitem', { name: 'Turn off bob’s microphone' }));
-  expect(onLeave).toHaveBeenCalled();
+  const onModerate = vi.fn();
+  const session = activeCall({ native: false, sharing: true, onModerate });
+  session.transport.participants[0].microphone = undefined;
+  const { container } = await render(CallViewHarness, {
+    session,
+    members: [],
+    roomLayout: new RoomCallLayoutState(),
+  });
+  container.style.cssText = 'display:flex;width:554px;height:600px';
+  const stage = page.getByRole('region', { name: 'Call' });
+  const stageElement = stage.element();
+  const trigger = page.getByRole('button', { name: 'Call controls for bob' });
+  await userEvent.hover(stage.getByRole('listitem').filter({ has: trigger }));
+  await userEvent.click(trigger);
+  const anchor = trigger.element().getBoundingClientRect().toJSON();
+  const leave = vi.fn();
+  stageElement.addEventListener('pointerleave', leave);
+  const mute = page.getByRole('menuitem', { name: 'Turn off bob’s microphone' });
+  await userEvent.hover(mute);
+  expect(leave).toHaveBeenCalled();
   await expect.element(stage).not.toHaveClass('resting');
+  expect(trigger.element().getBoundingClientRect().toJSON()).toEqual(anchor);
 
-  const remove = screen.getByRole('menuitem', { name: 'Remove bob from call' });
-  await userEvent.hover(remove);
-  await expect.element(stage).not.toHaveClass('resting');
-  await userEvent.click(remove);
-  const dialog = screen.getByRole('dialog', { name: 'Remove bob from this call?' });
+  await userEvent.click(page.getByRole('menuitem', { name: 'Remove bob from call' }));
+  const dialog = page.getByRole('dialog', { name: 'Remove bob from this call?' });
   await expect.element(dialog).toBeVisible();
-  stage.element().dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
-  await expect.element(stage).not.toHaveClass('resting');
-
+  stageElement.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+  await expect.element(stageElement).not.toHaveClass('resting');
   await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  expect(onModerate).not.toHaveBeenCalled();
   await expect.element(dialog).not.toBeInTheDocument();
-  stage.element().dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+  stageElement.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
   await expect.element(stage).toHaveClass('resting');
 });
 
@@ -607,6 +640,14 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   );
   await userEvent.fill(chat, 'Chat stays usable while the screen is zoomed');
   await expect.element(chat).toHaveValue('Chat stays usable while the screen is zoomed');
+
+  const wheel = new WheelEvent('wheel', { deltaY: -2000, bubbles: true, cancelable: true });
+  viewport.dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(true);
+  await expect.poll(() => transform().a).toBe(8);
+  await expect.element(slider).toHaveAttribute('aria-valuenow', '800');
+  viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 250, cancelable: true }));
+  await expect.poll(() => transform().a).toBe(6);
 
   await userEvent.hover(surface);
   await userEvent.click(slider);

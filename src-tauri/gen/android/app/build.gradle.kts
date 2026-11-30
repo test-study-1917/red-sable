@@ -40,6 +40,8 @@ android {
     namespace = "moe.sable.client"
     compileSdk = 37
     System.getenv("ANDROID_NDK_VERSION")?.let { ndkVersion = it }
+    // Set by scripts/build/android.mjs, which checks it is ndkVersion.
+    System.getenv("SABLE_ANDROID_NDK_PATH")?.let { ndkPath = it }
 
     defaultConfig {
         minSdk = 24
@@ -284,6 +286,7 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.core)
     implementation(libs.material)
     implementation(libs.androidx.lifecycle.process)
     coreLibraryDesugaring(libs.desugar.jdk.libs)

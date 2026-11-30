@@ -15,6 +15,7 @@
     trailing: Snippet;
     message?: Snippet;
     compact?: boolean;
+    onOpen?: (event: MouseEvent) => void;
   }
 
   let {
@@ -26,6 +27,7 @@
     trailing,
     message,
     compact = false,
+    onOpen,
   }: Props = $props();
   const roomList = useRoomList();
 
@@ -33,13 +35,19 @@
 </script>
 
 <li class={[className, { compact }]}>
-  <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the route itself -->
-  <a class="row" href={roomSectionPath(roomList.rooms, roomId, eventId)} draggable="false">
+  <!-- eslint-disable svelte/no-navigation-without-resolve -- roomSectionPath resolves the route itself -->
+  <a
+    class="row"
+    href={roomSectionPath(roomList.rooms, roomId, eventId)}
+    draggable="false"
+    onclick={onOpen}
+  >
     <Avatar id={roomId} src={avatarUrl} {name} />
     <span class="body">
       {@render children()}
     </span>
   </a>
+  <!-- eslint-enable svelte/no-navigation-without-resolve -->
   {@render trailing()}
   {#if message}
     <div class="message">{@render message()}</div>

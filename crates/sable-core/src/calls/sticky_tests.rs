@@ -10,7 +10,8 @@ use wiremock::{
 };
 
 use super::{
-    Event, LeaveCode, LeaveOut, StickyExpiry, StickySync, send, send_delayed, unexpired_events,
+    Event, LeaveCode, LeaveOut, StickyExpiry, StickySync, cross_signed_sender_device, send,
+    send_delayed, unexpired_events,
 };
 use crate::delayed_events::DelayedEventsSupport;
 
@@ -30,7 +31,7 @@ fn plaintext_membership_is_rejected_in_encrypted_rooms() {
         value: json!({"type":"org.matrix.msc4143.rtc.member", "sender":"@a:example.org", "event_id":"$a", "origin_server_ts":100,
             "msc4354_sticky":{"duration_ms":60000},
             "content":{"msc4354_sticky_key":"member", "slot_id":"m.call#ROOM", "application":{"type":"m.call"},
-                "member":{"user_id":"@a:example.org", "device_id":"DEVICE", "id":"member"}}}),
+                "member":{"user_id":"@a:example.org", "device_id":"DEVICE", "id":"member", "membership":"join"}}}),
         device: None,
         redacts: None,
         expiry: StickyExpiry::Known(60_100),
@@ -44,6 +45,7 @@ fn plaintext_membership_is_rejected_in_encrypted_rooms() {
     );
     let mut memberships = crate::calls::membership::StickyMemberships::default();
     assert!(event.apply(&mut memberships, false, 100));
+    assert_eq!(memberships.members(100).len(), 1);
 }
 
 #[test]
@@ -542,13 +544,13 @@ fn member_batch(
     event_batch(
         room,
         &json!({
-            "type": "m.rtc.member", "sender": "@other:example.org", "event_id": "$member",
+            "type": "org.matrix.msc4143.rtc.member", "sender": "@other:example.org", "event_id": "$member",
             "origin_server_ts": origin, "msc4354_sticky": {"duration_ms": 900_000},
             "unsigned": { (ttl_field): ttl },
             "content": {
                 "msc4354_sticky_key": "member", "slot_id": "m.call#ROOM",
                 "application": {"type": "m.call"},
-                "member": {"user_id": "@other:example.org", "device_id": "PHONE", "id": "member"},
+                "member": {"user_id": "@other:example.org", "device_id": "PHONE", "id": "member", "membership": "join"},
                 "transports": {"published": [{"type": "livekit", "livekit_service_url": "https://sfu.example"}]}
             }
         }),
@@ -630,7 +632,7 @@ async fn test_tombstone_expiring_between_receipt_and_apply_still_replaces_join()
         let response = event_batch(
             &room,
             &json!({
-                "type": "m.rtc.member", "sender": "@other:example.org", "event_id": id,
+                "type": "org.matrix.msc4143.rtc.member", "sender": "@other:example.org", "event_id": id,
                 "origin_server_ts": 1_400, "msc4354_sticky": {"duration_ms": 900_000},
                 "unsigned": {"sticky_duration_ttl_ms": ttl},
                 "content": {"msc4354_sticky_key": "member"}
@@ -822,4 +824,39 @@ async fn test_members_in_the_sdk_sticky_map_feed_the_call() {
             Some(expires_at + ttl)
         );
     }
+}
+
+#[test]
+fn a_media_key_is_only_taken_from_a_device_its_owner_cross_signed() {
+    use matrix_sdk::deserialized_responses::{
+        AlgorithmInfo, EncryptionInfo, VerificationLevel, VerificationState,
+    };
+
+    let info = |verification_state| EncryptionInfo {
+        sender: ruma::owned_user_id!("@kris:localhost"),
+        sender_device: Some("PHONE".into()),
+        forwarder: None,
+        algorithm_info: AlgorithmInfo::OlmV1Curve25519AesSha2 {
+            curve25519_public_key_base64: String::new(),
+        },
+        verification_state,
+    };
+
+    assert_eq!(
+        cross_signed_sender_device(&info(VerificationState::Verified)).as_deref(),
+        Some("PHONE".into())
+    );
+    assert_eq!(
+        cross_signed_sender_device(&info(VerificationState::Unverified(
+            VerificationLevel::UnverifiedIdentity
+        )))
+        .as_deref(),
+        Some("PHONE".into())
+    );
+    assert_eq!(
+        cross_signed_sender_device(&info(VerificationState::Unverified(
+            VerificationLevel::UnsignedDevice
+        ))),
+        None
+    );
 }

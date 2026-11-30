@@ -7,6 +7,7 @@
   import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
 
   import { useCoreClient } from '#lib/core/context.js';
+  import { truncateGraphemes } from '#lib/graphemes.js';
   import { i18n } from '#lib/i18n.js';
   import { isPlainClick } from '#lib/ui/plain-click.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -22,7 +23,7 @@
     parseZonedDatetime,
   } from '#lib/features/composer/time-markup.js';
   import { markAbbreviations } from '../abbreviations';
-  import { formatMessageTimestamp, formatTime } from '#lib/ui/date-time.js';
+  import { formatMessageTimestamp, formatTime, uses24HourClock } from '#lib/ui/date-time.js';
   import { hasRoomAbbreviations, useRoomAbbreviations } from '../room-abbreviations.svelte.js';
   import {
     hasRoomMemberNames,
@@ -383,9 +384,9 @@
     const zoned = time ? parseZonedDatetime(time.dateTime) : null;
     if (!zoned) return null;
     const local = formatTime(zoned.instant);
-    const utc = formatUtcTime(zoned.instant, preferences.hour24Clock);
+    const utc = formatUtcTime(zoned.instant, uses24HourClock());
     const sender = senderTimezone
-      ? formatTimeInZone(zoned.instant, senderTimezone, preferences.hour24Clock)
+      ? formatTimeInZone(zoned.instant, senderTimezone, uses24HourClock())
       : null;
     return sender
       ? i18n.t('timeline.timeMarkupDetailWithSender', {
@@ -432,7 +433,7 @@
     if (!anchor.isConnected || room === null) return;
     const short =
       snippet.length > EVENT_SNIPPET_LENGTH
-        ? `${snippet.slice(0, EVENT_SNIPPET_LENGTH - 1)}…`
+        ? `${truncateGraphemes(snippet, EVENT_SNIPPET_LENGTH - 1)}…`
         : snippet;
     label.textContent = short ? `${room}: ${short}` : room;
   }

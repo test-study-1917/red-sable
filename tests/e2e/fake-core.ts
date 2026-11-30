@@ -6,6 +6,7 @@ import type {
   EncryptionStatusView,
   EventNotificationsView,
   ImagePackView,
+  InboxCounts,
   KeyBackupDownloadView,
   KeywordNotificationView,
   MentionNotificationsView,
@@ -72,6 +73,8 @@ declare global {
     __e2eFetchMedia?: (source: string, width: number, height: number) => Promise<Uint8Array>;
     __e2eMembers?: MemberView[];
     __e2eMentionEventIds?: string[];
+    __e2eInboxCounts?: InboxCounts;
+    __e2eInboxPreview?: TimelineItemView;
     __e2eRelationEvents?: unknown[];
     /** Extra room state by event type, with an empty state key. */
     __e2eRoomState?: Record<string, unknown>;
@@ -184,6 +187,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       avatar_url: null,
       is_direct: workerMode === 'direct',
       direct_targets: workerMode === 'direct' ? ['@alice:example.test'] : [],
+      group_members: [],
       join_rule: 'invite',
       tags: [],
       state: 'joined',
@@ -196,6 +200,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       supports_restricted: false,
       supports_knock_restricted: false,
       space_children: [],
+      can_manage_children: false,
       bridge: null,
       media_previews: null,
       unread:
@@ -257,6 +262,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       topic:
         'A topic long enough to clamp: it introduces the space, lists the rules, thanks the moderators and links the map. It repeats itself at length so the hero has something to cut: the rules again, the moderators again, the map again, and a closing paragraph that keeps going well past the three lines the hero shows before it hands the rest to the dialog.',
       room_kind: 'space',
+      can_manage_children: true,
       encrypted: false,
       unread: 0,
       notifying: 0,
@@ -1010,6 +1016,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
     };
 
     const seenNotifications = new Set<string>();
+    const inboxEventIds = new Set<string>();
     const rpcHandlers: RpcHandlers = {
       'auth.login': () => {
         signedOut = false;
@@ -1328,26 +1335,50 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         ]
           .map((item) => ({
             ...item,
-            read: params.focused ? seenNotifications.has(item.event_id) : item.read,
+            read: item.read || (params.focused === true && seenNotifications.has(item.event_id)),
+            reply_to_event_id:
+              window.__e2eInboxPreview?.event_id === item.event_id
+                ? (window.__e2eInboxPreview.in_reply_to?.event_id ?? null)
+                : null,
           }))
           .filter(
             (item) =>
-              (!params.focused ||
-                (item.highlight && rooms.get(item.room_id)?.state === 'joined')) &&
-              (params.room_id == null || item.room_id === params.room_id) &&
-              (params.include_read || !item.read) &&
-              (params.filter !== 'mentions' || item.highlight) &&
-              (params.filter !== 'direct' || item.is_direct)
+              (!params.focused || rooms.get(item.room_id)?.state === 'joined') &&
+              (params.room_id == null || item.room_id === params.room_id)
           );
+        const unreadMentions = items.filter((item) => !item.read && item.highlight).length;
+        for (const item of items) inboxEventIds.add(item.event_id);
+        const matches = items.filter(
+          (item) =>
+            (params.include_read || !item.read) &&
+            (params.filter !== 'mentions' || item.highlight) &&
+            (params.filter !== 'all' || !params.focused || item.highlight) &&
+            (params.filter !== 'direct' || item.is_direct) &&
+            (params.filter !== 'replies' || item.reply_to_event_id !== null) &&
+            params.filter !== 'threads'
+        );
         return {
-          items: items.map((item) => ({
+          items: matches.slice(0, params.limit).map((item) => ({
             ...item,
-            kind: item.highlight ? 'mention' : 'message',
+            kind: params.filter === 'replies' ? 'reply' : item.highlight ? 'mention' : 'message',
             jump_event_id: item.event_id,
             reaction_key: '',
             keyword: '',
           })),
-          has_more: false,
+          has_more: matches.length > params.limit,
+          counts: params.focused
+            ? (window.__e2eInboxCounts ?? {
+                replies: items.filter((item) => !item.read && item.reply_to_event_id !== null)
+                  .length,
+                mentions: unreadMentions,
+                all: unreadMentions,
+                total: unreadMentions,
+                room_messages: false,
+                room_events: false,
+                threads: 0,
+                direct: false,
+              })
+            : undefined,
         };
       },
       'notifications.mark_notification_seen': (params, port) => {
@@ -1357,6 +1388,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       },
       'notifications.mark_notifications_seen': (params, port) => {
         for (const id of params.event_ids) seenNotifications.add(id);
+        port.emit({ type: 'inbox_changed' });
+        return null;
+      },
+      'notifications.mark_all_notifications_seen': (_params, port) => {
+        for (const id of inboxEventIds) seenNotifications.add(id);
         port.emit({ type: 'inbox_changed' });
         return null;
       },
@@ -1784,9 +1820,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           ...(candidateRoom ? timelineItems(candidateRoom.name ?? '') : []),
           ...(params.room_id === room.room_id ? discoveryThreads : []),
         ];
-        return params.event_ids.flatMap((eventId) =>
-          items.filter((candidate) => candidate.event_id === eventId)
-        );
+        return params.event_ids.flatMap((eventId) => {
+          const preview = window.__e2eInboxPreview;
+          if (preview?.event_id === eventId) return [preview];
+          return items.filter((candidate) => candidate.event_id === eventId);
+        });
       },
       'timeline.events': () => [],
       'timeline.history_page': () =>

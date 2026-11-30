@@ -93,6 +93,9 @@
       <MessageScope {roomId}>
         <TimelineItem
           item={shown}
+          replyTarget={shown.in_reply_to
+            ? eventItems.get(roomId, shown.in_reply_to.event_id)
+            : null}
           {collapsed}
           preview
           {headerAction}

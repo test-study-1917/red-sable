@@ -153,7 +153,7 @@ test.describe('on a pristine account', () => {
     const row = inbox.getByRole('listitem').filter({ hasText: roomName });
     await expect(row).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
 
-    await inbox.getByRole('button', { name: 'Mentions' }).click();
+    await inbox.getByRole('button', { name: /^Mentions/ }).click();
     await expect(page).toHaveURL(/\?filter=mentions$/);
     await expect(row).toBeVisible();
 
@@ -181,9 +181,8 @@ test.describe('on a pristine account', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await app.openRooms();
 
-    await expect(page.getByRole('link', { name: 'Inbox, 2 waiting' }).first()).toBeVisible({
-      timeout: COLD_BOOT_TIMEOUT,
-    });
+    const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
+    await expect(bell.first()).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
     const rooms = page.locator('a[href="/rooms"]').first();
     await expect(rooms.locator('.unread-badge-count [aria-hidden="true"]')).toHaveText('1');
     await expect(rooms).toHaveAccessibleDescription('1 mention');

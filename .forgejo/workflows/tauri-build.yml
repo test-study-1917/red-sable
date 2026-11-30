@@ -654,7 +654,7 @@ jobs:
     # The pinned image is amd64.
     runs-on: ubuntu-latest
     container:
-      image: ubuntu:resolute@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
+      image: ubuntu:resolute@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
     timeout-minutes: 150
     env:
       TAG: ${{ needs.setup-release.outputs.tag }}
@@ -666,6 +666,11 @@ jobs:
           # The runner mounts the host's zoneinfo read-only, so tzdata cannot unpack there.
           echo 'path-exclude=/usr/share/zoneinfo/*' > /etc/dpkg/dpkg.cfg.d/runner-zoneinfo
           apt-get update
+          # It also mounts the host's /etc/localtime, which tzdata's postinst cannot replace.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata || {
+            sed -i '/localtime\.dpkg-new/d' /var/lib/dpkg/info/tzdata.postinst
+            dpkg --configure tzdata
+          }
           apt-get install -y --no-install-recommends ca-certificates clang git llvm
           git init -q /shared/workdir/SableClient/sable-next
           cd /shared/workdir/SableClient/sable-next
@@ -972,7 +977,7 @@ jobs:
       - name: Attach AltStore source to release
         run: node scripts/ci/forgejo-release.mjs upload altstore-source.json
   publish-latest:
-    name: Refresh latest tag
+    name: Refresh latest channel metadata
     needs: [setup-release, altstore, obtainium]
     if: ${{ needs.setup-release.outputs.nightly != 'true' }}
     runs-on: ubuntu-latest
@@ -985,7 +990,6 @@ jobs:
       - name: Check out repository
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Upload manifests to latest
         run: |
@@ -999,11 +1003,6 @@ jobs:
             --tag "$TAG" --pattern "sable-$VERSION-x64.msi" --dir .
           mv "sable-$VERSION-x64.exe" sable-windows-x86_64-setup.exe
           mv "sable-$VERSION-x64.msi" sable-windows-x86_64.msi
-
-          git tag -f latest "$SHA"
-          git push --force \
-            "https://oauth2:${FORGEJO_TOKEN}@git.sable.moe/${FORGEJO_REPOSITORY}.git" \
-            refs/tags/latest
 
           node scripts/ci/forgejo-release.mjs ensure \
             --tag latest \
@@ -1093,7 +1092,11 @@ jobs:
         run: |
           mkdir manifests
           node scripts/ci/forgejo-release.mjs download --pattern 'latest-mac*.yml' --dir manifests
-          node electron/merge-mac-manifests.mjs manifests/latest-mac.yml manifests/latest-mac-x64.yml
+          if [ -f manifests/latest-mac-x64.yml ]; then
+            node electron/merge-mac-manifests.mjs manifests/latest-mac.yml manifests/latest-mac-x64.yml
+          else
+            echo '::warning::No Intel macOS manifest; publishing the arm64 one alone.'
+          fi
           node scripts/ci/forgejo-release.mjs upload manifests/latest-mac.yml
           node scripts/ci/forgejo-release.mjs upload --tag latest manifests/latest-mac.yml
   sign-release:
@@ -1138,12 +1141,13 @@ jobs:
   distribute-aur:
     name: Publish to the AUR
     needs: [setup-release, github-bundles]
+    # Stable releases ship as `sable` in Arch Linux's extra repository.
+    if: ${{ needs.setup-release.outputs.nightly == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       TAG: ${{ needs.setup-release.outputs.tag }}
       VERSION: ${{ needs.setup-release.outputs.version }}
-      IS_NIGHTLY: ${{ needs.setup-release.outputs.nightly }}
     steps:
       - name: Check out repository
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1163,15 +1167,9 @@ jobs:
             echo '::notice::AUR_KEY is not set; skipping the AUR publish.'
             exit 0
           fi
-          if [ "$IS_NIGHTLY" = 'true' ]; then
-            pkg=sable-nightly-bin
-            pkgver="${VERSION//-/.}"
-            relver="$VERSION"
-          else
-            pkg=sable-bin
-            pkgver="$VERSION"
-            relver=-
-          fi
+          pkg=sable-nightly-bin
+          pkgver="${VERSION//-/.}"
+          relver="$VERSION"
           sha="$(sha256sum "debs/sable-${VERSION}-amd64.deb" | awk '{print $1}')"
 
           mkdir -p ~/.ssh
@@ -1229,6 +1227,10 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
+          if [ ! -f "dmg/sable-${VERSION}-x64.dmg" ]; then
+            echo '::warning::No Intel macOS DMG; leaving the Homebrew cask on the previous version.'
+            exit 0
+          fi
           arm="$(sha256sum "dmg/sable-${VERSION}-arm64.dmg" | awk '{print $1}')"
           intel="$(sha256sum "dmg/sable-${VERSION}-x64.dmg" | awk '{print $1}')"
           export GIT_TERMINAL_PROMPT=0

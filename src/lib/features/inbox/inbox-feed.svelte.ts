@@ -1,11 +1,24 @@
-import type { InboxFilter, InboxItemView, Rpc } from '#src/generated/protocol';
+import type { InboxCounts, InboxFilter, InboxItemView, Rpc } from '#src/generated/protocol';
+import { createContext, untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
-import { NOTIFICATION_GROUP_LIMIT } from './inbox';
+import type { CoreClient } from '#lib/core/client.svelte.js';
+import type { RoomList } from '#lib/rooms/room-list.svelte.js';
+import { backfillSignal, NOTIFICATION_GROUP_LIMIT } from './inbox';
 
 export type InboxFeedCommands = Pick<Rpc['notifications'], 'inbox' | 'backfillInbox'>;
 
 export class InboxFeed {
   items = $state.raw<InboxItemView[]>([]);
+  counts = $state.raw<InboxCounts>({
+    all: 0,
+    total: 0,
+    replies: 0,
+    mentions: 0,
+    threads: 0,
+    direct: false,
+    room_messages: false,
+    room_events: false,
+  });
   hasMore = $state(false);
   loaded = $state(false);
   backfilling = $state(false);
@@ -19,17 +32,27 @@ export class InboxFeed {
   #running: Promise<void> | null = null;
   #disposed = false;
 
+  get loadFailed(): boolean {
+    return this.#loadFailed;
+  }
+
+  get backfillFailed(): boolean {
+    return this.#backfillFailed;
+  }
+
   /** A feed for `roomId` counts `limit` in events instead of rooms. */
   constructor(
     private readonly commands: InboxFeedCommands,
-    private readonly roomId: string | null = null
+    private readonly roomId: string | null = null,
+    private readonly focused = false
   ) {}
 
   async load(filter: InboxFilter, includeRead: boolean, limit: number, query = ''): Promise<void> {
     if (this.#disposed) return;
     const revision = ++this.#revision;
     try {
-      let queryLimit = this.roomId === null ? limit * NOTIFICATION_GROUP_LIMIT : limit;
+      let queryLimit =
+        this.roomId === null && !this.focused ? limit * NOTIFICATION_GROUP_LIMIT : limit;
       for (;;) {
         const page = await this.commands.inbox({
           filter,
@@ -38,11 +61,13 @@ export class InboxFeed {
           before_ts: null,
           room_id: this.roomId,
           query: query === '' ? null : query,
+          ...(this.focused ? { focused: true } : {}),
         });
         if (revision !== this.#revision) return;
-        if (this.roomId !== null) {
+        if (this.roomId !== null || this.focused) {
           this.items = page.items;
           this.hasMore = page.has_more;
+          if (page.counts) this.counts = page.counts;
           break;
         }
         const groups = new SvelteSet(page.items.map((item) => item.room_id)).size;
@@ -107,4 +132,28 @@ export class InboxFeed {
       await this.#backfill(rerun, hadFailure);
     }
   }
+}
+
+const [useUnreadInboxBackfill, setUnreadInboxBackfill] = createContext<() => InboxFeed | null>();
+export { useUnreadInboxBackfill };
+
+export function provideUnreadInboxBackfill(core: CoreClient, roomList: RoomList): void {
+  let feed = $state.raw<InboxFeed | null>(null);
+  const signal = $derived(backfillSignal(roomList.rooms));
+  setUnreadInboxBackfill(() => feed);
+  $effect(() => {
+    void core.accountRevision;
+    if (core.status !== 'ready' || !core.session) {
+      feed = null;
+      return;
+    }
+    const current = new InboxFeed(core.rpc.notifications);
+    feed = current;
+    $effect(() => {
+      if (signal !== '[]') untrack(() => void current.backfill(false));
+    });
+    return () => {
+      current.dispose();
+    };
+  });
 }
