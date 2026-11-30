@@ -260,6 +260,9 @@
     return () => setKeepScreenOn(false);
   });
   $effect(() => {
+    void callSession.setPictureInPicture(callSession.pictureInPicture);
+  });
+  $effect(() => {
     const inputMode = preferences.callInputMode;
     untrack(() => callSession.setInputMode(inputMode));
   });
@@ -1404,6 +1407,7 @@
     {#if callSession.choosingScreenAudio}
       {#await import('#lib/features/call/ScreenShareAudioDialog.svelte') then { default: ScreenShareAudioDialog }}
         <ScreenShareAudioDialog
+          device={callSession.sharesDeviceAudio}
           onShare={(choice) => void callSession.shareScreenWith(choice)}
           onCancel={() => {
             callSession.choosingScreenAudio = false;

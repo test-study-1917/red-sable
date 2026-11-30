@@ -1370,6 +1370,11 @@
           ],
           "default": "mentions"
         },
+        "inboxRoomEvents": {
+          "title": "Include room events in the inbox dot",
+          "type": "boolean",
+          "default": false
+        },
         "notificationSounds": {
           "title": "Play notification sounds",
           "type": "boolean",
@@ -2964,6 +2969,11 @@
             "quiet"
           ],
           "default": "mentions"
+        },
+        "inboxRoomEvents": {
+          "title": "Include room events in the inbox dot",
+          "type": "boolean",
+          "default": false
         },
         "notificationSounds": {
           "title": "Play notification sounds",

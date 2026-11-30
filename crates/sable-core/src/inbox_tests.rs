@@ -867,16 +867,12 @@ async fn backfill_can_be_limited_to_one_room() {
 #[tokio::test]
 async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
     let server = MatrixMockServer::new().await;
-    let (core, client, _) = setup(&server, 2).await;
+    let (core, client, room) = setup(&server, 2).await;
     let session = core.signed_in().unwrap();
+    let known = serde_json::from_value(message("$known", 200, client.user_id())).unwrap();
     session
-        .record_inbox(
-            notifying(vec![entry("known", 200)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-        )
-        .await
-        .unwrap();
+        .record_live_inbox(&room, &known, &[Action::Notify], session.generation())
+        .await;
     for (from, end, id, ts) in [
         (None, Some("older"), "$known", 200),
         (Some("older"), None, "$missing", 100),

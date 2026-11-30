@@ -3,7 +3,9 @@
     "added": [
       "clockFormat",
       "weekStartDay",
+      "inboxRoomEvents",
       "syncOnPush",
+      "showExtraMessageMenuItems",
       "expandedMessageActions",
       "messageActionReactions"
     ],

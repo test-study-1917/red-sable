@@ -12,6 +12,12 @@ vi.mock('#lib/platform/screen-audio.js', async (original) => ({
   screenAudioSupported: screenAudio.supported,
 }));
 
+const nativeCalls = vi.hoisted(() => ({ on: false }));
+vi.mock('#lib/platform/calls.js', async (original) => ({
+  ...(await original<typeof import('#lib/platform/calls.js')>()),
+  hasNativeCalls: () => nativeCalls.on,
+}));
+
 const sentry = vi.hoisted(() => ({ captureException: vi.fn() }));
 vi.mock('@sentry/sveltekit', async (original) => ({
   ...(await original<typeof import('@sentry/sveltekit')>()),
@@ -206,6 +212,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  nativeCalls.on = false;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   sentry.captureException.mockClear();
@@ -1148,6 +1155,19 @@ test('deafening mutes the microphone and undeafening restores it', async () => {
   });
 });
 
+test('deafening is passed to a transport that can stop receiving audio', async () => {
+  const { client, transport } = harness();
+  transport.setDeafened = vi.fn(() => Promise.resolve());
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  session.setDeafened(true);
+  expect(transport.setDeafened).toHaveBeenLastCalledWith(true);
+
+  session.setDeafened(false);
+  expect(transport.setDeafened).toHaveBeenLastCalledWith(false);
+});
+
 test('undeafening leaves a microphone muted before deafening muted', async () => {
   const { client, transport, emitTransportState } = harness();
   const session = new CallSession(client, { createTransport: () => transport });
@@ -1167,6 +1187,7 @@ test('undeafening leaves a microphone muted before deafening muted', async () =>
 
 test('unmuting while deafened undeafens', async () => {
   const { client, transport, emitTransportState } = harness();
+  transport.setDeafened = vi.fn(() => Promise.resolve());
   const session = new CallSession(client, { createTransport: () => transport });
   await session.join('!room:example.org', { microphone: true, camera: false });
   emitTransportState({ ...idleTransportState(), connection: 'connected', microphoneEnabled: true });
@@ -1175,6 +1196,7 @@ test('unmuting while deafened undeafens', async () => {
   await session.setMicrophoneEnabled(true);
 
   expect(session.deafened).toBe(false);
+  expect(transport.setDeafened).toHaveBeenLastCalledWith(false);
 });
 
 test.each(['leave', 'disconnect', 'signaling failure'] as const)(
@@ -1239,6 +1261,21 @@ async function releaseTalk(session: CallSession, source?: string) {
   vi.useRealTimers();
   await release;
 }
+
+test('a native call keeps push-to-talk and can switch input mode', async () => {
+  nativeCalls.on = true;
+  setPreference('callInputMode', 'push-to-talk');
+  const { client, transport } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  expect(session.inputMode).toBe('push-to-talk');
+  expect(transport.connect).toHaveBeenLastCalledWith(
+    expect.objectContaining({ microphoneEnabled: false })
+  );
+
+  session.setInputMode('voice-activity');
+  expect(session.inputMode).toBe('voice-activity');
+});
 
 test('push-to-talk connects without transmitting, and transmits only while pressed', async () => {
   const { session, transport } = await microphoneSession('push-to-talk');
@@ -1591,6 +1628,63 @@ test('the screen sound picker precedes the screen share when sound can be captur
   await session.shareScreenWith({ kind: 'none' });
   expect(setEnabled).toHaveBeenLastCalledWith(true, { kind: 'none' });
   screenAudio.supported.mockReturnValue(false);
+});
+
+test.each([
+  [[], false],
+  [[{ id: 'mic', name: 'iPhone Microphone', type: 'builtin_mic', current: true }], true],
+])('the microphone list is offered only when it has inputs', async (inputs, offered) => {
+  const { client, transport } = harness();
+  const audioInputs = { list: vi.fn(() => Promise.resolve(inputs)), select: vi.fn() };
+  transport.capabilities = { audioInputs };
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  await vi.waitFor(() => {
+    expect(audioInputs.list).toHaveBeenCalled();
+  });
+  await Promise.resolve();
+  expect(session.audioInputs !== undefined).toBe(offered);
+});
+
+test('picture-in-picture is armed while the call view shows remote video', async () => {
+  const { client, transport, emitTransportState } = harness();
+  const setEnabled = vi.fn(() => Promise.resolve());
+  transport.capabilities = { pictureInPicture: { setEnabled } };
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  const camera = { id: 'cam', muted: false, subscribed: true };
+  emitTransportState({
+    ...idleTransportState(),
+    connection: 'connected',
+    participants: [{ identity: 'alice', camera }],
+  });
+  expect(session.pictureInPicture).toBe(false);
+
+  session.views = 1;
+  expect(session.pictureInPicture).toBe(true);
+  await session.setPictureInPicture(true);
+  expect(setEnabled).toHaveBeenLastCalledWith(true);
+
+  emitTransportState({
+    ...idleTransportState(),
+    connection: 'connected',
+    participants: [{ identity: 'alice', camera: { ...camera, muted: true } }],
+  });
+  expect(session.pictureInPicture).toBe(false);
+});
+
+test('a transport that can share device sound asks about sound before sharing', async () => {
+  const { client, transport } = harness();
+  const setEnabled = vi.fn(() => Promise.resolve());
+  transport.capabilities = { screenShare: { setEnabled, deviceAudio: true } };
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  expect(session.sharesDeviceAudio).toBe(true);
+  await session.toggleScreenShare();
+  expect(session.choosingScreenAudio).toBe(true);
+  expect(setEnabled).not.toHaveBeenCalled();
 });
 
 test('toggling a running screen share stops it without reopening a picker', async () => {

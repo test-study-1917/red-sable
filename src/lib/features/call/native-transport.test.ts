@@ -1,5 +1,13 @@
-import type { NativeCallSnapshot } from '@sableclient/tauri-plugin-livekit-mobile';
+// @vitest-environment happy-dom
+
+import type {
+  ConnectNativeCallRequest,
+  NativeCallSnapshot,
+} from '@sableclient/tauri-plugin-livekit-mobile';
+import { flushSync } from 'svelte';
 import { expect, test, vi } from 'vitest';
+
+import { preferences } from '#lib/settings/preferences.svelte.js';
 
 const snapshot = (revision: number, overrides: Partial<NativeCallSnapshot> = {}) => ({
   revision,
@@ -14,7 +22,9 @@ const snapshot = (revision: number, overrides: Partial<NativeCallSnapshot> = {})
 });
 
 const plugin = {
-  listenNativeCallSnapshot: vi.fn(() => Promise.resolve(() => undefined)),
+  listenNativeCallSnapshot: vi.fn((_handler: (snapshot: NativeCallSnapshot) => void) =>
+    Promise.resolve(() => undefined)
+  ),
   connectNativeCall: vi.fn(() => Promise.resolve(snapshot(1))),
   setNativeCallCameraEnabled: vi.fn(() => Promise.resolve(snapshot(2, { cameraEnabled: true }))),
   setNativeCallLocalVideoOverlay: vi.fn(() =>
@@ -36,13 +46,27 @@ const plugin = {
   setNativeCallParticipantVolume: vi.fn(() => Promise.resolve(snapshot(9))),
   disconnectNativeCall: vi.fn(() => Promise.resolve(snapshot(10))),
   reconcileNativeCallBackends: vi.fn(() => Promise.resolve(snapshot(11))),
+  setNativeCallDeafened: vi.fn(() => Promise.resolve(snapshot(12))),
+  setNativeCallAudioProcessing: vi.fn(() => Promise.resolve(snapshot(13))),
+  setNativeCallScreenShareEnabled: vi.fn(() => Promise.resolve(snapshot(14))),
+  setNativeCallPiPEnabled: vi.fn(() => Promise.resolve(snapshot(15))),
 };
 
-const platform = vi.hoisted(() => ({ android: true }));
+const platform = vi.hoisted(() => ({
+  capabilities: {
+    screenShare: true,
+    audioRoutes: true,
+    screenShareAudio: false,
+    systemScreenShare: false,
+    pictureInPicture: false,
+  } as Record<string, boolean> | null,
+}));
 
-vi.mock('#lib/platform/calls.js', () => ({ loadNativeCalls: () => Promise.resolve(plugin) }));
+vi.mock('#lib/platform/calls.js', () => ({
+  loadNativeCalls: () => Promise.resolve(plugin),
+  nativeCallCapabilities: () => Promise.resolve(platform.capabilities),
+}));
 vi.mock('#lib/platform/os.js', () => ({
-  isAndroid: () => platform.android,
   isNativeMobile: () => false,
 }));
 
@@ -178,7 +202,7 @@ test('the native transport places the remote video over a tile', async () => {
   });
 });
 
-test('the native transport lists and selects microphones on Android only', async () => {
+test('the native transport lists and selects microphones', async () => {
   const transport = await createNativeTransport('7', '@kris:example.org:PHONE');
 
   expect(await transport?.capabilities.audioInputs?.list()).toEqual([
@@ -186,10 +210,6 @@ test('the native transport lists and selects microphones on Android only', async
   ]);
   await transport?.capabilities.audioInputs?.select('12');
   expect(plugin.setAudioInput).toHaveBeenCalledWith({ callId: '7', inputId: '12' });
-
-  platform.android = false;
-  const ios = await createNativeTransport('7', '@kris:example.org:PHONE');
-  expect(ios?.capabilities.audioInputs).toBeUndefined();
 });
 
 test('a multi-server call publishes on its own backend and subscribes to the others', async () => {
@@ -262,4 +282,274 @@ test('a backend that stays disconnected is reported unreachable and retried', as
   await vi.advanceTimersByTimeAsync(60_000);
   expect(plugin.reconcileNativeCallBackends).toHaveBeenCalledTimes(2);
   vi.useRealTimers();
+});
+
+test('a subscriber backend that drops mid-call is reported unreachable and retried', async () => {
+  vi.useFakeTimers();
+  let emit: (snapshot: NativeCallSnapshot) => void = () => {};
+  plugin.listenNativeCallSnapshot.mockImplementationOnce((handler) => {
+    emit = handler;
+    return Promise.resolve(() => undefined);
+  });
+  plugin.reconcileNativeCallBackends.mockClear();
+  plugin.reconcileNativeCallBackends.mockImplementation(() =>
+    Promise.resolve(snapshot(40, { subscriberBackends: ['other'] }))
+  );
+  const transport = await createNativeTransport('7', 'self');
+  await transport?.connect({
+    url: 'wss://own.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+    publisherId: 'own',
+    backends: [
+      { id: 'own', url: 'wss://own.example.org', jwt: 'own-jwt', identity: 'self' },
+      { id: 'other', url: 'wss://other.example.org', jwt: 'other-jwt', identity: 'self' },
+    ],
+  });
+  expect(plugin.reconcileNativeCallBackends).toHaveBeenCalledTimes(1);
+
+  emit(snapshot(41, { subscriberBackends: [] }));
+  expect(transport?.getState().unreachableBackends).toEqual(['other']);
+
+  plugin.reconcileNativeCallBackends.mockImplementation(() =>
+    Promise.resolve(snapshot(42, { subscriberBackends: ['other'] }))
+  );
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(plugin.reconcileNativeCallBackends).toHaveBeenCalledTimes(2);
+  expect(transport?.getState().unreachableBackends).toBeUndefined();
+
+  emit(snapshot(43, { subscriberBackends: [] }));
+  plugin.reconcileNativeCallBackends.mockImplementation(() =>
+    Promise.resolve(snapshot(44, { subscriberBackends: ['other'] }))
+  );
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(plugin.reconcileNativeCallBackends).toHaveBeenCalledTimes(3);
+
+  await transport?.disconnect();
+  vi.useRealTimers();
+});
+
+test('an encryption fault that outlasts the grace period is reported once', async () => {
+  vi.useFakeTimers();
+  let emit: (snapshot: NativeCallSnapshot) => void = () => {};
+  plugin.listenNativeCallSnapshot.mockImplementationOnce((handler) => {
+    emit = handler;
+    return Promise.resolve(() => undefined);
+  });
+  const telemetry = { event: vi.fn(), failure: vi.fn() };
+  const transport = await createNativeTransport('7', 'self', undefined, telemetry);
+  await transport?.connect({
+    url: 'wss://sfu.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+  });
+
+  emit(
+    snapshot(50, {
+      remoteParticipants: [{ identity: 'alice', encryptionState: 'missing_key' }],
+      localEncryptionState: 'encryption_failed',
+    })
+  );
+  expect(telemetry.event).toHaveBeenCalledWith('call.encryption.missing_key_frame');
+  expect(telemetry.event).toHaveBeenCalledWith('call.encryption.error_frame');
+
+  emit(snapshot(51, { remoteParticipants: [{ identity: 'alice', encryptionState: 'ok' }] }));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(telemetry.failure).not.toHaveBeenCalled();
+
+  emit(
+    snapshot(52, {
+      remoteParticipants: [{ identity: 'alice', encryptionState: 'decryption_failed' }],
+    })
+  );
+  emit(
+    snapshot(53, {
+      remoteParticipants: [{ identity: 'alice', encryptionState: 'decryption_failed' }],
+    })
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(telemetry.failure).toHaveBeenCalledOnce();
+  expect(telemetry.failure).toHaveBeenCalledWith('call.encryption.invalid_key', expect.any(Error));
+
+  await transport?.disconnect();
+  vi.useRealTimers();
+});
+
+test('the native transport reports who is speaking', async () => {
+  plugin.connectNativeCall.mockResolvedValueOnce(
+    snapshot(1, {
+      localSpeaking: true,
+      remoteParticipants: [{ identity: 'alice', speaking: true }, { identity: 'bob' }],
+    })
+  );
+  const transport = await createNativeTransport('7', 'self');
+  await transport?.connect({
+    url: 'wss://sfu.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+  });
+
+  expect(transport?.getState().self?.speaking).toBe(true);
+  expect(transport?.getState().participants.map(({ speaking }) => speaking)).toEqual([true, false]);
+});
+
+test('deafening stops receiving audio natively, also when asked before connecting', async () => {
+  const transport = await createNativeTransport('7', 'self');
+  await transport?.setDeafened?.(true);
+  expect(plugin.setNativeCallDeafened).not.toHaveBeenCalled();
+
+  await transport?.connect({
+    url: 'wss://sfu.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+  });
+  expect(plugin.setNativeCallDeafened).toHaveBeenLastCalledWith({ callId: '7', deafened: true });
+
+  await transport?.setDeafened?.(false);
+  expect(plugin.setNativeCallDeafened).toHaveBeenLastCalledWith({ callId: '7', deafened: false });
+});
+
+test('microphone processing and gain follow the settings during a native call', async () => {
+  preferences.microphoneVolume = 1.5;
+  flushSync();
+  const calls = () =>
+    plugin.setNativeCallAudioProcessing.mock.calls
+      .map(([request]: unknown[]) => request as { callId: string })
+      .filter(({ callId }) => callId === 'processing');
+  const transport = await createNativeTransport('processing', 'self');
+  await transport?.connect({
+    url: 'wss://sfu.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+  });
+  expect(plugin.connectNativeCall).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      audioProcessing: {
+        echoCancellation: preferences.echoCancellation,
+        noiseSuppression: preferences.noiseSuppression,
+        autoGainControl: preferences.autoGainControl,
+        microphoneGain: 1.5,
+      },
+    })
+  );
+  flushSync();
+  expect(calls()).toEqual([]);
+
+  preferences.echoCancellation = !preferences.echoCancellation;
+  flushSync();
+  expect(calls()).toEqual([
+    {
+      callId: 'processing',
+      echoCancellation: preferences.echoCancellation,
+      noiseSuppression: preferences.noiseSuppression,
+      autoGainControl: preferences.autoGainControl,
+      microphoneGain: 1.5,
+    },
+  ]);
+
+  preferences.microphoneVolume = 0.5;
+  flushSync();
+  expect(calls().at(-1)).toMatchObject({ microphoneGain: 0.5 });
+
+  await transport?.disconnect();
+  preferences.microphoneVolume = 1;
+  preferences.echoCancellation = !preferences.echoCancellation;
+  flushSync();
+  expect(calls()).toHaveLength(2);
+});
+
+test('a native call is connected with the video quality settings', async () => {
+  preferences.callCameraResolution = '720';
+  preferences.callCameraCodec = 'av1';
+  preferences.callScreenFramerate = '30';
+  const transport = await createNativeTransport('7', 'self', undefined, undefined, true);
+  await transport?.connect({
+    url: 'wss://sfu.example.org',
+    token: 'jwt',
+    microphoneEnabled: true,
+    cameraEnabled: false,
+    encryptionKeys: [],
+  });
+
+  const [request] = plugin.connectNativeCall.mock.lastCall as unknown as [ConnectNativeCallRequest];
+  expect(request.video?.camera).toMatchObject({ width: 1280, height: 720, codec: 'h264' });
+  expect(request.video?.screen).toMatchObject({ frameRate: 30, maxBitrate: 5_000_000 });
+  preferences.callCameraResolution = 'auto';
+  preferences.callCameraCodec = 'auto';
+  preferences.callScreenFramerate = 'auto';
+});
+
+test('the native transport offers only what the platform supports', async () => {
+  const supported = platform.capabilities;
+  platform.capabilities = { ...supported, screenShare: false, audioRoutes: false };
+  const limited = await createNativeTransport('7', 'self');
+  expect(limited?.capabilities.screenShare).toBeUndefined();
+  expect(limited?.capabilities.audioRoutes).toBeUndefined();
+
+  platform.capabilities = null;
+  const unknown = await createNativeTransport('7', 'self');
+  expect(unknown?.capabilities.screenShare).toBeUndefined();
+
+  platform.capabilities = supported;
+  const full = await createNativeTransport('7', 'self');
+  expect(full?.capabilities.screenShare).toBeDefined();
+  expect(full?.capabilities.audioRoutes).toBeDefined();
+});
+
+test('screen sharing sends the device sound only when asked and supported', async () => {
+  const supported = platform.capabilities;
+  platform.capabilities = { ...supported, screenShareAudio: true };
+  const transport = await createNativeTransport('7', 'self');
+  expect(transport?.capabilities.screenShare?.deviceAudio).toBe(true);
+
+  await transport?.capabilities.screenShare?.setEnabled(true, { kind: 'system', exclude: [] });
+  expect(plugin.setNativeCallScreenShareEnabled).toHaveBeenLastCalledWith({
+    callId: '7',
+    enabled: true,
+    audio: true,
+  });
+  await transport?.capabilities.screenShare?.setEnabled(true, { kind: 'none' });
+  expect(plugin.setNativeCallScreenShareEnabled).toHaveBeenLastCalledWith({
+    callId: '7',
+    enabled: true,
+    audio: false,
+  });
+
+  platform.capabilities = supported;
+  const silent = await createNativeTransport('7', 'self');
+  expect(silent?.capabilities.screenShare?.deviceAudio).toBe(false);
+  await silent?.capabilities.screenShare?.setEnabled(true, { kind: 'system', exclude: [] });
+  expect(plugin.setNativeCallScreenShareEnabled).toHaveBeenLastCalledWith({
+    callId: '7',
+    enabled: true,
+    audio: false,
+  });
+});
+
+test('picture-in-picture is armed once per change where the platform has it', async () => {
+  const supported = platform.capabilities;
+  platform.capabilities = { ...supported, pictureInPicture: true };
+  const transport = await createNativeTransport('7', 'self');
+  platform.capabilities = supported;
+
+  await transport?.capabilities.pictureInPicture?.setEnabled(true);
+  await transport?.capabilities.pictureInPicture?.setEnabled(true);
+  await transport?.capabilities.pictureInPicture?.setEnabled(false);
+  expect(plugin.setNativeCallPiPEnabled.mock.calls).toEqual([
+    [{ callId: '7', enabled: true }],
+    [{ callId: '7', enabled: false }],
+  ]);
+
+  const without = await createNativeTransport('7', 'self');
+  expect(without?.capabilities.pictureInPicture).toBeUndefined();
 });
