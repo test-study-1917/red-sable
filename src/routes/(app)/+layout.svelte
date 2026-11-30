@@ -3,8 +3,7 @@
   import { onDestroy, onMount, tick, type Snippet, untrack } from 'svelte';
   import { on } from 'svelte/events';
   import { page } from '$app/state';
-  import { InboxFeed } from '#lib/features/inbox/inbox-feed.svelte.js';
-  import { backfillSignal } from '#lib/features/inbox/inbox.js';
+  import { provideUnreadInboxBackfill } from '#lib/features/inbox/inbox-feed.svelte.js';
   import AppShell from '#lib/features/sidebar/AppShell.svelte';
   import SettingsPanel from '#lib/features/settings/SettingsPanel.svelte';
   import {
@@ -193,18 +192,7 @@
   onDestroy(() => stopSearchPeers?.());
   const roomList = new RoomList(core);
   provideRoomList(roomList);
-  let unreadRoomSignal = $derived(backfillSignal(roomList.rooms));
-  $effect(() => {
-    void core.accountRevision;
-    if (core.status !== 'ready' || !core.session) return;
-    const feed = new InboxFeed(core.rpc.notifications);
-    $effect(() => {
-      if (unreadRoomSignal !== '[]') {
-        untrack(() => void feed.backfill(false));
-      }
-    });
-    return () => feed.dispose();
-  });
+  provideUnreadInboxBackfill(core, roomList);
   const threadSidebar = new ThreadSidebar(core);
   provideThreadSidebar(threadSidebar);
   $effect(() => {

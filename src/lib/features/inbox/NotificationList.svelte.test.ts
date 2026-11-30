@@ -8,6 +8,10 @@ import type { CoreClient } from '#lib/core/client.svelte.js';
 
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
 vi.mock('#lib/core/context.js');
+vi.mock('./inbox-feed.svelte.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useUnreadInboxBackfill: () => () => null,
+}));
 vi.mock('#lib/rooms/room-list.svelte.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useRoomList: () => roomList,
@@ -115,16 +119,16 @@ test('sorts by time initially, groups by room on demand and shows exact unread c
   const filters = within(screen.getByRole('group', { name: 'Filter notifications' }));
   await screen.findByRole('button', { name: 'All 3' });
   expect(
-    filters.getAllByRole('button').map((button) => button.textContent?.trim().replace(/\s+/g, ' '))
+    filters.getAllByRole('button').map((button) => button.textContent.trim().replace(/\s+/g, ' '))
   ).toEqual(['All 3', 'Replies 1', 'Mentions 2', 'Threads 1', 'DMs Unread']);
   expect(screen.getAllByRole('listitem')).toHaveLength(3);
   expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('!b:example.org');
   await fireEvent.click(screen.getByRole('button', { name: 'Group by room' }));
   expect(screen.getAllByRole('listitem')).toHaveLength(2);
   expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('release notes');
-  await waitFor(() =>
-    expect(screen.getByText('release', { selector: 'mark' })).toBeInTheDocument()
-  );
+  await waitFor(() => {
+    expect(screen.getByText('release', { selector: 'mark' })).toBeInTheDocument();
+  });
   await fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
   expect(markAllNotificationsSeen).toHaveBeenCalledWith({});
   expect(core.rpc.timeline.markRead).not.toHaveBeenCalled();
