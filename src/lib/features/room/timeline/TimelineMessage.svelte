@@ -774,17 +774,13 @@
   }
 
   .message.mention-silent {
-    --message-hover-container: var(--sec-container-hover);
-
-    background: var(--sec-container);
-    border-inline-start-color: var(--sec-main);
+    background: color-mix(in srgb, var(--sec-container) 25%, transparent);
+    border-inline-start-color: var(--sec-container-line);
   }
 
   .message.mention-loud {
-    --message-hover-container: var(--warn-container-hover);
-
-    background: var(--warn-container);
-    border-inline-start-color: var(--warn-main);
+    background: color-mix(in srgb, var(--warn-container) 25%, transparent);
+    border-inline-start-color: var(--warn-container-line);
   }
 
   /* The sheet pairs multi-select with keyboard focus; focus is the half that
@@ -1434,6 +1430,14 @@
     .placeholder-copy,
     :global(.skeleton.placeholder-avatar) {
       background: var(--bg-container-hover);
+    }
+
+    .message.mention-silent {
+      background: var(--sec-container);
+    }
+
+    .message.mention-loud {
+      background: var(--warn-container);
     }
 
     .message.persona :global(.message-avatar .avatar-fallback) {

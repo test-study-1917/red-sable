@@ -22,6 +22,7 @@
 
   import { memberIdentity, type MemberIdentity } from '#lib/features/room/members/members.js';
   import { formatClockDuration } from '#lib/ui/clock-duration.js';
+  import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Alert from '#lib/ui/primitives/Alert.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
   import EmptyState from '#lib/ui/primitives/EmptyState.svelte';
@@ -150,12 +151,23 @@
   let featured = $derived(pinned === null && gridForced ? [] : featuredTiles(tiles, pinned));
   let spotlight = $derived(featured.length > 0);
   let strip = $derived(spotlight ? tiles.filter((tile) => !featured.includes(tile)) : []);
+  let hiddenSpeakers = $derived(
+    participantsCollapsed
+      ? strip.filter(
+          (tile) =>
+            tile.source === 'camera' &&
+            tile.participant.speaking === true &&
+            tile.participant.microphone?.muted === false
+        )
+      : []
+  );
   let canSpotlight = $derived(
     featured.length > 0 || tiles.some((tile) => tile.source === 'screen' && tile.watching)
   );
 
   let watching = $derived(tiles.some((tile) => tile.watching));
   let nativeVideo = $derived(session.localVideo !== undefined || session.remoteVideo !== undefined);
+  let reserveSpeakerRow = $derived(nativeVideo && participantsCollapsed && strip.length > 0);
   let singleShare = $derived(featured.length === 1 && featured[0].watching);
   let focusedShare = $derived(singleShare && !featured[0].participant.local);
   let floating = $derived(!nativeVideo && singleShare);
@@ -551,7 +563,7 @@
     {:else if tiles.length === 0}
       <p class="empty">{i18n.t('call.noParticipants')}</p>
     {:else if spotlight}
-      <div class="focus">
+      <div class="focus" class:native-speakers={reserveSpeakerRow}>
         <ul
           class={['featured', { several: featured.length > 1 }]}
           bind:clientWidth={featuredWidth}
@@ -563,6 +575,23 @@
             {@render tile(item, true)}
           {/each}
         </ul>
+        {#if hiddenSpeakers.length > 0 || reserveSpeakerRow}
+          <ul
+            class="speakers"
+            aria-label={i18n.t('call.activeSpeakers')}
+            aria-hidden={hiddenSpeakers.length === 0}
+          >
+            {#each hiddenSpeakers as item (item.key)}
+              {@const profile = profileOf(item.participant.identity)}
+              <li>
+                <Avatar src={profile.avatar} name={profile.name} id={profile.userId} size="tiny" />
+                <span class="speaker-name"
+                  >{tileNames.get(item.participant.identity) ?? profile.name}</span
+                >
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if strip.length > 0}
           <ul
             id={participantStripId}
@@ -942,6 +971,59 @@
     gap: var(--space-200);
     min-height: 0;
     min-width: 0;
+    position: relative;
+  }
+
+  .speakers {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-100);
+    inset: auto var(--space-200) var(--space-200) auto;
+    list-style: none;
+    margin: 0;
+    max-inline-size: min(14rem, 40%);
+    padding: 0;
+    pointer-events: none;
+    position: absolute;
+  }
+
+  /* Native video paints over the WebView, so the speakers get their own row below it. */
+  .focus.native-speakers {
+    flex-direction: column;
+  }
+
+  .native-speakers .speakers {
+    flex-direction: row;
+    max-inline-size: none;
+    min-block-size: var(--control-height-300);
+    overflow: hidden;
+    position: static;
+  }
+
+  .floating:not(.resting) .speakers {
+    inset-block-end: max(var(--dock-height), var(--space-200));
+  }
+
+  .speakers li {
+    align-items: center;
+    backdrop-filter: blur(0.5rem);
+    background: var(--call-tile-scrim);
+    border-radius: var(--radii-pill);
+    box-shadow: inset 0 0 0 0.125rem var(--success-main);
+    color: var(--picker-white);
+    display: flex;
+    font-size: var(--font-size-small);
+    font-weight: var(--font-weight-medium);
+    gap: var(--space-100);
+    padding-block: var(--space-050);
+    padding-inline: var(--space-050) var(--space-200);
+  }
+
+  .speaker-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .featured {

@@ -40,6 +40,38 @@ function mockBrowserFullscreen() {
   return request;
 }
 
+test('the collapsed panel shows only active speakers and updates when they stop', async () => {
+  const user = userEvent.setup();
+  const session = new CallSession({} as CoreClient);
+  session.lifecycle = 'active';
+  session.mediaReady = true;
+  session.watchedScreenShareIds = [shared.id];
+  const speaker = { identity: '@talker:x', microphone: shared, speaking: true };
+  session.transport = {
+    ...idleTransportState(),
+    connection: 'connected',
+    participants: [
+      { ...speaker, screenShare: shared },
+      { ...speaker, identity: '@muted:x', microphone: { ...shared, muted: true } },
+    ],
+  };
+  render(CallViewHarness, { session, members: [] });
+  const speakers = () => screen.queryByRole('list', { name: 'Speaking now' });
+  expect(speakers()).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Collapse participant panel' }));
+  expect(speakers()).toHaveTextContent('@talker:x');
+  expect(speakers()).not.toHaveTextContent('@muted:x');
+  expect(screen.queryByRole('list', { name: '2 participants' })).not.toBeInTheDocument();
+  session.transport = {
+    ...session.transport,
+    participants: session.transport.participants.map((participant) => ({
+      ...participant,
+      speaking: false,
+    })),
+  };
+  await vi.waitFor(() => expect(speakers()).not.toBeInTheDocument());
+});
+
 const shared = { id: 's', muted: false, subscribed: true };
 
 function mountBothSharing(

@@ -294,7 +294,7 @@
         {/each}
       </div>
       <Button
-        variant="ghost"
+        variant={byRoom ? 'primary' : 'ghost'}
         aria-pressed={byRoom}
         onclick={() => {
           byRoom = !byRoom;

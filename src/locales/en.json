@@ -4175,6 +4175,7 @@
     "sortFlagsHidden": "Hide from the picker"
   },
   "call": {
+    "activeSpeakers": "Speaking now",
     "collapseParticipants": "Collapse participant panel",
     "expandParticipants": "Expand participant panel",
     "participantVolume": "Volume for {{name}}",

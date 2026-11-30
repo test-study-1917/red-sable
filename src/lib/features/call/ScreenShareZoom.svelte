@@ -17,7 +17,7 @@
   } = $props();
 
   const MIN_ZOOM = 1;
-  const MAX_ZOOM = 4;
+  const MAX_ZOOM = 8;
   const PAN_STEP = 40;
   let zoom = $state(MIN_ZOOM);
   let width = $state(0);
@@ -66,7 +66,6 @@
         viewport,
         'wheel',
         (event) => {
-          if (!event.ctrlKey && !event.metaKey) return;
           event.preventDefault();
           zoomAt(event, wheelZoomFactor(event, event.deltaY, height));
         },

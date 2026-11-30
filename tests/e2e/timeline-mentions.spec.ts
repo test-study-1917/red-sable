@@ -40,15 +40,24 @@ test('a mention that arrived in the background is seen once the window is focuse
   });
   await expect(timeline.message('A ping for you')).toBeInViewport();
   await expect(control).toBeVisible();
+  const row = timeline.message('A ping for you').locator('xpath=ancestor-or-self::article[1]');
+  const tint = await row.evaluate((element) => {
+    const sample = document.createElement('span');
+    sample.style.backgroundColor = 'color-mix(in srgb, var(--warn-container) 25%, transparent)';
+    element.append(sample);
+    const color = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return color;
+  });
+  await expect(row).toHaveCSS('background-color', tint);
 
   await page.evaluate(() => {
     window.__e2eWindowFocused = true;
     window.dispatchEvent(new Event('focus'));
   });
   await expect(control).toBeHidden();
-  await expect(
-    timeline.message('A ping for you').locator('xpath=ancestor-or-self::article[1]')
-  ).toHaveClass(/mention-loud/);
+  await expect(row).toHaveClass(/mention-loud/);
+  await expect(row).toHaveCSS('background-color', tint);
 });
 
 test('a mention listed only after the window is focused again is seen too', async ({

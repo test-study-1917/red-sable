@@ -191,6 +191,7 @@
     "lobbyNoPermission": "你没有加入的权限。",
     "lobbyNoFocus": "此家服务器无法承载通话。",
     "pin": "固定 {{name}}",
+    "activeSpeakers": "正在发言",
     "collapseParticipants": "收起成员栏",
     "expandParticipants": "展开成员栏",
     "participantVolume": "{{name}} 的音量",

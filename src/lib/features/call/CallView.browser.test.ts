@@ -471,13 +471,21 @@ test('a short native stage keeps the watched share controls reachable beside a p
 
 test('native screen video keeps its slot when the controls hide', async () => {
   await page.viewport(980, 800);
-  const screen = await renderCall(activeCall({ sharing: true }));
+  const session = activeCall({ sharing: true });
+  session.transport.participants[0].speaking = true;
+  const screen = await renderCall(session);
   const stage = screen.getByRole('region', { name: 'Call' }).element();
   const slot = stage.querySelector('.featured .video');
   const top = stage.querySelector('.top');
   const stop = top?.querySelector('.stop-watching button');
   const enter = top?.querySelector('.actions button[aria-label="Full screen"]');
   if (!slot || !top || !stop || !enter) throw new Error('Native share not rendered');
+  await userEvent.click(screen.getByRole('button', { name: 'Collapse participant panel' }));
+  const speakers = screen.getByRole('list', { name: 'Speaking now' });
+  await expect.element(speakers.getByText('bob', { exact: true })).toBeVisible();
+  expect(speakers.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    slot.getBoundingClientRect().bottom
+  );
   await userEvent.hover(page.elementLocator(slot));
   const bounds = slot.getBoundingClientRect();
   const center = () =>
@@ -632,6 +640,14 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   );
   await userEvent.fill(chat, 'Chat stays usable while the screen is zoomed');
   await expect.element(chat).toHaveValue('Chat stays usable while the screen is zoomed');
+
+  const wheel = new WheelEvent('wheel', { deltaY: -2000, bubbles: true, cancelable: true });
+  viewport.dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(true);
+  await expect.poll(() => transform().a).toBe(8);
+  await expect.element(slider).toHaveAttribute('aria-valuenow', '800');
+  viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 250, cancelable: true }));
+  await expect.poll(() => transform().a).toBe(6);
 
   await userEvent.hover(surface);
   await userEvent.click(slider);

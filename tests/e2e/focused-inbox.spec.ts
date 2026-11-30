@@ -26,6 +26,18 @@ test('a notification stays in Show read after Mark all as read', async ({
   await page.mouse.move(0, 0);
   await expect(showRead).toHaveAttribute('aria-pressed', 'true');
   await expect(showRead).not.toHaveCSS('background-color', originalBackground);
+  const groupByRoom = inbox.getByRole('button', { name: 'Group by room' });
+  const selectedBackground = await showRead.evaluate(
+    (button) => getComputedStyle(button).backgroundColor
+  );
+  await groupByRoom.click();
+  await page.mouse.move(0, 0);
+  await expect(groupByRoom).toHaveAttribute('aria-pressed', 'true');
+  await expect(groupByRoom).toHaveCSS('background-color', selectedBackground);
+  await groupByRoom.click();
+  await page.mouse.move(0, 0);
+  await expect(groupByRoom).toHaveAttribute('aria-pressed', 'false');
+  await expect(groupByRoom).toHaveCSS('background-color', originalBackground);
   await expect(inbox.getByRole('listitem')).toHaveCount(1);
   await showRead.click();
   await page.mouse.move(0, 0);
