@@ -2027,6 +2027,7 @@ test('an edited scheduled message loads its text and saves through its own time'
   const send = vi.fn(async () => {});
   const schedule = vi.fn(async () => {});
   const dueTs = new Date('2099-09-20T14:30:00').getTime();
+  setPreference('clockFormat', '12');
   setup({
     roomId: '!room:example.org',
     onSend: send,
@@ -2487,6 +2488,35 @@ test('choosing a bot command suggestion opens its argument form', async () => {
   expect(await screen.findByRole('form', { name: 'Arguments for /warn' })).toBeTruthy();
   expect(screen.getByLabelText('user')).toBeTruthy();
   expect(screen.getByLabelText('days')).toBeTruthy();
+});
+
+test('choosing the second of two same-named bot commands sends it to that bot', async () => {
+  const client = core();
+  const shared = [
+    { sender: '@first:example.org', sender_name: 'First', sender_avatar: null },
+    { sender: '@second:example.org', sender_name: 'Second', sender_avatar: null },
+  ]
+    .map((bot) => parseBotCommand({ ...bot, content: { command: 'ping' } }))
+    .filter((command): command is BotCommand => command !== null);
+  Object.assign(client.rpc.room_state, { botCommands: () => Promise.resolve(shared) });
+  const onSendBotCommand = vi.fn(async () => {});
+  draftText('/pin');
+  setup({ roomId: '!room:example.org', onSendBotCommand }, client);
+
+  await press(await screen.findByRole('option', { name: /Second/ }));
+  submit();
+
+  await vi.waitFor(() => {
+    expect(onSendBotCommand).toHaveBeenCalledWith(
+      '!room:example.org',
+      '@second:example.org',
+      '/ping',
+      {
+        command: 'ping',
+        arguments: {},
+      }
+    );
+  });
 });
 
 test('an open bot command form and its values survive switching rooms', async () => {

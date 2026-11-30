@@ -77,6 +77,7 @@ function space(roomId = '!space:example.org', name = 'Space'): RoomListItemView 
     avatar_url: null,
     is_direct: false,
     direct_targets: [],
+    group_members: [],
     join_rule: 'invite',
     tags: [],
     state: 'joined',
@@ -88,6 +89,7 @@ function space(roomId = '!space:example.org', name = 'Space'): RoomListItemView 
     supports_knock: true,
     supports_restricted: true,
     supports_knock_restricted: true,
+    can_manage_children: false,
     space_children: [],
     bridge: null,
     media_previews: null,
@@ -159,6 +161,7 @@ test.each([false, true])(
       backend_id: null,
       joined_ts: 1,
       screen_sharing: false,
+      unverified_device: false,
     });
     const alice = member('alice');
     const bob = member('bob');
@@ -304,6 +307,7 @@ test('adds an incoming unread DM to the navbar and removes it when read', async 
     room_kind: 'text',
     is_direct: true,
     direct_targets: ['@alice:example.org'],
+    group_members: [],
   };
   const { client: core, emit } = fixtureCore([room]);
   await startRoomList(core);
@@ -421,6 +425,7 @@ test('a muted direct chat marked unread by hand still reaches the navbar', async
     room_kind: 'text',
     is_direct: true,
     direct_targets: ['@bo:example.org'],
+    group_members: [],
     marked_unread: true,
     notification: { room: 'mute', default: 'all' },
   });

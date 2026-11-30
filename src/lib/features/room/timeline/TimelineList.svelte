@@ -57,6 +57,7 @@
     MessageSelection,
     provideMessageSelection,
   } from '../messages/message-selection.svelte.js';
+  import ChatBackground from './ChatBackground.svelte';
   import { LoadRetry } from './load-retry';
   import TimelineItem from './TimelineItem.svelte';
   import TimelineMemberGroup from './TimelineMemberGroup.svelte';
@@ -118,6 +119,7 @@
     onMarkRead?: () => Promise<void>;
     currentUserId?: string | null;
     roomId?: string;
+    background?: boolean;
     members?: readonly MemberView[];
     onJumpToEvent?: (eventId: string, origin?: string | null) => void;
     onJumpToLive?: () => void;
@@ -161,6 +163,7 @@
     callbacks = {},
     currentUserId,
     roomId,
+    background = true,
     members = [],
     onJumpToEvent,
     onJumpToLive,
@@ -1247,6 +1250,10 @@
     {item}
     {collapsed}
     {unreadCount}
+    replyTarget={item.in_reply_to && roomId
+      ? (events.get(item.in_reply_to.event_id) ??
+        fetchedItems.get(roomId, item.in_reply_to.event_id))
+      : null}
     replyPersona={item.in_reply_to ? personas(item.in_reply_to.event_id) : null}
     threadPersona={item.thread_summary ? personas(item.thread_summary.latest_event_id) : null}
     highlighted={item.event_id !== null &&
@@ -1382,6 +1389,7 @@
   {/if}
 
   <div class="timeline-stage">
+    {#if background}<ChatBackground {roomId} />{/if}
     {#if historyLoadingVisible}
       <div
         class="timeline-loading history-loading"
@@ -1619,6 +1627,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
+    isolation: isolate;
     min-height: 0;
     min-width: 0;
     position: relative;
@@ -1657,7 +1666,7 @@
   }
 
   .future-loading {
-    inset-block-end: var(--space-200);
+    inset-block-end: calc(var(--space-200) + var(--composer-overlap, 0%));
     /* stylelint-disable-next-line csstools/use-logical -- centred, so the same in both directions */
     left: 50%;
     transform: translateX(-50%);
@@ -1716,7 +1725,7 @@
   }
 
   .window-rows {
-    padding-block-end: var(--timeline-foot-height);
+    padding-block-end: calc(var(--timeline-foot-height) + var(--composer-overlap, 0%));
   }
 
   @media (width >= 30rem) {
@@ -1749,6 +1758,8 @@
   }
 
   .unread-float {
+    backdrop-filter: var(--timeline-overlay-backdrop, none);
+    background: var(--timeline-overlay-container, var(--surface-container));
     inset-block-start: 0;
     inset-inline: 0 var(--timeline-scrollbar-size);
     position: absolute;
@@ -1793,15 +1804,15 @@
   }
 
   .timeline-foot {
-    align-items: center;
-    background: var(--surface-container);
+    align-items: end;
+    background: var(--timeline-foot-background, var(--surface-container));
     display: flex;
     gap: var(--space-200);
     height: var(--timeline-foot-height);
-    inset-block-end: 0;
+    inset-block-end: var(--composer-overlap, 0%);
     inset-inline: 0 var(--timeline-scrollbar-size);
     justify-content: space-between;
-    padding: 0 var(--page-gutter);
+    padding: 0 var(--page-gutter) var(--space-050);
     position: absolute;
     z-index: 1;
   }
@@ -1813,7 +1824,7 @@
   .timeline-jumps {
     align-items: center;
     inset-inline: 0;
-    bottom: calc(var(--timeline-foot-height) + var(--space-200));
+    bottom: calc(var(--timeline-foot-height) + var(--space-200) + var(--composer-overlap, 0%));
     display: flex;
     gap: var(--space-200);
     margin-inline: auto;

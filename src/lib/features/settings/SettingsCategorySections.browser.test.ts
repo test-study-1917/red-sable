@@ -33,8 +33,8 @@ function storedTextScale(): number | undefined {
 }
 
 test('a size setting takes a typed percentage and clamps it', async () => {
-  const category = settingsCategories.find((entry) => entry.id === 'appearance');
-  if (!category) throw new Error('the appearance category is missing');
+  const category = settingsCategories.find((entry) => entry.id === 'accessibility');
+  if (!category) throw new Error('the accessibility category is missing');
   const screen = await render(SettingsCategorySections, { category });
   const field = screen.getByRole('spinbutton', { name: 'Text size in percent' });
 
@@ -77,8 +77,8 @@ test('the emoticon conversion setting is off by default and persists its choice'
 
 test('mobile: a dropdown opens as a sheet of choices', async () => {
   await page.viewport(412, 915);
-  const category = settingsCategories.find((entry) => entry.id === 'appearance');
-  if (!category) throw new Error('the appearance category is missing');
+  const category = settingsCategories.find((entry) => entry.id === 'sidebar');
+  if (!category) throw new Error('the sidebar category is missing');
   const screen = await render(SettingsCategorySections, { category });
 
   await userEvent.click(screen.getByRole('button', { name: 'Room icons' }));
@@ -105,8 +105,8 @@ test('profile change propagation is disabled when the homeserver lacks MSC4466',
 });
 
 test('a setting locked by the deployment is disabled with a hint', async () => {
-  const category = settingsCategories.find((entry) => entry.id === 'appearance');
-  if (!category) throw new Error('the appearance category is missing');
+  const category = settingsCategories.find((entry) => entry.id === 'accessibility');
+  if (!category) throw new Error('the accessibility category is missing');
   applyDeploymentLocks({ textScale: 1.2 });
   const screen = await render(SettingsCategorySections, { category });
 
@@ -114,4 +114,45 @@ test('a setting locked by the deployment is disabled with a hint', async () => {
     .element(screen.getByRole('spinbutton', { name: 'Text size in percent' }))
     .toBeDisabled();
   await expect.element(screen.getByText('Managed by your organization').first()).toBeVisible();
+});
+
+test('a category with tabs shows one tab at a time and opens the tab of a focused row', async () => {
+  const developer = settingsCategories.find((entry) => entry.id === 'developer');
+  if (!developer) throw new Error('the developer category is missing');
+  const items = developer.items.filter(
+    (item) => item.key === 'developerTools' || item.key === 'showTranslationStrings'
+  );
+  const category = {
+    ...developer,
+    tabs: [
+      { id: 'first', name: 'settings.developerTabOverview' },
+      { id: 'second', name: 'settings.developerTabLogs' },
+    ],
+    sections: [
+      { id: 'one', name: 'settings.developerStatusTitle' },
+      { id: 'two', name: 'settings.developerLogsTitle', tab: 'second' },
+    ],
+    items: items.map((item) => ({
+      ...item,
+      gatedBy: undefined,
+      section: item.key === 'developerTools' ? 'one' : 'two',
+    })),
+    targets: [],
+  };
+  const screen = await render(SettingsCategorySections, {
+    category,
+    focus: 'show-translation-strings',
+  });
+
+  await expect
+    .element(screen.getByRole('tab', { name: 'Logs' }))
+    .toHaveAttribute('aria-selected', 'true');
+  await expect.element(screen.getByRole('switch', { name: /translation/i })).toBeVisible();
+  expect(screen.getByRole('switch', { name: 'Enable developer tools' }).query()).toBeNull();
+
+  await userEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+  await expect
+    .element(screen.getByRole('switch', { name: 'Enable developer tools' }))
+    .toBeVisible();
+  expect(screen.getByRole('switch', { name: /translation/i }).query()).toBeNull();
 });

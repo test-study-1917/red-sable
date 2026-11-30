@@ -2,6 +2,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { i18n } from '#lib/i18n.js';
+  import type { InboxCounts } from '#src/generated/protocol';
   import { useCoreClient } from '#lib/core/context.js';
   import {
     defaultSettingsSection,
@@ -28,34 +29,36 @@
 
   let { mobile = false, compact = false, onNavigate }: Props = $props();
   const alertProviders = useAlertProviders();
-  const focusedCore = useCoreClient();
-  let focusedInboxCount = $state(0);
+  const core = useCoreClient();
+  let inboxCounts = $state.raw<InboxCounts | null>(null);
+  let inboxTotal = $derived(inboxCounts?.total ?? 0);
+  let unreadRoomActivity = $derived(
+    inboxCounts?.room_messages || (preferences.inboxRoomEvents && inboxCounts?.room_events)
+  );
+  let showInboxDot = $derived(inboxCounts?.direct || unreadRoomActivity);
   $effect(() => {
-    const account = focusedCore.session?.account_id;
-    if (!account) {
-      focusedInboxCount = 0;
-      return;
-    }
+    inboxCounts = null;
+    if (!core.session) return;
     let active = true;
     let serial = 0;
     async function refresh(): Promise<void> {
       const current = ++serial;
       try {
-        const response = await focusedCore.rpc.notifications.inbox({
+        const response = await core.rpc.notifications.inbox({
           filter: 'all',
           include_read: false,
           focused: true,
-          limit: 20000,
+          limit: 0,
           before_ts: null,
         });
         if (active && current === serial) {
-          focusedInboxCount = response.items.length;
+          inboxCounts = response.counts ?? null;
         }
       } catch (cause) {
         console.warn('[sable inbox bell] unread check failed', cause);
       }
     }
-    const stop = focusedCore.subscribeEvents((event) => {
+    const stop = core.subscribeEvents((event) => {
       if (event.type === 'inbox_changed') void refresh();
     });
     void refresh();
@@ -67,7 +70,7 @@
 
   let hasAlerts = $derived(alertProviders.some((provider) => provider.priority !== null));
 
-  const messagesHref = $derived(resolve(preferences.showHome ? '/(app)/home' : '/(app)/rooms'));
+  const messagesHref = $derived(resolve(preferences.showHome ? '/(app)/home' : '/(app)/direct'));
   const mobileTools = $derived([
     { href: messagesHref, icon: ChatsIcon, label: 'nav.messages' },
     {
@@ -98,10 +101,19 @@
     onNavigate?.(href);
   }
 
-  /** The badge is decorative, so the count has to reach the accessible name. */
   function toolLabel(item: { href: string | null; label: string }): string {
-    if (item.href !== '/inbox' || focusedInboxCount === 0) return i18n.t(item.label);
-    return i18n.t('inbox.navLabel', { count: focusedInboxCount });
+    if (item.label !== 'nav.inbox') return i18n.t(item.label);
+    if (unreadRoomActivity) {
+      return inboxTotal > 0
+        ? i18n.t('inbox.navCountAndActivity', { count: inboxTotal })
+        : i18n.t('inbox.navUnreadActivity');
+    }
+    if (inboxTotal > 0) {
+      return i18n.t(inboxCounts?.direct ? 'inbox.navCountAndDirect' : 'inbox.navCount', {
+        count: inboxTotal,
+      });
+    }
+    return i18n.t(inboxCounts?.direct ? 'inbox.navUnreadDirect' : item.label);
   }
 
   function isToolActive(href: string): boolean {
@@ -118,6 +130,15 @@
     return mobileTools.findIndex((item) => isToolActive(item.href));
   });
 </script>
+
+{#snippet inboxBadge(label: string)}
+  {#if label === 'nav.inbox' && (inboxTotal > 0 || showInboxDot)}
+    <span class="inbox-badge" aria-hidden="true">
+      {#if inboxTotal > 0}<span class="inbox-count">{inboxTotal}</span>{/if}
+      {#if showInboxDot}<span class="inbox-dot"></span>{/if}
+    </span>
+  {/if}
+{/snippet}
 
 {#snippet roomSwitcher(toolClass: string, side: 'top' | 'right')}
   {#snippet switcherTrigger({ props }: { props: Record<string, unknown> })}
@@ -161,10 +182,7 @@
             <span class="mobile-icon" aria-hidden="true"
               ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
             >
-            {#if item.href === '/inbox'}
-              {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-                ></span>{/if}
-            {/if}
+            {@render inboxBadge(item.label)}
           </a>
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
         </div>
@@ -201,10 +219,7 @@
           <span class="tool-icon" aria-hidden="true"
             ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
           >
-          {#if item.href === '/inbox'}
-            {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-              ></span>{/if}
-          {/if}
+          {@render inboxBadge(item.label)}
         </a>
         <!-- eslint-enable svelte/no-navigation-without-resolve -->
       {/snippet}
@@ -238,10 +253,7 @@
             <span class="tool-icon" aria-hidden="true"
               ><item.icon weight={toolActive ? 'fill' : 'regular'} /></span
             >
-            {#if item.href === '/inbox'}
-              {#if focusedInboxCount > 0}<span class="sable-inbox-red-dot" aria-hidden="true"
-                ></span>{/if}
-            {/if}
+            {@render inboxBadge(item.label)}
           </a>
           <!-- eslint-enable svelte/no-navigation-without-resolve -->
         {/snippet}
@@ -252,17 +264,37 @@
 {/if}
 
 <style>
-  .sable-inbox-red-dot {
-    background: var(--supporter-red);
-    border-radius: 50%;
-    box-shadow: 0 0 0 2px var(--surface-container);
-    height: 0.55rem;
-    inset-inline-end: 0.36rem;
+  .inbox-badge {
+    align-items: center;
+    display: flex;
+    gap: var(--space-100);
+    inset-block-start: 0;
+    inset-inline-end: 0;
     pointer-events: none;
     position: absolute;
-    top: 0.36rem;
-    width: 0.55rem;
     z-index: 2;
+  }
+
+  .inbox-count,
+  .inbox-dot {
+    background: var(--crit-main);
+    border-radius: var(--radii-pill);
+    box-shadow: 0 0 0 2px var(--surface-container);
+  }
+
+  .inbox-count {
+    color: var(--crit-on-main);
+    font-size: var(--font-size-small);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.1rem;
+    padding-inline: var(--space-100);
+    white-space: nowrap;
+  }
+
+  .inbox-dot {
+    block-size: 0.5rem;
+    inline-size: 0.5rem;
   }
 
   .quick-tool {

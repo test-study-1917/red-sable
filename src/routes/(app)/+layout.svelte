@@ -3,6 +3,7 @@
   import { onDestroy, onMount, tick, type Snippet, untrack } from 'svelte';
   import { on } from 'svelte/events';
   import { page } from '$app/state';
+  import { provideUnreadInboxBackfill } from '#lib/features/inbox/inbox-feed.svelte.js';
   import AppShell from '#lib/features/sidebar/AppShell.svelte';
   import SettingsPanel from '#lib/features/settings/SettingsPanel.svelte';
   import {
@@ -29,6 +30,7 @@
     ThreadSidebar,
   } from '#lib/features/sidebar/thread-sidebar.svelte.js';
   import { provideRecentReactions, RecentReactions } from '#lib/emoji/recents.svelte.js';
+  import { JoinRequests, provideJoinRequests } from '#lib/rooms/join-requests.svelte.js';
   import { provideStickerHistory, StickerHistory } from '#lib/emoji/sticker-history.svelte.js';
   import { EventItems, provideEventItems } from '#lib/features/room/messages/event-items.svelte.js';
   import {
@@ -64,6 +66,7 @@
   import { hasPendingSetup } from '#lib/features/auth/setup/setup-record.js';
   import { readText } from '#lib/platform/local-json.js';
   import { watchScheduledQueue } from '#lib/features/composer/scheduled-sender.js';
+  import { scheduledQueue } from '#lib/composer/scheduled-queue.svelte.js';
   import { watchSearchPeers } from '#lib/search/search-peer.js';
   import { runtimeConfig } from '#lib/config/runtime-config.js';
   import {
@@ -169,6 +172,7 @@
   import { unreadRoomAtOffset, unreadRoomsByPriority } from '#lib/ui/shortcuts/room-jump.js';
   import { markRoomsRead } from '#lib/features/sidebar/nav-rooms.js';
   import { hasUnread } from '#lib/rooms/unread.js';
+  import { switchSpace } from '#lib/features/sidebar/rail-destinations.js';
   import { roomAtOffset, visibleRoomSection } from '#lib/features/sidebar/visible-rooms.svelte.js';
   import { playSound, type NotificationSound } from '#lib/features/notifications/sound.js';
   import MediaViewerHost from '#lib/ui/media/MediaViewerHost.svelte';
@@ -188,6 +192,7 @@
   onDestroy(() => stopSearchPeers?.());
   const roomList = new RoomList(core);
   provideRoomList(roomList);
+  provideUnreadInboxBackfill(core, roomList);
   const threadSidebar = new ThreadSidebar(core);
   provideThreadSidebar(threadSidebar);
   $effect(() => {
@@ -201,6 +206,7 @@
   const bookmarks = new Bookmarks(core.rpc.account);
   provideBookmarks(bookmarks);
   provideRecentReactions(new RecentReactions(core));
+  provideJoinRequests(new JoinRequests(core, roomList));
   const stickerHistory = new StickerHistory(core);
   provideStickerHistory(stickerHistory);
   provideEventItems(new EventItems(core.rpc.timeline, () => core.session?.user_id ?? null));
@@ -239,6 +245,9 @@
     if (!callSession.active) return;
     setKeepScreenOn(true);
     return () => setKeepScreenOn(false);
+  });
+  $effect(() => {
+    void callSession.setPictureInPicture(callSession.pictureInPicture);
   });
   $effect(() => {
     const inputMode = preferences.callInputMode;
@@ -586,6 +595,7 @@
       privateReceipts: readReceiptIsPrivate(),
       quietWhenActiveElsewhere,
       inAppBanners: preferences.inAppBanners,
+      syncOnPush: preferences.syncOnPush,
     }).catch((error: unknown) => {
       console.debug('[sable notifications] native content policy not applied', error);
     });
@@ -915,9 +925,11 @@
     );
   });
 
+  let hasScheduled = $derived(scheduledQueue(core.session?.account_id ?? '').length > 0);
+
   $effect(() => {
     void core.accountRevision;
-    if (core.status !== 'ready') return;
+    if (core.status !== 'ready' || !hasScheduled) return;
     return watchScheduledQueue(core);
   });
 
@@ -1260,6 +1272,12 @@
           const target = roomAtOffset(openRoomId, 1);
           if (target) jumpToRoom(target, true);
         },
+        'navigation.previousSpace': () => {
+          switchSpace(-1);
+        },
+        'navigation.nextSpace': () => {
+          switchSpace(1);
+        },
         'room.markRead': () => {
           const room = roomList.byId(openRoomId);
           markRoomsRead([room], core.rpc.timeline);
@@ -1376,6 +1394,7 @@
     {#if callSession.choosingScreenAudio}
       {#await import('#lib/features/call/ScreenShareAudioDialog.svelte') then { default: ScreenShareAudioDialog }}
         <ScreenShareAudioDialog
+          device={callSession.sharesDeviceAudio}
           onShare={(choice) => void callSession.shareScreenWith(choice)}
           onCancel={() => {
             callSession.choosingScreenAudio = false;

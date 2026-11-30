@@ -174,7 +174,7 @@ async function saveSignedInState(
   settle?: (page: Page) => Promise<void>,
   prepare?: (page: Page) => Promise<void>
 ): Promise<void> {
-  const context = await browser.newContext({ baseURL });
+  const context = await browser.newContext({ baseURL, locale: 'en-US' });
   const page = await context.newPage();
   await prepare?.(page);
   await signInThroughUi(page, homeserverUrl, username);

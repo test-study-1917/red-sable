@@ -70,6 +70,17 @@ async fn discover_with_peers(
             );
         }
     }
+    if mode == CallMode::Matrix2 {
+        builder = builder.add_state_event(
+            Raw::new(&json!({
+                "type": crate::view::RTC_SLOT_TYPE, "state_key": crate::view::CALL_SLOT_ID,
+                "event_id": "$slot", "sender": "@peer:example.org", "origin_server_ts": now,
+                "content": crate::calls::OpenSlot::new(false),
+            }))
+            .unwrap()
+            .cast_unchecked::<AnySyncStateEvent>(),
+        );
+    }
     server.mock_room_state_encryption().plain().mount().await;
     let room = server.sync_room(&client, builder).await;
     if mode == CallMode::Matrix2 {
@@ -234,6 +245,49 @@ async fn a_matrix2_join_takes_the_identity_of_the_running_call() {
         };
         assert_eq!(own.identity, expected, "{peers:?} {older_peers}");
     }
+}
+
+#[tokio::test]
+async fn a_requested_matrix2_join_does_not_need_the_sticky_sync() {
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature("org.matrix.msc4354", true)
+        .ok()
+        .mount()
+        .await;
+    let client = server
+        .client_builder()
+        .no_server_versions()
+        .on_builder(|builder| builder.disable_well_known_lookup(true))
+        .build()
+        .await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let room = server
+        .sync_joined_room(&client, &owned_room_id!("!call:example.org"))
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(".*sync.*"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(server.server())
+        .await;
+    let core = crate::test_support::session_for(&server, client).await;
+
+    let discovered = discover(
+        &core,
+        &room,
+        CallSessionId(1),
+        Some("https://own.example.org".to_owned()),
+        Some(CallMode::Matrix2),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(discovered.own.mode, CallMode::Matrix2);
+    assert!(discovered.sticky_sync.is_none());
 }
 
 #[test]

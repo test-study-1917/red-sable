@@ -3,6 +3,7 @@
   import PhoneDisconnectIcon from 'phosphor-svelte/lib/PhoneDisconnectIcon';
 
   import { i18n } from '#lib/i18n.js';
+  import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
   import ActionMenu from '#lib/ui/primitives/ActionMenu.svelte';
   import ActionMenuItem from '#lib/ui/primitives/ActionMenuItem.svelte';
   import ConfirmDialog from '#lib/ui/primitives/ConfirmDialog.svelte';
@@ -80,7 +81,7 @@
         <ActionMenuItem
           destructive
           disabled={!session.canEndForEveryone || session.endStatus === 'sending'}
-          onSelect={() => (confirmOpen = true)}
+          onSelect={() => void afterOverlayPops().then(() => (confirmOpen = true))}
         >
           {i18n.t('call.endForEveryone')}
         </ActionMenuItem>

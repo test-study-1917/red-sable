@@ -16,6 +16,7 @@
     display_name: 'Sable Space',
     is_direct: false,
     direct_targets: [],
+    group_members: [],
     join_rule: 'unknown',
     tags: [],
     state: 'joined',
@@ -27,6 +28,7 @@
     supports_knock: true,
     supports_restricted: true,
     supports_knock_restricted: true,
+    can_manage_children: false,
     space_children: [
       {
         room_id: '!foo',

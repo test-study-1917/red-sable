@@ -97,8 +97,10 @@ export type CallTransportCapabilities = {
     list: () => Promise<CallAudioRoute[]>;
     select: (inputId: string) => Promise<void>;
   };
+  pictureInPicture?: { setEnabled: (enabled: boolean) => Promise<void> };
   screenShare?: {
     setEnabled: (enabled: boolean, audio?: ScreenAudioChoice) => Promise<void>;
+    deviceAudio?: boolean;
   };
 };
 
@@ -112,6 +114,7 @@ export type CallTransport = {
   getState: () => CallTransportState;
   capabilities: CallTransportCapabilities;
   setParticipantVolume?: (identity: string, volume: number, screen?: boolean) => Promise<void>;
+  setDeafened?: (deafened: boolean) => Promise<void>;
   reconcileBackends?: (backends: CallBackendGrant[], publisherId?: string) => Promise<void>;
   rooms?: () => readonly CallTransportRoom[];
   roomFor?: (backendId: string | undefined) => import('livekit-client').Room | undefined;

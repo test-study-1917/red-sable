@@ -32,7 +32,7 @@ pub(crate) mod sticky;
 use crate::api::calls::DeclineParams;
 use crate::api::calls::SetScreenSharingParams;
 use crate::api::calls::SupportParams;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -48,7 +48,7 @@ use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::call::member::{CallMemberEventContent, CallMemberStateKey};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{DeviceId, EventId, OwnedRoomId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{DeviceId, EventId, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId};
 use matrix_sdk::{Client, Room};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -336,15 +336,16 @@ fn slot_is_open(slot: &SlotRead, encrypted: bool) -> bool {
 
 fn slot_is_compatible(slot: &SlotRead, encrypted: bool, wire: membership::RtcWire) -> bool {
     slot_is_open(slot, encrypted)
-        && (wire != membership::RtcWire::Stable
-            || if encrypted {
-                slot.encryption
+        && if encrypted {
+            wire != membership::RtcWire::Stable
+                || slot
+                    .encryption
                     .as_ref()
                     .and_then(|value| value.kind.as_deref())
                     == Some("m.per_member")
-            } else {
-                !slot.encryption_present
-            })
+        } else {
+            !slot.encryption_present
+        }
 }
 
 fn supported_slot_encryption(kind: &str) -> bool {
@@ -374,8 +375,9 @@ async fn stored_slot(room: &Room, event_type: &str, slot_id: &str) -> Option<Val
     content.ok().flatten()
 }
 
-async fn fetched_slot(room: &Room, event_type: &str, slot_id: &str) -> Option<Value> {
-    let response = room
+/// `Err` when the server could not say whether the slot exists.
+async fn fetched_slot(room: &Room, event_type: &str, slot_id: &str) -> Result<Option<Value>, ()> {
+    let response = match room
         .client()
         .send(get_state_event_for_key::v3::Request::new(
             room.room_id().to_owned(),
@@ -383,51 +385,54 @@ async fn fetched_slot(room: &Room, event_type: &str, slot_id: &str) -> Option<Va
             slot_id.to_owned(),
         ))
         .await
-        .ok()?;
-    let value = serde_json::from_str::<Value>(response.event_or_content.get()).ok()?;
-    Some(value.get("content").cloned().unwrap_or(value))
+    {
+        Ok(response) => response,
+        Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(()),
+    };
+    let value = serde_json::from_str::<Value>(response.event_or_content.get()).ok();
+    Ok(value.map(|value| value.get("content").cloned().unwrap_or(value)))
 }
 
-async fn existing_slot(room: &Room, encrypted: bool, wire: membership::RtcWire) -> (bool, bool) {
-    let mut unsupported = false;
+#[derive(Default)]
+struct SlotLookup {
+    open: bool,
+    unsupported: bool,
+    unknown: bool,
+}
+
+async fn look_up_slot(room: &Room, encrypted: bool, wire: membership::RtcWire) -> SlotLookup {
+    let mut lookup = SlotLookup::default();
     for event_type in SLOT_TYPES {
         if wire == membership::RtcWire::Stable && event_type != "m.rtc.slot" {
             continue;
         }
         let content = match stored_slot(room, event_type, wire.slot()).await {
             Some(content) => Some(content),
-            None => fetched_slot(room, event_type, wire.slot()).await,
+            None => fetched_slot(room, event_type, wire.slot())
+                .await
+                .unwrap_or_else(|()| {
+                    lookup.unknown = true;
+                    None
+                }),
         };
         if let Some(content) = content {
             let slot = read_slot(&content);
             if slot_is_compatible(&slot, encrypted, wire) {
-                return (true, unsupported);
+                lookup.open = true;
+                return lookup;
             }
-            unsupported |= slot_has_unknown_encryption(&slot, encrypted);
+            lookup.unsupported |= slot_has_unknown_encryption(&slot, encrypted);
         }
     }
-    (false, unsupported)
+    lookup
 }
 
 pub(super) async fn slot_closed(room: &Room, encrypted: bool, wire: membership::RtcWire) -> bool {
-    let mut closed = false;
-    for event_type in SLOT_TYPES {
-        if wire == membership::RtcWire::Stable && event_type != "m.rtc.slot" {
-            continue;
-        }
-        let content = match stored_slot(room, event_type, wire.slot()).await {
-            Some(content) => Some(content),
-            None => fetched_slot(room, event_type, wire.slot()).await,
-        };
-        if let Some(content) = content {
-            let slot = read_slot(&content);
-            if slot_is_compatible(&slot, encrypted, wire) {
-                return false;
-            }
-            closed |= matches!(slot.status.as_deref(), Some("closed" | "open"));
-        }
-    }
-    closed || wire == membership::RtcWire::Stable
+    let lookup = look_up_slot(room, encrypted, wire).await;
+    !lookup.open && !lookup.unknown
 }
 
 #[derive(Serialize)]
@@ -479,11 +484,11 @@ pub(super) async fn ensure_open_slot(
     encrypted: bool,
     wire: membership::RtcWire,
 ) -> bool {
-    let (open, unsupported) = existing_slot(room, encrypted, wire).await;
-    if open {
+    let lookup = look_up_slot(room, encrypted, wire).await;
+    if lookup.open {
         return true;
     }
-    if unsupported {
+    if lookup.unsupported || lookup.unknown {
         return false;
     }
     let client = room.client();
@@ -570,24 +575,23 @@ async fn sticky_room_members(room: &Room) -> Vec<CallMember> {
         event.apply(&mut sticky, encrypted, now);
     }
     let mut sticky_members = sticky.members(now);
-    if sticky_members
-        .iter()
-        .any(|member| member.wire == membership::RtcWire::Stable)
-        && slot_closed(room, encrypted, membership::RtcWire::Stable).await
-    {
-        sticky_members.retain(|member| member.wire != membership::RtcWire::Stable);
+    for wire in [membership::RtcWire::Stable, membership::RtcWire::Deployed] {
+        if sticky_members.iter().any(|member| member.wire == wire)
+            && slot_closed(room, encrypted, wire).await
+        {
+            sticky_members.retain(|member| member.wire != wire);
+        }
     }
     let mut verified_sticky = Vec::new();
     for member in sticky_members {
-        if member.wire == membership::RtcWire::Stable
-            && !room
-                .get_member(&member.user_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|user| {
-                    user.membership() == &ruma::events::room::member::MembershipState::Join
-                })
+        if !room
+            .get_member_no_sync(&member.user_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|user| {
+                user.membership() == &ruma::events::room::member::MembershipState::Join
+            })
         {
             continue;
         }
@@ -623,7 +627,10 @@ pub(crate) async fn voice_room_roster(room: &Room) -> VoiceRoomRoster {
     roster
 }
 
-fn member_views(members: &[CallMember]) -> Vec<CallMemberView> {
+fn member_views(
+    members: &[CallMember],
+    unverified: &HashSet<(OwnedUserId, OwnedDeviceId)>,
+) -> Vec<CallMemberView> {
     members
         .iter()
         .map(|member| CallMemberView {
@@ -637,6 +644,9 @@ fn member_views(members: &[CallMember]) -> Vec<CallMemberView> {
             backend_id: None,
             joined_ts: member.joined_ts,
             screen_sharing: member.screen_sharing,
+            unverified_device: member.device_id.as_ref().is_some_and(|device| {
+                unverified.contains(&(member.user_id.clone(), device.clone()))
+            }),
         })
         .collect()
 }
@@ -913,8 +923,10 @@ impl SignedIn {
             .any(|member| !member.is_own(&own.user_id, own.own_device_id()))
             || sticky::live_events(room).into_iter().any(|event| {
                 membership::sticky_member(&event.into_value().to_string()).is_some_and(|member| {
-                    member.user_id != own.user_id
-                        || member.member_id.as_str() != own.member_id.as_deref().unwrap_or_default()
+                    member.in_call_slot()
+                        && (member.user_id != own.user_id
+                            || member.member_id.as_str()
+                                != own.member_id.as_deref().unwrap_or_default())
                 })
             });
         if others && !slot_closed {
@@ -1499,6 +1511,132 @@ mod tests {
     use super::membership::CallMember;
     use super::{can_join_call, livekit_foci, member_views, membership_state_key, pick_focus};
 
+    #[tokio::test]
+    async fn an_unstable_member_without_an_open_slot_is_not_on_the_roster() {
+        use matrix_sdk::ruma::{events::AnySyncStateEvent, serde::Raw};
+        use matrix_sdk_test::JoinedRoomBuilder;
+        use serde_json::json;
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        server.mock_room_state_encryption().plain().mount().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"/rooms/.*/state/.*rtc\.slot/",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(404).set_body_json(
+                serde_json::json!({"errcode": "M_NOT_FOUND", "error": "Event not found."}),
+            ))
+            .mount(server.server())
+            .await;
+        let client = server.client_builder().build().await;
+        let room_id = matrix_sdk::ruma::room_id!("!voice:example.org");
+        let joined = json!({
+            "type": "m.room.member", "state_key": "@other:example.org", "sender": "@other:example.org",
+            "event_id": "$join", "origin_server_ts": 1, "content": {"membership": "join"},
+        });
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_state_event(
+                    Raw::new(&joined)
+                        .unwrap()
+                        .cast_unchecked::<AnySyncStateEvent>(),
+                ),
+            )
+            .await;
+        let now = crate::now_ms();
+        let mut response =
+            ruma::api::client::sync::sync_events::msc4186::Response::new("1".to_owned());
+        let mut sticky_room =
+            ruma::api::client::sync::sync_events::msc4186::response::StickyEventsRoom::default();
+        sticky_room.events.push(
+            Raw::new(&json!({
+                "type": super::membership::RTC_MEMBER_EVENT_TYPE, "sender": "@other:example.org",
+                "event_id": "$member", "origin_server_ts": now,
+                "msc4354_sticky": {"duration_ms": 900_000},
+                "content": {
+                    "msc4354_sticky_key": "member", "slot_id": "m.call#ROOM",
+                    "application": {"type": "m.call"},
+                    "member": {"user_id": "@other:example.org", "device_id": "PHONE", "id": "member", "membership": "join"},
+                    "transports": {"published": [{"type": "livekit", "livekit_service_url": "https://sfu.example"}]}
+                }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        );
+        response
+            .extensions
+            .sticky_events
+            .rooms
+            .insert(room.room_id().to_owned(), sticky_room);
+        client
+            .process_sliding_sync_test_helper(
+                &response,
+                &matrix_sdk_base::RequestedRequiredStates::default(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            super::sticky_room_members(&room).await,
+            Vec::<CallMember>::new()
+        );
+    }
+
+    async fn slot_room(
+        status: u16,
+        body: serde_json::Value,
+    ) -> (
+        matrix_sdk::test_utils::mocks::MatrixMockServer,
+        matrix_sdk::Room,
+    ) {
+        use wiremock::matchers::{method, path_regex};
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex(r"/rooms/.*/state/.*rtc\.slot/"))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body))
+            .mount(server.server())
+            .await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, matrix_sdk::ruma::room_id!("!call:example.org"))
+            .await;
+        (server, room)
+    }
+
+    #[tokio::test]
+    async fn a_slot_without_a_slot_event_is_closed_on_both_wires() {
+        let (_server, room) = slot_room(
+            404,
+            serde_json::json!({"errcode": "M_NOT_FOUND", "error": "Event not found."}),
+        )
+        .await;
+
+        for wire in [
+            super::membership::RtcWire::Deployed,
+            super::membership::RtcWire::Stable,
+        ] {
+            assert!(super::slot_closed(&room, false, wire).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slot_that_could_not_be_fetched_is_not_closed() {
+        let (_server, room) = slot_room(
+            500,
+            serde_json::json!({"errcode": "M_UNKNOWN", "error": "Internal error"}),
+        )
+        .await;
+
+        for wire in [
+            super::membership::RtcWire::Deployed,
+            super::membership::RtcWire::Stable,
+        ] {
+            assert!(!super::slot_closed(&room, false, wire).await);
+        }
+    }
+
     #[test]
     fn test_a_transport_offers_its_jwt_service_before_its_sfu_url() {
         let transports = serde_json::from_value(serde_json::json!([
@@ -1591,6 +1729,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unstable_slot_in_an_unencrypted_room_must_not_carry_encryption() {
+        let slot = super::read_slot(&serde_json::json!({
+            "status": "open", "application": {"type": "m.call"},
+            "encryption": {"type": "org.matrix.msc4143.per_member"},
+        }));
+        assert!(!super::slot_is_compatible(
+            &slot,
+            false,
+            super::membership::RtcWire::Deployed
+        ));
+        assert!(super::slot_is_compatible(
+            &slot,
+            true,
+            super::membership::RtcWire::Deployed
+        ));
+    }
+
+    #[test]
     fn stable_unencrypted_room_rejects_an_encrypted_slot() {
         let slot = super::read_slot(&serde_json::json!({
             "status": "open", "application": {"type": "m.call"},
@@ -1665,21 +1821,24 @@ mod tests {
 
     #[test]
     fn test_a_member_view_carries_the_identity_the_sfu_granted() {
-        let views = member_views(&[CallMember {
-            user_id: owned_user_id!("@kris:localhost"),
-            device_id: Some("LAPTOP".into()),
-            member_id: None,
-            identity: "@kris:localhost:LAPTOP".to_owned(),
-            mode: crate::protocol::CallMode::Legacy,
-            created_ts: 0,
-            joined_ts: 0,
-            expires_at_ms: None,
-            sticky_event_id: None,
-            foci: Vec::new(),
-            screen_sharing: false,
-            wire: super::membership::RtcWire::Deployed,
-            focus_servers: std::collections::HashMap::default(),
-        }]);
+        let views = member_views(
+            &[CallMember {
+                user_id: owned_user_id!("@kris:localhost"),
+                device_id: Some("LAPTOP".into()),
+                member_id: None,
+                identity: "@kris:localhost:LAPTOP".to_owned(),
+                mode: crate::protocol::CallMode::Legacy,
+                created_ts: 0,
+                joined_ts: 0,
+                expires_at_ms: None,
+                sticky_event_id: None,
+                foci: Vec::new(),
+                screen_sharing: false,
+                wire: super::membership::RtcWire::Deployed,
+                focus_servers: std::collections::HashMap::default(),
+            }],
+            &std::collections::HashSet::new(),
+        );
 
         assert_eq!(views[0].identity, "@kris:localhost:LAPTOP");
         assert_eq!(views[0].device_id, "LAPTOP");

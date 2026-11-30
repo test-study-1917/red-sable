@@ -153,15 +153,20 @@ test.describe('on a pristine account', () => {
     const row = inbox.getByRole('listitem').filter({ hasText: roomName });
     await expect(row).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
 
-    await inbox.getByRole('button', { name: 'Mentions' }).click();
+    await inbox.getByRole('button', { name: /^Mentions/ }).click();
     await expect(page).toHaveURL(/\?filter=mentions$/);
     await expect(row).toBeVisible();
 
     await inbox.getByRole('button', { name: 'DMs' }).click();
-    await expect(inbox.getByRole('paragraph').filter({ hasText: 'No unread DMs.' })).toBeVisible();
+    await expect(inbox.getByRole('status').filter({ hasText: 'No unread DMs.' })).toBeVisible();
   });
 
-  test('badges the inbox with what is waiting', async ({ page, app, freshLogin, guest }) => {
+  test('keeps the unread mention and its badge after a silent reaction', async ({
+    page,
+    app,
+    freshLogin,
+    guest,
+  }) => {
     test.setTimeout(120_000);
     const account = await freshLogin();
 
@@ -170,8 +175,12 @@ test.describe('on a pristine account', () => {
       invite: [account.userId],
     });
     await account.join(mentioned);
+    const original = await account.sendMessage(mentioned, 'My original message');
     await guest.sendMessage(mentioned, `${account.userId}: ping`, {
       'm.mentions': { user_ids: [account.userId] },
+    });
+    await guest.sendEvent(mentioned, 'm.reaction', {
+      'm.relates_to': { rel_type: 'm.annotation', event_id: original, key: '👍' },
     });
     await guest.createRoom({
       name: `Badge invite ${String(Date.now())}`,
@@ -181,11 +190,14 @@ test.describe('on a pristine account', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await app.openRooms();
 
-    await expect(page.getByRole('link', { name: 'Inbox, 2 waiting' }).first()).toBeVisible({
-      timeout: COLD_BOOT_TIMEOUT,
-    });
+    const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
+    await expect(bell.first()).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
     const rooms = page.locator('a[href="/rooms"]').first();
     await expect(rooms.locator('.unread-badge-count [aria-hidden="true"]')).toHaveText('1');
     await expect(rooms).toHaveAccessibleDescription('1 mention');
+    await bell.first().click();
+    await expect(
+      page.getByRole('main').getByRole('listitem').filter({ hasText: 'ping' })
+    ).toHaveCount(1);
   });
 });

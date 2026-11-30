@@ -44,8 +44,8 @@ test('both fullscreen controls resize native video', async () => {
         { identity: 'bob', screenShare: { id: 'screen', muted: false, subscribed: true } },
       ],
     },
-    participantControl: () => undefined,
     roomFor: () => undefined,
+    participantControl: () => undefined,
     toggleWatchScreenShare: vi.fn(),
   } as unknown as CallSession;
   const { container, unmount } = await render(CallViewHarness, { session, members: [] });
