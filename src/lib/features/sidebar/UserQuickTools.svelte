@@ -31,7 +31,11 @@
   const alertProviders = useAlertProviders();
   const core = useCoreClient();
   let inboxCounts = $state.raw<InboxCounts | null>(null);
-  let showInboxBadge = $derived((inboxCounts?.replies ?? 0) + (inboxCounts?.mentions ?? 0) > 0);
+  let inboxTotal = $derived(inboxCounts?.total ?? 0);
+  let unreadRoomActivity = $derived(
+    inboxCounts?.room_messages || (preferences.inboxRoomEvents && inboxCounts?.room_events)
+  );
+  let showInboxDot = $derived(inboxCounts?.direct || unreadRoomActivity);
   $effect(() => {
     inboxCounts = null;
     if (!core.session) return;
@@ -97,13 +101,19 @@
     onNavigate?.(href);
   }
 
-  /** The badge is decorative, so the count has to reach the accessible name. */
   function toolLabel(item: { href: string | null; label: string }): string {
-    if (item.label !== 'nav.inbox' || !showInboxBadge || !inboxCounts) return i18n.t(item.label);
-    return i18n.t('inbox.navCounts', {
-      replies: inboxCounts.replies,
-      mentions: inboxCounts.mentions,
-    });
+    if (item.label !== 'nav.inbox') return i18n.t(item.label);
+    if (unreadRoomActivity) {
+      return inboxTotal > 0
+        ? i18n.t('inbox.navCountAndActivity', { count: inboxTotal })
+        : i18n.t('inbox.navUnreadActivity');
+    }
+    if (inboxTotal > 0) {
+      return i18n.t(inboxCounts?.direct ? 'inbox.navCountAndDirect' : 'inbox.navCount', {
+        count: inboxTotal,
+      });
+    }
+    return i18n.t(inboxCounts?.direct ? 'inbox.navUnreadDirect' : item.label);
   }
 
   function isToolActive(href: string): boolean {
@@ -122,8 +132,11 @@
 </script>
 
 {#snippet inboxBadge(label: string)}
-  {#if label === 'nav.inbox' && showInboxBadge && inboxCounts}
-    <span class="inbox-count" aria-hidden="true">{inboxCounts.replies}/{inboxCounts.mentions}</span>
+  {#if label === 'nav.inbox' && (inboxTotal > 0 || showInboxDot)}
+    <span class="inbox-badge" aria-hidden="true">
+      {#if inboxTotal > 0}<span class="inbox-count">{inboxTotal}</span>{/if}
+      {#if showInboxDot}<span class="inbox-dot"></span>{/if}
+    </span>
   {/if}
 {/snippet}
 
@@ -251,22 +264,37 @@
 {/if}
 
 <style>
-  .inbox-count {
+  .inbox-badge {
+    align-items: center;
+    display: flex;
+    gap: var(--space-100);
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    pointer-events: none;
+    position: absolute;
+    z-index: 2;
+  }
+
+  .inbox-count,
+  .inbox-dot {
     background: var(--crit-main);
     border-radius: var(--radii-pill);
     box-shadow: 0 0 0 2px var(--surface-container);
+  }
+
+  .inbox-count {
     color: var(--crit-on-main);
     font-size: var(--font-size-small);
     font-variant-numeric: tabular-nums;
     font-weight: var(--font-weight-medium);
-    inset-block-start: 0;
-    inset-inline-end: 0;
     line-height: 1.1rem;
     padding-inline: var(--space-100);
-    pointer-events: none;
-    position: absolute;
     white-space: nowrap;
-    z-index: 2;
+  }
+
+  .inbox-dot {
+    block-size: 0.5rem;
+    inline-size: 0.5rem;
   }
 
   .quick-tool {

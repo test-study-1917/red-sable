@@ -99,7 +99,16 @@ test('sorts by time initially, groups by room on demand and shows exact unread c
       },
     ],
     has_more: false,
-    counts: { replies: 1, mentions: 2, threads: 1, direct: true },
+    counts: {
+      all: 3,
+      total: 3,
+      replies: 1,
+      mentions: 2,
+      threads: 1,
+      direct: true,
+      room_messages: false,
+      room_events: false,
+    },
   });
   render(NotificationList, { filter: 'all', onFilter: vi.fn() });
   const filters = within(screen.getByRole('group', { name: 'Filter notifications' }));

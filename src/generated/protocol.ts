@@ -558,6 +558,10 @@ export type ImageSourcePackView = {
 export type ImageUsageView = "emoticon" | "sticker";
 
 export type InboxCounts = {
+	all: number,
+	total: number,
+	room_messages: boolean,
+	room_events: boolean,
 	replies: number,
 	mentions: number,
 	threads: number,

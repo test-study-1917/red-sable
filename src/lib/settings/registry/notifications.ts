@@ -38,6 +38,14 @@ export const notificationsCategory: SettingsCategory = {
       type: 'boolean',
     },
     {
+      key: 'inboxRoomEvents',
+      section: 'alerts',
+      icon: BellIcon,
+      name: 'settings.inboxRoomEvents',
+      description: 'settings.inboxRoomEventsHint',
+      type: 'boolean',
+    },
+    {
       key: 'inAppBanners',
       section: 'alerts',
       icon: ChatTeardropDotsIcon,

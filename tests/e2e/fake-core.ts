@@ -6,6 +6,7 @@ import type {
   EncryptionStatusView,
   EventNotificationsView,
   ImagePackView,
+  InboxCounts,
   KeyBackupDownloadView,
   KeywordNotificationView,
   MentionNotificationsView,
@@ -72,6 +73,7 @@ declare global {
     __e2eFetchMedia?: (source: string, width: number, height: number) => Promise<Uint8Array>;
     __e2eMembers?: MemberView[];
     __e2eMentionEventIds?: string[];
+    __e2eInboxCounts?: InboxCounts;
     __e2eInboxPreview?: TimelineItemView;
     __e2eRelationEvents?: unknown[];
     /** Extra room state by event type, with an empty state key. */
@@ -1340,6 +1342,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
               (!params.focused || rooms.get(item.room_id)?.state === 'joined') &&
               (params.room_id == null || item.room_id === params.room_id)
           );
+        const unreadMentions = items.filter((item) => !item.read && item.highlight).length;
         for (const item of items) inboxEventIds.add(item.event_id);
         const matches = items.filter(
           (item) =>
@@ -1360,12 +1363,16 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           })),
           has_more: matches.length > params.limit,
           counts: params.focused
-            ? {
+            ? (window.__e2eInboxCounts ?? {
                 replies: 0,
-                mentions: items.filter((item) => !item.read && item.highlight).length,
+                mentions: unreadMentions,
+                all: unreadMentions,
+                total: unreadMentions,
+                room_messages: false,
+                room_events: false,
                 threads: 0,
                 direct: false,
-              }
+              })
             : undefined,
         };
       },

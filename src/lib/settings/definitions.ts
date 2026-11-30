@@ -493,6 +493,7 @@ const SETTINGS = {
   badgeDefaultGroup: choice<BadgeNotificationMode>(['all', 'mentions', 'quiet'], 'mentions', {
     account: true,
   }),
+  inboxRoomEvents: toggle(false, { device: true }),
   notificationSounds: toggle(true, { device: true }),
   notifyOnce: toggle(true, { account: true }),
   pushInactiveTimeout: choice(PUSH_INACTIVE_TIMEOUTS, '1'),

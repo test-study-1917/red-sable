@@ -454,6 +454,10 @@ pub struct InboxOk {
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
 pub struct InboxCounts {
+    pub all: u32,
+    pub total: u32,
+    pub room_messages: bool,
+    pub room_events: bool,
     pub replies: u32,
     pub mentions: u32,
     pub threads: u32,

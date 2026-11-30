@@ -181,11 +181,8 @@ test.describe('on a pristine account', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await app.openRooms();
 
-    await expect(
-      page.getByRole('link', { name: 'Inbox, 0 unread replies and 1 unread mentions' }).first()
-    ).toBeVisible({
-      timeout: COLD_BOOT_TIMEOUT,
-    });
+    const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
+    await expect(bell.first()).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
     const rooms = page.locator('a[href="/rooms"]').first();
     await expect(rooms.locator('.unread-badge-count [aria-hidden="true"]')).toHaveText('1');
     await expect(rooms).toHaveAccessibleDescription('1 mention');

@@ -9,6 +9,7 @@
   import ChecksIcon from 'phosphor-svelte/lib/ChecksIcon';
   import { useCoreClient } from '#lib/core/context.js';
   import { toasts } from '#lib/ui/toasts.svelte.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import {
     backfillSignal,
@@ -66,7 +67,7 @@
   let pageSize = $state(PAGE_SIZE);
   let marking = $state(false);
   let waiting = $derived(backfillSignal(roomList.rooms));
-  let counts = $derived({ ...feed.counts, all: feed.counts.replies + feed.counts.mentions });
+  let counts = $derived(feed.counts);
   let ownId = $derived(core.session?.user_id ?? '');
   let ownName = $derived(ownId ? names.name(ownId) : '');
   let rows = $derived(feed.items.filter((item) => includeRead || !item.read));
@@ -305,7 +306,13 @@
     <Button
       variant="ghost"
       class="mark-all"
-      disabled={marking || !(counts.all || counts.threads || counts.direct)}
+      disabled={marking ||
+        !(
+          counts.total ||
+          counts.direct ||
+          counts.room_messages ||
+          (preferences.inboxRoomEvents && counts.room_events)
+        )}
       onclick={() => void markRead(null)}
     >
       {i18n.t('inbox.markAllRead')}

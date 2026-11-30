@@ -33,7 +33,7 @@ use crate::protocol::{CoreEvent, InboxItemView, PreviewEmote, RpcCode, RpcError}
 use crate::push_rules;
 use crate::session::Session;
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const KEY: &[u8] = b"sable.inbox.notifications";
 const MAX_ENTRIES: usize = 20_000;
 const PREVIEW_LIMIT: usize = 120;
@@ -74,16 +74,89 @@ pub(crate) struct Entry {
     reaction_key: Option<String>,
     #[serde(default)]
     keyword: Option<String>,
+    #[serde(default)]
+    activity: InboxActivity,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InboxActivity {
+    #[default]
+    Legacy,
+    Silent,
+    Message,
+    Event,
+}
+
+impl InboxActivity {
+    fn of(event: &serde_json::Value, notified: bool) -> Self {
+        let kind = event.get("type").and_then(serde_json::Value::as_str);
+        if !notified || kind == Some("m.room.encrypted") {
+            return Self::Silent;
+        }
+        if matches!(
+            kind,
+            Some(
+                "m.room.message"
+                    | "m.sticker"
+                    | "m.poll.start"
+                    | "org.matrix.msc3381.poll.start"
+                    | "m.message"
+                    | "m.image"
+                    | "m.video"
+                    | "m.audio"
+                    | "m.file"
+                    | "m.location"
+            )
+        ) && event
+            .pointer("/content/m.relates_to/rel_type")
+            .and_then(serde_json::Value::as_str)
+            != Some("m.replace")
+        {
+            return Self::Message;
+        }
+        Self::Event
+    }
 }
 
 impl Entry {
     fn is_mention(&self) -> bool {
-        self.reply_to_own != Some(true)
-            && (matches!(self.kind.as_str(), "mention" | "keyword")
-                || self.kind.is_empty() && self.highlight)
+        self.keyword.is_some()
+            || self.kind == "keyword"
+            || ((self.kind == "mention" || self.kind.is_empty() && self.highlight)
+                && (self.activity != InboxActivity::Legacy || self.reply_to_own != Some(true)))
     }
 
-    fn into_view(self, shows_body: bool, read: bool) -> InboxItemView {
+    async fn resolve_legacy_mention(&mut self, content: &serde_json::Value, room: &Room) {
+        if self.reply_to_own != Some(true)
+            || !(self.kind == "mention" || self.kind.is_empty() && self.highlight)
+        {
+            return;
+        }
+        if mentions_recipient_in_body(content, room.own_user_id()) {
+            return;
+        }
+        if content
+            .pointer("/m.mentions/room")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+            && room
+                .power_levels_or_default()
+                .await
+                .user_can_trigger_room_notification(&self.sender)
+        {
+            return;
+        }
+        self.kind = if self.keyword.is_some() {
+            "keyword"
+        } else {
+            "reply"
+        }
+        .to_owned();
+    }
+
+    fn into_view(self, shows_body: bool, read: bool, filter: InboxFilter) -> InboxItemView {
+        let mention = self.is_mention();
         InboxItemView {
             room_id: self.room_id.to_string(),
             event_id: self.event_id.to_string(),
@@ -98,8 +171,11 @@ impl Entry {
             read,
             thread_root: self.thread_root.as_ref().map(ToString::to_string),
             reply: self.reply,
-            kind: if self.reply_to_own == Some(true) {
+            kind: if self.reply_to_own == Some(true) && (!mention || filter == InboxFilter::Replies)
+            {
                 "reply".to_owned()
+            } else if mention && self.kind != "mention" && self.keyword.is_some() {
+                "keyword".to_owned()
             } else if self.kind.is_empty() && self.highlight {
                 "mention".to_owned()
             } else {
@@ -208,16 +284,30 @@ fn merge(
         .enumerate()
         .map(|(at, entry)| (entry.event_id.clone(), at))
         .collect();
-    for entry in fresh {
+    for mut entry in fresh {
         if dropped.contains(&entry.event_id) {
             continue;
         }
         let at = known.get(&entry.event_id).copied();
         if let Some(stored) = at.and_then(|at| entries.get_mut(at)) {
+            if !stored.undecryptable && entry.undecryptable {
+                continue;
+            }
             if stored.undecryptable && !entry.undecryptable
                 || stored.reply && stored.reply_to_own.is_none() && entry.reply_to_own.is_some()
+                || stored.activity == InboxActivity::Legacy
+                    && entry.activity != InboxActivity::Legacy
             {
+                entry.reply_to_own = entry.reply_to_own.or(stored.reply_to_own);
                 *stored = entry;
+                changed += 1;
+            } else if stored.activity == InboxActivity::Silent
+                && matches!(
+                    entry.activity,
+                    InboxActivity::Message | InboxActivity::Event
+                )
+            {
+                stored.activity = entry.activity;
                 changed += 1;
             }
         } else {
@@ -289,6 +379,32 @@ fn reply_event_id(content: &serde_json::Value) -> Option<OwnedEventId> {
     EventId::parse(relation.pointer("/m.in_reply_to/event_id")?.as_str()?).ok()
 }
 
+/// A Matrix reply can add its recipient to m.mentions automatically.
+fn mentions_recipient_in_body(content: &serde_json::Value, own_id: &ruma::UserId) -> bool {
+    let body = remove_plain_reply_fallback(
+        content
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default(),
+    );
+    let local = format!("@{}", own_id.localpart());
+    if body
+        .split(|c: char| c.is_whitespace() || ",;!?()[]<>，。！？".contains(c))
+        .any(|word| {
+            let word = word.trim_end_matches('.');
+            word == own_id.as_str() || word == local
+        })
+    {
+        return true;
+    }
+    content.get("formatted_body").and_then(serde_json::Value::as_str).is_some_and(|html| {
+        crate::matrix_html::html_only_text(&ruma::html::remove_html_reply_fallback(html)).iter().any(|href| {
+            matches!(sable_model::matrix_link::parse_matrix_link(href, None),
+                Some(sable_model::matrix_link::MatrixLink::User { user_id }) if user_id == own_id.as_str())
+        })
+    })
+}
+
 async fn is_own_reply(room: &Room, target: &EventId) -> Option<bool> {
     let event = room
         .load_or_fetch_event(target, Some(RequestConfig::short_retry()))
@@ -313,6 +429,7 @@ pub(crate) struct Inbox {
     cache: tokio::sync::Mutex<InboxCache>,
     /// The revision last written. Held while writing, so saves land in revision order.
     saved: tokio::sync::Mutex<u64>,
+    backfill: tokio::sync::Mutex<()>,
     changed: tokio::sync::Notify,
 }
 
@@ -364,6 +481,51 @@ async fn load(client: &matrix_sdk::Client) -> Result<Stored, RpcError> {
     };
     match serde_json::from_slice::<Stored>(&bytes) {
         Ok(stored) if stored.version == SCHEMA => Ok(stored),
+        Ok(mut stored) if stored.version == 1 => {
+            // Revisit unread rooms to learn which older notifications were chat or state events.
+            stored.unread_scans.clear();
+            if let Some(cache) = client.event_cache() {
+                // Room receipts may have advanced past unread inbox entries since the last run.
+                stream::iter(stored.entries.iter_mut().filter(|entry| {
+                    !stored.seen_notifications.contains(&entry.event_id)
+                        && (entry.reply || !entry.is_mention())
+                }))
+                .for_each_concurrent(8, |entry| async move {
+                    let Some(room) = client.get_room(&entry.room_id) else {
+                        return;
+                    };
+                    let Ok((events, _handles)) = cache.room(&entry.room_id).await else {
+                        return;
+                    };
+                    let Ok(Some(event)) = events.find_event(&entry.event_id).await else {
+                        return;
+                    };
+                    let Ok(raw) =
+                        serde_json::from_str::<serde_json::Value>(event.raw().json().get())
+                    else {
+                        return;
+                    };
+                    let actions = match event.push_actions() {
+                        Some(actions) => actions.to_vec(),
+                        None => room
+                            .event_push_actions(event.raw())
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                    };
+                    entry.activity = InboxActivity::of(
+                        &raw,
+                        entry.sender != room.own_user_id() && notifications::notifies(&actions),
+                    );
+                    if let Some(content) = raw.get("content") {
+                        entry.resolve_legacy_mention(content, &room).await;
+                    }
+                })
+                .await;
+            }
+            Ok(stored)
+        }
         Ok(_) => Ok(Stored::default()),
         Err(error) => {
             warn!("discarding an inbox store that did not parse: {error}");
@@ -541,8 +703,7 @@ async fn resolve_receipt_ts(room: &Room, stored: StoredReceipts) -> matrix_sdk::
 }
 
 async fn is_dm(room: &Room) -> bool {
-    !room.is_space()
-        && (room.is_direct().await.unwrap_or(false) || room.joined_members_count() == 2)
+    !room.is_space() && room.is_direct().await.unwrap_or(false)
 }
 
 async fn dm_notifies(room: &Room) -> bool {
@@ -831,7 +992,12 @@ impl SignedIn {
                                 .and_then(visible_name)
                                 .is_some_and(|name| folded_body.contains(&name.to_lowercase()))
                         }));
-            let mentioned = mentioned || room_mention || name_mention;
+            let mentioned = room_mention
+                || name_mention
+                || mentioned
+                    && (reply_to.is_none()
+                        || reply_to_own == Some(false)
+                        || mentions_recipient_in_body(content, own_id));
             if !(notified || mentioned || keyword.is_some() || reply_to_own == Some(true)) {
                 return silent();
             }
@@ -887,6 +1053,7 @@ impl SignedIn {
             target_event_id,
             reaction_key,
             keyword,
+            activity: InboxActivity::of(&value, !from_self && notifications::notifies(actions)),
         }))
     }
 }
@@ -1034,6 +1201,10 @@ impl SignedIn {
             .with_open_stores(async || load(self.client()).await)
             .await?;
         let mut inbox = cache.lock().await;
+        if inbox.stored.is_none() && loaded.version == 1 {
+            inbox.revision += 1;
+            self.state().inbox.changed.notify_one();
+        }
         inbox.stored.get_or_insert(loaded);
         Ok(inbox)
     }
@@ -1191,7 +1362,7 @@ impl SignedIn {
                 break;
             }
             let shows_body = self.core().shows_inbox_body(entry.encrypted);
-            items.push(entry.into_view(shows_body, !unread));
+            items.push(entry.into_view(shows_body, !unread, filter));
         }
 
         Ok((items, has_more))
@@ -1214,7 +1385,10 @@ impl SignedIn {
         let seen = &stored.seen_notifications;
         let legacy_replies = stored.entries.iter_mut().filter(|entry| {
             entry.reply
-                && entry.reply_to_own.is_none()
+                && (entry.reply_to_own.is_none()
+                    || entry.activity == InboxActivity::Legacy
+                        && entry.reply_to_own == Some(true)
+                        && (entry.kind == "mention" || entry.kind.is_empty() && entry.highlight))
                 && entry.sender != client.user_id().unwrap_or(&entry.sender)
                 && (include_read || !seen.contains(&entry.event_id))
         });
@@ -1232,10 +1406,18 @@ impl SignedIn {
                     .raw()
                     .get_field::<serde_json::Value>("content")
                     .ok()??;
-                entry.reply_to_own = match reply_event_id(&content) {
-                    Some(target) => is_own_reply(&room, &target).await,
-                    None => Some(false),
-                };
+                if entry.reply_to_own.is_none() {
+                    entry.reply_to_own = match reply_event_id(&content) {
+                        Some(target) => is_own_reply(&room, &target).await,
+                        None => Some(false),
+                    };
+                }
+                if entry.reply_to_own == Some(true) {
+                    entry.resolve_legacy_mention(&content, &room).await;
+                    if entry.activity == InboxActivity::Legacy {
+                        entry.activity = InboxActivity::Silent;
+                    }
+                }
                 entry
                     .reply_to_own
                     .map(|_| InboxUpdate::Notifies(entry.clone()))
@@ -1258,10 +1440,7 @@ impl SignedIn {
         let mut has_more = false;
         for mut entry in stored.entries {
             let read = seen.contains(&entry.event_id);
-            if entry.kind == "reaction"
-                || read && !include_read
-                || scope.room_id.is_some_and(|room| room != entry.room_id)
-            {
+            if read && !include_read || scope.room_id.is_some_and(|room| room != entry.room_id) {
                 continue;
             }
             let room = rooms.entry(entry.room_id.clone());
@@ -1287,7 +1466,16 @@ impl SignedIn {
             let reply = entry.reply_to_own == Some(true);
             let mention = entry.is_mention();
             let thread = entry.thread_root.is_some();
+            if !read && !direct && !reply && !mention && !thread {
+                counts.room_messages |= entry.activity == InboxActivity::Message;
+                counts.room_events |= entry.activity == InboxActivity::Event;
+            }
+            if entry.kind == "reaction" {
+                continue;
+            }
             if !read {
+                counts.all += u32::from(reply || mention);
+                counts.total += u32::from(reply || mention || thread);
                 counts.replies += u32::from(reply);
                 counts.mentions += u32::from(mention);
                 counts.threads += u32::from(thread);
@@ -1314,7 +1502,7 @@ impl SignedIn {
                 has_more = true;
                 continue;
             }
-            items.push(entry.into_view(shows_body, read));
+            items.push(entry.into_view(shows_body, read, filter));
         }
         Ok(InboxOk {
             items,
@@ -1361,6 +1549,10 @@ impl SignedIn {
         room_id: Option<&RoomId>,
     ) -> Result<(u32, bool), RpcError> {
         let client = self.client();
+        let _scan = self.state().inbox.backfill.lock().await;
+        if self.has_ended() {
+            return Err(RpcCode::Unavailable.into());
+        }
         let stored = self.stored_inbox().await?;
         let every_encrypted = self.every_encrypted_event_pushed().await;
         let candidates =

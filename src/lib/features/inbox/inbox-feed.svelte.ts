@@ -6,7 +6,16 @@ export type InboxFeedCommands = Pick<Rpc['notifications'], 'inbox' | 'backfillIn
 
 export class InboxFeed {
   items = $state.raw<InboxItemView[]>([]);
-  counts = $state.raw<InboxCounts>({ replies: 0, mentions: 0, threads: 0, direct: false });
+  counts = $state.raw<InboxCounts>({
+    all: 0,
+    total: 0,
+    replies: 0,
+    mentions: 0,
+    threads: 0,
+    direct: false,
+    room_messages: false,
+    room_events: false,
+  });
   hasMore = $state(false);
   loaded = $state(false);
   backfilling = $state(false);

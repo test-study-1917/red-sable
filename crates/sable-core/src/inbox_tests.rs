@@ -938,6 +938,7 @@ fn entry(event: &str, ts: u64) -> Entry {
         target_event_id: None,
         reaction_key: None,
         keyword: None,
+        activity: super::InboxActivity::Legacy,
     }
 }
 
@@ -1681,7 +1682,7 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .sync_room(
             &client,
             JoinedRoomBuilder::new(room.room_id())
-                .set_joined_members_count(3)
+                .set_joined_members_count(2)
                 .set_unread_notifications_count(
                     json!({ "notification_count": 8, "highlight_count": 8 }),
                 )
@@ -1701,11 +1702,41 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         "rel_type": "m.thread", "event_id": "$root",
         "m.in_reply_to": { "event_id": "$original" }
     });
+    let mut explicit = reply.clone();
+    explicit["event_id"] = json!("$explicit");
+    explicit["origin_server_ts"] = json!(450);
+    explicit["content"]["format"] = json!("org.matrix.custom.html");
+    explicit["content"]["formatted_body"] = json!(format!(
+        "<a href=\"https://matrix.to/#/{}\">You</a>, see this",
+        client.user_id().unwrap()
+    ));
+    let explicit = session
+        .inbox_entry(&room, &serde_json::from_value(explicit).unwrap(), &[])
+        .await
+        .unwrap();
+    assert!(explicit.is_mention());
     let reply = session
         .inbox_entry(&room, &serde_json::from_value(reply).unwrap(), &[])
         .await
         .unwrap();
     assert_eq!(reply.reply_to_own, Some(true));
+    assert!(!reply.is_mention());
+    let ordinary = serde_json::from_value(message("$ordinary", 500, None)).unwrap();
+    assert!(session.inbox_entry(&room, &ordinary, &[]).await.is_none());
+    let ordinary = session
+        .inbox_entry(&room, &ordinary, &[Action::Notify])
+        .await
+        .unwrap();
+    let state = serde_json::from_value(json!({
+        "type": "m.room.name", "event_id": "$rename", "sender": User::Alice, "state_key": "",
+        "origin_server_ts": 600, "content": {"name": "New name"}
+    }))
+    .unwrap();
+    let state = session
+        .inbox_entry(&room, &state, &[Action::Notify])
+        .await
+        .unwrap();
+    assert!(!ordinary.is_direct);
     let mut room_mention = message("$room-mention", 150, None);
     room_mention["content"]["body"] = json!("@room please review");
     room_mention["content"]["m.mentions"] = json!({ "room": true });
@@ -1719,6 +1750,13 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .record_inbox(
             notifying(vec![
                 reply,
+                explicit,
+                Entry {
+                    thread_root: Some(event_id!("$root").to_owned()),
+                    ..entry("thread-only", 350)
+                },
+                state,
+                ordinary,
                 room_mention,
                 Entry {
                     kind: "mention".to_owned(),
@@ -1727,10 +1765,6 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
                 Entry {
                     kind: "keyword".to_owned(),
                     ..entry("keyword", 200)
-                },
-                Entry {
-                    kind: "direct".to_owned(),
-                    ..entry("ordinary", 500)
                 },
             ]),
             BTreeMap::new(),
@@ -1747,7 +1781,7 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
             .iter()
             .map(|item| item.event_id.as_str())
             .collect::<Vec<_>>(),
-        ["$reply", "$mention"]
+        ["$explicit", "$reply"]
     );
     assert!(page.has_more);
     let counts = page.counts.unwrap();
@@ -1758,8 +1792,33 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
             counts.threads,
             counts.direct
         ),
-        (1, 3, 1, false)
+        (2, 4, 3, false)
     );
+    assert_eq!((counts.all, counts.total), (5, 6));
+    assert!(counts.room_messages && counts.room_events);
+    assert_eq!(page.items[0].kind, "mention");
+    for filter in [
+        InboxFilter::Mentions,
+        InboxFilter::Replies,
+        InboxFilter::Threads,
+    ] {
+        let page = session
+            .focused_inbox(filter, false, 10, None, InboxScope::default())
+            .await
+            .unwrap();
+        assert!(page.items.iter().any(|item| item.event_id == "$explicit"));
+    }
+    session
+        .mark_notifications_seen(Some(vec![event_id!("$ordinary").to_owned()]))
+        .await
+        .unwrap();
+    let counts = session
+        .focused_inbox(InboxFilter::All, false, 0, None, InboxScope::default())
+        .await
+        .unwrap()
+        .counts
+        .unwrap();
+    assert!(!counts.room_messages && counts.room_events);
     session.mark_notifications_seen(None).await.unwrap();
     let page = session
         .focused_inbox(InboxFilter::Mentions, false, 0, None, InboxScope::default())
@@ -1767,6 +1826,15 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .unwrap();
     let counts = page.counts.unwrap();
     assert_eq!((counts.replies, counts.mentions, counts.threads), (0, 0, 0));
+    assert_eq!(
+        (
+            counts.all,
+            counts.total,
+            counts.room_messages,
+            counts.room_events
+        ),
+        (0, 0, false, false)
+    );
     assert_eq!(room.unread_notification_counts().notification_count, 8);
 }
 

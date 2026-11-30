@@ -41,13 +41,102 @@ test('leaving a room removes its notifications from the list and the bell count'
   await page.goto('/inbox');
   const inbox = page.getByRole('main');
   await expect(inbox.getByRole('listitem')).toHaveCount(1, { timeout: COLD_BOOT_TIMEOUT });
-  const bell = page.getByRole('link', { name: 'Inbox, 0 unread replies and 1 unread mentions' });
-  await expect(bell).toHaveText('0/1');
+  const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
+  await expect(bell).toHaveText('1');
 
   await page.evaluate(() => window.__e2eLeaveRoom('!room:example.test'));
 
   await expect(inbox.getByRole('listitem')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Inbox', exact: true })).toBeVisible();
+});
+
+test('the bell shows a single notification across three categories alongside the DM dot', async ({
+  page,
+  installRoomCore,
+}) => {
+  await page.addInitScript(() => {
+    window.__e2eInboxCounts = {
+      all: 1,
+      total: 1,
+      replies: 1,
+      mentions: 1,
+      threads: 1,
+      direct: true,
+      room_messages: false,
+      room_events: false,
+    };
+  });
+  await installRoomCore('ready');
+  await page.goto('/inbox');
+  const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification and unread DMs' });
+  await expect(bell).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
+  await expect(bell.locator('.inbox-dot')).toBeVisible();
+});
+
+test('the bell only shows a dot for unread DMs alone', async ({ page, installRoomCore }) => {
+  await page.addInitScript(() => {
+    window.__e2eInboxCounts = {
+      all: 0,
+      total: 0,
+      replies: 0,
+      mentions: 0,
+      threads: 0,
+      direct: true,
+      room_messages: false,
+      room_events: false,
+    };
+  });
+  await installRoomCore('ready');
+  await page.goto('/inbox');
+  const bell = page.getByRole('link', { name: 'Inbox, unread DMs', exact: true });
+  await expect(bell.locator('.inbox-dot')).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
+  await expect(bell).toHaveText('');
+});
+
+test('room event dots follow the preference and unread rooms are checked before opening the inbox', async ({
+  page,
+  installRoomCore,
+}) => {
+  await page.addInitScript(() => {
+    window.__e2eInboxCounts = {
+      all: 1,
+      total: 1,
+      mentions: 1,
+      replies: 0,
+      threads: 0,
+      direct: false,
+      room_messages: false,
+      room_events: true,
+    };
+  });
+  await installRoomCore('unread');
+  await page.goto('/rooms');
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() =>
+          window.__e2eCalls.some(
+            (call) =>
+              call.method === 'notifications.backfill_inbox' &&
+              (call.params as { room_id: string | null }).room_id === null
+          )
+        ),
+      { timeout: COLD_BOOT_TIMEOUT }
+    )
+    .toBe(true);
+  const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
+  await expect(bell).toBeVisible();
+  await expect(bell.locator('.inbox-dot')).toHaveCount(0);
+  await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('sable-preferences') ?? '{}') as object;
+    localStorage.setItem('sable-preferences', JSON.stringify({ ...saved, inboxRoomEvents: true }));
+  });
+  await page.reload();
+  await expect(
+    page
+      .getByRole('link', { name: 'Inbox, 1 unread notification and other unread activity' })
+      .locator('.inbox-dot')
+  ).toBeVisible();
 });
 
 test('a long mention wraps, shows the match with context, and scrolls on its own', async ({
