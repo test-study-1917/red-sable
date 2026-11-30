@@ -1,6 +1,9 @@
 import type { InboxCounts, InboxFilter, InboxItemView, Rpc } from '#src/generated/protocol';
+import { createContext, untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
-import { NOTIFICATION_GROUP_LIMIT } from './inbox';
+import type { CoreClient } from '#lib/core/client.svelte.js';
+import type { RoomList } from '#lib/rooms/room-list.svelte.js';
+import { backfillSignal, NOTIFICATION_GROUP_LIMIT } from './inbox';
 
 export type InboxFeedCommands = Pick<Rpc['notifications'], 'inbox' | 'backfillInbox'>;
 
@@ -28,6 +31,14 @@ export class InboxFeed {
   #rerun: boolean[] = [];
   #running: Promise<void> | null = null;
   #disposed = false;
+
+  get loadFailed(): boolean {
+    return this.#loadFailed;
+  }
+
+  get backfillFailed(): boolean {
+    return this.#backfillFailed;
+  }
 
   /** A feed for `roomId` counts `limit` in events instead of rooms. */
   constructor(
@@ -121,4 +132,28 @@ export class InboxFeed {
       await this.#backfill(rerun, hadFailure);
     }
   }
+}
+
+const [useUnreadInboxBackfill, setUnreadInboxBackfill] = createContext<() => InboxFeed | null>();
+export { useUnreadInboxBackfill };
+
+export function provideUnreadInboxBackfill(core: CoreClient, roomList: RoomList): void {
+  let feed = $state.raw<InboxFeed | null>(null);
+  const signal = $derived(backfillSignal(roomList.rooms));
+  setUnreadInboxBackfill(() => feed);
+  $effect(() => {
+    void core.accountRevision;
+    if (core.status !== 'ready' || !core.session) {
+      feed = null;
+      return;
+    }
+    const current = new InboxFeed(core.rpc.notifications);
+    feed = current;
+    $effect(() => {
+      if (signal !== '[]') untrack(() => void current.backfill(false));
+    });
+    return () => {
+      current.dispose();
+    };
+  });
 }

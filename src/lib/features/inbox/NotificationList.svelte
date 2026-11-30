@@ -18,7 +18,7 @@
     senderName,
     type NotificationFilter,
   } from './inbox';
-  import { InboxFeed } from './inbox-feed.svelte';
+  import { InboxFeed, useUnreadInboxBackfill } from './inbox-feed.svelte';
   import InboxFeedRow from './InboxFeedRow.svelte';
   import NotificationReason from './NotificationReason.svelte';
   import MessagePreview from '#lib/features/room/messages/MessagePreview.svelte';
@@ -50,6 +50,7 @@
   const names = new DisplayNames(core);
   const memberProfile = new MemberProfile(core);
   const feed = new InboxFeed(core.rpc.notifications, null, true);
+  const unreadBackfill = useUnreadInboxBackfill();
   const headingId = $props.id();
   const filters = [
     { value: 'all', label: 'inbox.filterAll', empty: 'inbox.notificationsEmptyAll' },
@@ -69,6 +70,8 @@
   let marking = $state(false);
   let waiting = $derived(backfillSignal(roomList.rooms));
   let counts = $derived(feed.counts);
+  let backfilling = $derived(feed.backfilling || unreadBackfill()?.backfilling === true);
+  let failed = $derived(feed.failed || unreadBackfill()?.backfillFailed === true);
   let ownId = $derived(core.session?.user_id ?? '');
   let ownName = $derived(ownId ? names.name(ownId) : '');
   let rows = $derived(feed.items.filter((item) => includeRead || !item.read));
@@ -107,6 +110,13 @@
       requestedReadHistory = true;
       void feed.backfill(true).then(load);
     }
+  }
+
+  async function retry(): Promise<void> {
+    const unread = unreadBackfill();
+    if (unread?.backfillFailed) await unread.backfill(false);
+    if (feed.backfillFailed) await feed.backfill(true);
+    if (feed.loadFailed) await load();
   }
 
   async function loadOlder(): Promise<void> {
@@ -266,7 +276,7 @@
   }
 </script>
 
-<section aria-labelledby={headingId} aria-busy={feed.backfilling} bind:this={section}>
+<section aria-labelledby={headingId} aria-busy={backfilling} bind:this={section}>
   <h2 class="screen-reader-only" id={headingId} tabindex="-1" bind:this={heading}>
     {i18n.t('inbox.notifications')}
   </h2>
@@ -324,23 +334,19 @@
     </Button>
   </div>
 
-  {#if feed.failed}
+  {#if failed}
     <div class="notice" role="alert">
       <p>{i18n.t('inbox.loadFailed')}</p>
-      <Button
-        variant="secondary"
-        size="small"
-        onclick={() => {
-          void feed.backfill(includeRead).then(load);
-        }}>{i18n.t('common.tryAgain')}</Button
+      <Button variant="secondary" size="small" disabled={backfilling} onclick={() => void retry()}
+        >{i18n.t('common.tryAgain')}</Button
       >
     </div>
   {/if}
   {#if groups.length === 0}
-    {#if !feed.failed}
+    {#if !failed}
       <p class="empty" role="status">
         {i18n.t(
-          !feed.loaded || feed.backfilling
+          !feed.loaded || backfilling
             ? 'inbox.checking'
             : includeRead
               ? 'inbox.notificationsEmptyHistory'
