@@ -120,6 +120,10 @@ impl InboxActivity {
 }
 
 impl Entry {
+    fn is_silent_reaction(&self) -> bool {
+        self.kind == "reaction" && self.activity == InboxActivity::Silent
+    }
+
     fn is_mention(&self) -> bool {
         self.keyword.is_some()
             || self.kind == "keyword"
@@ -1537,6 +1541,9 @@ impl SignedIn {
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut scopes = HashMap::new();
         for entry in &stored.entries {
+            if entry.is_silent_reaction() {
+                continue;
+            }
             if scope.room_id.is_some_and(|id| id != entry.room_id) {
                 continue;
             }
@@ -1600,6 +1607,9 @@ impl SignedIn {
         let mut items = Vec::new();
         let mut has_more = false;
         for entry in &stored.entries {
+            if entry.is_silent_reaction() {
+                continue;
+            }
             let Some((direct, remaining)) = states.get_mut::<RoomId>(&entry.room_id) else {
                 continue;
             };
@@ -1852,7 +1862,8 @@ impl SignedIn {
                     )
                     .await;
                     if let Some(update) = self.inbox_update(&room, event.raw(), &actions).await {
-                        if matches!(update, InboxUpdate::Notifies(_)) {
+                        if matches!(&update, InboxUpdate::Notifies(entry) if !entry.is_silent_reaction())
+                        {
                             scan.found = scan.found.saturating_add(1);
                         }
                         updates.push(update);

@@ -923,6 +923,65 @@ async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
     );
 }
 
+#[tokio::test]
+async fn a_silent_reaction_does_not_hide_an_unread_mention() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, _) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let mut original = message("$original", 50, None);
+    original["sender"] = json!(client.user_id().unwrap());
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*original$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(original))
+        .mount(server.server())
+        .await;
+    let reaction = json!({
+        "type": "m.reaction",
+        "room_id": "!room:example.org",
+        "event_id": "$reaction",
+        "sender": User::Alice,
+        "origin_server_ts": 200,
+        "content": {"m.relates_to": {
+            "rel_type": "m.annotation", "event_id": "$original", "key": "👍"
+        }}
+    });
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param_is_missing("from"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "older", "chunk": [reaction], "state": []
+        })))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param("from", "older"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "older", "chunk": [message("$mention", 100, client.user_id())], "state": []
+        })))
+        .mount(server.server())
+        .await;
+
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (2, false)
+    );
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$mention"]
+    );
+    let counts = page.counts.unwrap();
+    assert_eq!((counts.total, counts.mentions), (1, 1));
+    assert!(!counts.room_events);
+}
+
 #[test]
 fn a_new_head_or_read_boundary_restarts_a_completed_scan() {
     let mut scan = UnreadScan::for_room(None, 100, 1, Some(event_id!("$old").to_owned()));
