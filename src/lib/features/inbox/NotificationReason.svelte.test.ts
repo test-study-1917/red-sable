@@ -15,6 +15,7 @@ import NotificationReason from './NotificationReason.svelte';
 function item(overrides: Partial<InboxItemView>): InboxItemView {
   return {
     kind: 'message',
+    reply_to_event_id: null,
     jump_event_id: '$e',
     reaction_key: null,
     keyword: null,

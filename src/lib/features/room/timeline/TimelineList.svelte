@@ -1250,6 +1250,10 @@
     {item}
     {collapsed}
     {unreadCount}
+    replyTarget={item.in_reply_to && roomId
+      ? (events.get(item.in_reply_to.event_id) ??
+        fetchedItems.get(roomId, item.in_reply_to.event_id))
+      : null}
     replyPersona={item.in_reply_to ? personas(item.in_reply_to.event_id) : null}
     threadPersona={item.thread_summary ? personas(item.thread_summary.latest_event_id) : null}
     highlighted={item.event_id !== null &&

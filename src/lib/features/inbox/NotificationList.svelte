@@ -63,6 +63,7 @@
   let heading = $state<HTMLElement>();
   let profileRoomId = $state('');
   let includeRead = $state(false);
+  let requestedReadHistory = false;
   let byRoom = $state(false);
   let pageSize = $state(PAGE_SIZE);
   let marking = $state(false);
@@ -85,6 +86,7 @@
   }
 
   $effect(() => {
+    void waiting;
     void load();
   });
   $effect(() =>
@@ -92,10 +94,6 @@
       if (event.type === 'inbox_changed') void load();
     })
   );
-  $effect(() => {
-    void waiting;
-    void feed.backfill(false).then(load);
-  });
 
   onDestroy(() => {
     feed.dispose();
@@ -105,7 +103,10 @@
   function toggleRead(): void {
     includeRead = !includeRead;
     pageSize = PAGE_SIZE;
-    if (includeRead) void feed.backfill(true).then(load);
+    if (includeRead && !requestedReadHistory) {
+      requestedReadHistory = true;
+      void feed.backfill(true).then(load);
+    }
   }
 
   async function loadOlder(): Promise<void> {
@@ -299,9 +300,13 @@
           byRoom = !byRoom;
         }}>{i18n.t('inbox.groupByRoom')}</Button
       >
-      <Button variant="ghost" aria-pressed={includeRead} onclick={toggleRead}
-        >{i18n.t('inbox.showRead')}</Button
+      <Button
+        variant={includeRead ? 'primary' : 'ghost'}
+        aria-pressed={includeRead}
+        onclick={toggleRead}
       >
+        {i18n.t('inbox.showRead')}
+      </Button>
     </div>
     <Button
       variant="ghost"
@@ -335,7 +340,7 @@
     {#if !feed.failed}
       <p class="empty" role="status">
         {i18n.t(
-          !feed.loaded || !feed.checked || feed.backfilling
+          !feed.loaded || feed.backfilling
             ? 'inbox.checking'
             : includeRead
               ? 'inbox.notificationsEmptyHistory'
@@ -365,7 +370,7 @@
               {@const event = events.get(roomId, item.event_id) ?? null}
               {@const message = undecrypted(event) ? null : event}
               <div class="notification">
-                <NotificationReason {item} focused />
+                <NotificationReason {item} {message} focused />
                 <div
                   class="scrollable-preview"
                   role="region"

@@ -75,7 +75,11 @@ async fn setup_with_events(
 }
 
 fn notifying(entries: Vec<Entry>) -> Vec<InboxUpdate> {
-    entries.into_iter().map(InboxUpdate::Notifies).collect()
+    entries
+        .into_iter()
+        .map(Box::new)
+        .map(InboxUpdate::Notifies)
+        .collect()
 }
 
 fn announced_inbox_change(mut events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>) -> bool {
@@ -125,7 +129,7 @@ async fn recorded_notifications_reach_the_store_only_on_flush() {
     }
     assert_eq!(super::load(&client).await.unwrap().entries, []);
 
-    session.flush_inbox().await;
+    session.flush_inbox().await.unwrap();
 
     let stored = super::load(&client).await.unwrap();
     assert_eq!(stored.entries.len(), 2);
@@ -392,7 +396,7 @@ async fn a_direct_room_records_messages_the_push_rules_did_not_notify() {
 #[tokio::test]
 async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
     let server = MatrixMockServer::new().await;
-    let (core, client, room) = setup(&server, 0).await;
+    let (core, client, room, mut events) = setup_with_events(&server, 0).await;
     let session = core.signed_in().unwrap();
     let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
     server
@@ -432,6 +436,24 @@ async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
         )
         .await
         .unwrap();
+
+    let initial = session
+        .focused_inbox(InboxFilter::Threads, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert!(initial.items.is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    let focused = session
+        .focused_inbox(InboxFilter::Threads, true, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(focused.items.len(), 2);
+    assert!(!focused.items[0].read);
+    assert!(focused.items[1].read);
 
     let (items, _) = session
         .inbox_notifications(InboxFilter::Threads, true, 30, None, InboxScope::default())
@@ -1488,6 +1510,39 @@ async fn marking_a_notification_seen_wakes_the_inbox_persister() {
 }
 
 #[tokio::test]
+async fn mark_all_stays_read_after_reload_and_late_backfill() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, _) = setup(&server, 4).await;
+    let session = core.signed_in().unwrap();
+    session.mark_notifications_seen(None).await.unwrap();
+    let cutoff = super::load(&client).await.unwrap().seen_through;
+    assert!(cutoff > 0);
+    session.state().inbox.cache.lock().await.stored = None;
+    let mention = |id, ts| Entry {
+        kind: "mention".to_owned(),
+        ..entry(id, ts)
+    };
+    session
+        .record_inbox(
+            notifying(vec![
+                mention("older", cutoff - 1),
+                mention("later", cutoff + 1),
+            ]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let page = session
+        .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(page.counts.unwrap().total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].event_id, "$later");
+}
+
+#[tokio::test]
 async fn leaving_a_joined_room_invalidates_the_inbox_without_writing_notifications() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
@@ -1564,7 +1619,7 @@ async fn sync_records_inbox_events_while_session_retirement_is_queued() {
 }
 
 #[tokio::test]
-async fn receipt_time_clears_room_mentions_but_not_focused_history() {
+async fn receipt_time_clears_unread_mentions_and_keeps_focused_history() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
@@ -1577,7 +1632,7 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
                     factory
                         .read_receipts()
                         .add_with_timestamp(
-                            event_id!("$gone"),
+                            event_id!("$old"),
                             client.user_id().unwrap(),
                             ReceiptType::Read,
                             ReceiptThread::Unthreaded,
@@ -1589,14 +1644,6 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
                     json!({"notification_count": 1, "highlight_count": 1}),
                 ),
         )
-        .await;
-    Mock::given(method("GET"))
-        .and(path_regex("/event/.*gone$"))
-        .respond_with(
-            ResponseTemplate::new(404)
-                .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "gone"})),
-        )
-        .mount(server.server())
         .await;
     session
         .record_inbox(
@@ -1618,19 +1665,15 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
         .focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default())
         .await
         .unwrap();
-    let items = page.items;
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].event_id, "$old");
-    assert!(!items[0].read);
+    assert!(page.items.is_empty());
+    assert_eq!(page.counts.unwrap().total, 0);
     assert!(
         !server
             .received_requests()
             .await
             .unwrap()
             .iter()
-            .any(|request| {
-                request.url.path().contains("/event/") && request.url.path().ends_with("gone")
-            })
+            .any(|request| { request.url.path().contains("/event/") })
     );
 
     let (items, _) = session
@@ -1669,6 +1712,10 @@ async fn receipt_time_clears_room_mentions_but_not_focused_history() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario exercises overlapping categories, room counts and read state"
+)]
 async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 8).await;
@@ -1716,6 +1763,10 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .await
         .unwrap();
     assert_eq!(reply.reply_to_own, Some(true));
+    assert_eq!(
+        reply.target_event_id.as_deref(),
+        Some(event_id!("$original"))
+    );
     assert!(!reply.is_mention());
     let ordinary = serde_json::from_value(message("$ordinary", 500, None)).unwrap();
     assert!(session.inbox_entry(&room, &ordinary, &[]).await.is_none());
@@ -1913,9 +1964,9 @@ async fn backfill_cannot_commit_entries_or_cursors_to_a_replacement_account() {
         )
         .await
         .unwrap();
-    first_session.flush_inbox().await;
+    first_session.flush_inbox().await.unwrap();
     assert_eq!(super::load(&first).await.unwrap().entries, []);
-    second_session.flush_inbox().await;
+    second_session.flush_inbox().await.unwrap();
     let stored = super::load(&second).await.unwrap();
     assert_eq!(stored.entries, [vec![new_entry], second_entries].concat());
     assert_eq!(stored.cursors, second_cursor);

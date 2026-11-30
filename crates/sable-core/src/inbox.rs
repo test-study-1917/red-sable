@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::tasks::JoinHandleExt;
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use matrix_sdk::Room;
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::TimelineEvent;
@@ -147,16 +147,22 @@ impl Entry {
         {
             return;
         }
-        self.kind = if self.keyword.is_some() {
+        if self.keyword.is_some() {
             "keyword"
         } else {
             "reply"
         }
-        .to_owned();
+        .clone_into(&mut self.kind);
     }
 
     fn into_view(self, shows_body: bool, read: bool, filter: InboxFilter) -> InboxItemView {
         let mention = self.is_mention();
+        let jump_event_id = self
+            .target_event_id
+            .as_ref()
+            .filter(|_| self.kind == "reaction")
+            .unwrap_or(&self.event_id)
+            .to_string();
         InboxItemView {
             room_id: self.room_id.to_string(),
             event_id: self.event_id.to_string(),
@@ -171,6 +177,10 @@ impl Entry {
             read,
             thread_root: self.thread_root.as_ref().map(ToString::to_string),
             reply: self.reply,
+            reply_to_event_id: self
+                .target_event_id
+                .filter(|_| self.reply_to_own == Some(true))
+                .map(|id| id.to_string()),
             kind: if self.reply_to_own == Some(true) && (!mention || filter == InboxFilter::Replies)
             {
                 "reply".to_owned()
@@ -181,10 +191,7 @@ impl Entry {
             } else {
                 self.kind
             },
-            jump_event_id: self
-                .target_event_id
-                .unwrap_or_else(|| self.event_id.clone())
-                .to_string(),
+            jump_event_id,
             reaction_key: self.reaction_key,
             keyword: self.keyword,
         }
@@ -200,6 +207,8 @@ struct Stored {
     unread_scans: BTreeMap<OwnedRoomId, UnreadScan>,
     #[serde(default)]
     seen_notifications: HashSet<OwnedEventId>,
+    #[serde(default)]
+    seen_through: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -236,7 +245,7 @@ impl UnreadScan {
 }
 
 pub(crate) enum InboxUpdate {
-    Notifies(Entry),
+    Notifies(Box<Entry>),
     /// Decrypted and not notifying, such as a redaction, reaction or edit, so its undecryptable
     /// placeholder goes.
     Silent(OwnedEventId),
@@ -256,7 +265,7 @@ fn merge(
     let mut redacted = HashSet::new();
     for update in updates {
         match update {
-            InboxUpdate::Notifies(entry) => fresh.push(entry),
+            InboxUpdate::Notifies(entry) => fresh.push(*entry),
             InboxUpdate::Silent(event_id) => {
                 silent.insert(event_id);
             }
@@ -294,6 +303,7 @@ fn merge(
                 continue;
             }
             if stored.undecryptable && !entry.undecryptable
+                || stored.target_event_id.is_none() && entry.target_event_id.is_some()
                 || stored.reply && stored.reply_to_own.is_none() && entry.reply_to_own.is_some()
                 || stored.activity == InboxActivity::Legacy
                     && entry.activity != InboxActivity::Legacy
@@ -430,6 +440,7 @@ pub(crate) struct Inbox {
     /// The revision last written. Held while writing, so saves land in revision order.
     saved: tokio::sync::Mutex<u64>,
     backfill: tokio::sync::Mutex<()>,
+    receipt_lookups: parking_lot::Mutex<HashMap<String, ReceiptLookup>>,
     changed: tokio::sync::Notify,
 }
 
@@ -447,26 +458,25 @@ impl InboxCache {
 }
 
 impl Inbox {
-    async fn save(&self, write: impl AsyncFnOnce(Vec<u8>) -> Result<(), RpcError>) {
+    async fn save(
+        &self,
+        write: impl AsyncFnOnce(Vec<u8>) -> Result<(), RpcError>,
+    ) -> Result<(), RpcError> {
         let mut saved = self.saved.lock().await;
         let (revision, bytes) = {
             let mut cache = self.cache.lock().await;
             if cache.revision == *saved {
-                return;
+                return Ok(());
             }
-            let Some(stored) = cache.stored.as_mut() else {
-                return;
-            };
-            let Ok(bytes) = encode(stored) else {
-                return;
-            };
-            (cache.revision, bytes)
+            let revision = cache.revision;
+            (revision, encode(cache.stored())?)
         };
-        if write(bytes).await.is_ok() {
-            *saved = (*saved).max(revision);
-        } else {
+        if let Err(error) = write(bytes).await {
             self.changed.notify_one();
+            return Err(error);
         }
+        *saved = revision;
+        Ok(())
     }
 }
 
@@ -555,17 +565,41 @@ async fn write(client: &matrix_sdk::Client, bytes: Vec<u8>) -> Result<(), RpcErr
 }
 
 struct StoredReceipts {
+    key: String,
     events: BTreeMap<OwnedEventId, Option<u64>>,
     cached_ts: Option<u64>,
+    known: HashMap<OwnedEventId, u64>,
 }
 
-async fn stored_receipts(room: &Room) -> matrix_sdk::Result<StoredReceipts> {
+struct ReceiptLookup {
+    targets: Vec<OwnedEventId>,
+    timestamp: u64,
+}
+
+async fn stored_receipts(
+    room: &Room,
+    thread_root: Option<&OwnedEventId>,
+) -> matrix_sdk::Result<StoredReceipts> {
+    let (key, threads) = thread_root.map_or_else(
+        || {
+            (
+                format!("sable.inbox.receipt.{}", room.room_id()),
+                vec![ReceiptThread::Unthreaded, ReceiptThread::Main],
+            )
+        },
+        |event_id| {
+            (
+                format!("sable.inbox.thread-receipt.{event_id}"),
+                vec![ReceiptThread::Thread(event_id.clone())],
+            )
+        },
+    );
     let user_id = room.own_user_id();
     let mut receipts = BTreeMap::new();
     for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+        for thread in &threads {
             if let Some((event_id, receipt)) = room
-                .load_user_receipt(receipt_type.clone(), &thread, user_id)
+                .load_user_receipt(receipt_type.clone(), thread, user_id)
                 .await?
             {
                 let ts = receipt.ts.map(|ts| u64::from(ts.get()));
@@ -578,12 +612,13 @@ async fn stored_receipts(room: &Room) -> matrix_sdk::Result<StoredReceipts> {
     }
     if receipts.is_empty() {
         return Ok(StoredReceipts {
+            key,
             events: receipts,
             cached_ts: Some(0),
+            known: HashMap::new(),
         });
     }
     let targets: std::collections::BTreeSet<OwnedEventId> = receipts.keys().cloned().collect();
-    let key = format!("sable.inbox.receipt.{}", room.room_id());
     let client = room.client();
     if let Some(bytes) = client
         .state_store()
@@ -594,36 +629,22 @@ async fn stored_receipts(room: &Room) -> matrix_sdk::Result<StoredReceipts> {
         && known == targets
     {
         return Ok(StoredReceipts {
+            key,
             events: receipts,
             cached_ts: Some(ts),
+            known: HashMap::new(),
         });
     }
     Ok(StoredReceipts {
+        key,
         events: receipts,
         cached_ts: None,
+        known: HashMap::new(),
     })
 }
 
 pub(crate) async fn receipt_ts(room: &Room) -> matrix_sdk::Result<u64> {
-    resolve_receipt_ts(room, stored_receipts(room).await?).await
-}
-
-/// The thread's own receipts, which the room's main receipt does not cover.
-async fn thread_receipt_ts(room: &Room, thread_root: &OwnedEventId) -> u64 {
-    let thread = ReceiptThread::Thread(thread_root.clone());
-    let mut latest = 0;
-    for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-        let Ok(Some((event_id, _))) = room
-            .load_user_receipt(receipt_type, &thread, room.own_user_id())
-            .await
-        else {
-            continue;
-        };
-        if let Ok(event) = room.load_or_fetch_event(&event_id, None).await {
-            latest = latest.max(event_ts(&event).unwrap_or(0));
-        }
-    }
-    latest
+    resolve_receipt_ts(room, &stored_receipts(room, None).await?).await
 }
 
 /// The later of the thread's receipt and the room's, which `read_state` skips for a room
@@ -634,9 +655,7 @@ async fn thread_read_ts(
     thread_root: &OwnedEventId,
     room_receipts: &mut HashMap<OwnedRoomId, u64>,
 ) -> Result<u64, RpcError> {
-    let thread = core
-        .with_open_stores(async || thread_receipt_ts(room, thread_root).await)
-        .await;
+    let thread = inbox_receipt_ts(core, room, Some(thread_root)).await?;
     Ok(thread.max(cached_room_receipt_ts(core, room, room_receipts).await?))
 }
 
@@ -668,23 +687,36 @@ async fn cached_room_receipt_ts(
     if let Some(ts) = room_receipts.get(room.room_id()) {
         return Ok(*ts);
     }
-    let ts = room_receipt_ts(core, room).await?;
+    let ts = inbox_receipt_ts(core, room, None).await?;
     room_receipts.insert(room.room_id().to_owned(), ts);
     Ok(ts)
 }
 
-async fn resolve_receipt_ts(room: &Room, stored: StoredReceipts) -> matrix_sdk::Result<u64> {
+async fn resolve_receipt_ts(room: &Room, stored: &StoredReceipts) -> matrix_sdk::Result<u64> {
     if let Some(ts) = stored.cached_ts {
         return Ok(ts);
     }
     let targets: std::collections::BTreeSet<OwnedEventId> = stored.events.keys().cloned().collect();
-    let key = format!("sable.inbox.receipt.{}", room.room_id());
     let client = room.client();
     let store = client.state_store();
     let mut latest = 0;
     let mut resolved = true;
+    let head = room.latest_event();
     for (event_id, receipt_ts) in &stored.events {
-        match room.load_or_fetch_event(event_id, None).await {
+        if let Some(ts) = stored.known.get(event_id) {
+            latest = latest.max(*ts);
+            continue;
+        }
+        if head.event_id().as_ref() == Some(event_id)
+            && let Some(ts) = head.timestamp()
+        {
+            latest = latest.max(u64::from(ts.get()));
+            continue;
+        }
+        match room
+            .load_or_fetch_event(event_id, Some(RequestConfig::short_retry()))
+            .await
+        {
             Ok(event) => latest = latest.max(event_ts(&event).unwrap_or(0)),
             Err(error) => {
                 warn!(room_id = %room.room_id(), %event_id, "read receipt event unavailable: {error}");
@@ -696,7 +728,7 @@ async fn resolve_receipt_ts(room: &Room, stored: StoredReceipts) -> matrix_sdk::
     if resolved {
         let bytes = serde_json::to_vec(&(targets, latest))?;
         store
-            .set_custom_value_no_read(key.as_bytes(), bytes)
+            .set_custom_value_no_read(stored.key.as_bytes(), bytes)
             .await?;
     }
     Ok(latest)
@@ -749,17 +781,21 @@ async fn read_state(core: &Core, room: &Room) -> Result<RoomReadState, RpcError>
         });
     }
     Ok(RoomReadState {
-        receipt_ts: room_receipt_ts(core, room).await?,
+        receipt_ts: inbox_receipt_ts(core, room, None).await?,
         remaining,
     })
 }
 
-async fn room_receipt_ts(core: &Core, room: &Room) -> Result<u64, RpcError> {
+async fn inbox_receipt_ts(
+    core: &Core,
+    room: &Room,
+    thread_root: Option<&OwnedEventId>,
+) -> Result<u64, RpcError> {
     let receipt_ts = async {
         let stored = core
-            .with_open_stores(async || stored_receipts(room).await)
+            .with_open_stores(async || stored_receipts(room, thread_root).await)
             .await?;
-        resolve_receipt_ts(room, stored).await
+        resolve_receipt_ts(room, &stored).await
     }
     .await;
     Ok(receipt_ts.map_err(|error| {
@@ -873,7 +909,7 @@ impl SignedIn {
         actions: &[Action],
     ) -> Option<Entry> {
         match self.inbox_update(room, raw, actions).await? {
-            InboxUpdate::Notifies(entry) => Some(entry),
+            InboxUpdate::Notifies(entry) => Some(*entry),
             InboxUpdate::Silent(_) | InboxUpdate::Redacted(_) => None,
         }
     }
@@ -1034,7 +1070,7 @@ impl SignedIn {
                 },
             )
         };
-        Some(InboxUpdate::Notifies(Entry {
+        Some(InboxUpdate::Notifies(Box::new(Entry {
             room_id: room.room_id().to_owned(),
             event_id: event.event_id().to_owned(),
             ts: u64::from(event.origin_server_ts().get()),
@@ -1050,11 +1086,11 @@ impl SignedIn {
             reply: reply_to.is_some(),
             reply_to_own,
             kind,
-            target_event_id,
+            target_event_id: target_event_id.or(reply_to),
             reaction_key,
             keyword,
             activity: InboxActivity::of(&value, !from_self && notifications::notifies(actions)),
-        }))
+        })))
     }
 }
 
@@ -1067,7 +1103,7 @@ impl Core {
     /// wait forever. The changes stay unsaved until the next flush.
     pub(crate) async fn flush_inbox_if_open(&self, session: &Session) {
         if *self.activity.subscribe_stores().borrow() {
-            session
+            let _ = session
                 .state
                 .inbox
                 .save(async |bytes| write(&session.client, bytes).await)
@@ -1084,7 +1120,7 @@ impl SignedIn {
                 loop {
                     session.state().inbox.changed.notified().await;
                     matrix_sdk::sleep::sleep(INBOX_FLUSH_INTERVAL).await;
-                    session.flush_inbox().await;
+                    let _ = session.flush_inbox().await;
                 }
             })
             .abort_on_drop(),
@@ -1109,6 +1145,14 @@ impl SignedIn {
             spawn(async move {
                 loop {
                     match updates.recv().await {
+                        Ok(update)
+                            if update
+                                .reasons
+                                .contains(RoomInfoNotableUpdateReasons::READ_RECEIPT) =>
+                        {
+                            core.emit_if_current(generation, CoreEvent::InboxChanged);
+                            continue;
+                        }
                         Ok(update)
                             if !update
                                 .reasons
@@ -1209,15 +1253,15 @@ impl SignedIn {
         Ok(inbox)
     }
 
-    pub(crate) async fn flush_inbox(&self) {
+    pub(crate) async fn flush_inbox(&self) -> Result<(), RpcError> {
         self.core()
             .with_open_stores(async || {
                 self.state()
                     .inbox
                     .save(async |bytes| write(self.client(), bytes).await)
-                    .await;
+                    .await
             })
-            .await;
+            .await
     }
 
     pub(crate) async fn record_live_inbox(
@@ -1368,9 +1412,108 @@ impl SignedIn {
         Ok((items, has_more))
     }
 
+    /// A missing receipt target can require a network fetch. Hold unread rows from that scope
+    /// until its position is known, while the rest of the inbox is immediately usable.
+    async fn focused_receipt(
+        &self,
+        room: Room,
+        thread: Option<&OwnedEventId>,
+        timestamps: &HashMap<&OwnedEventId, u64>,
+    ) -> Result<(u64, Option<(Room, StoredReceipts)>), RpcError> {
+        let mut receipt = self
+            .core()
+            .with_open_stores(async || stored_receipts(&room, thread).await)
+            .await
+            .map_err(|error| self.core().failed_with("inbox_read_state", &error))?;
+        if let Some(ts) = receipt.cached_ts {
+            return Ok((ts, None));
+        }
+        let head = room.latest_event();
+        for id in receipt.events.keys() {
+            if let Some(ts) = timestamps.get(id) {
+                receipt.known.insert(id.clone(), *ts);
+            }
+            if head.event_id().as_ref() == Some(id)
+                && let Some(ts) = head.timestamp()
+            {
+                receipt.known.insert(id.clone(), u64::from(ts.get()));
+            }
+        }
+        if receipt.known.len() == receipt.events.len() {
+            return Ok((receipt.known.values().copied().max().unwrap_or(0), None));
+        }
+        let lookups = self.state().inbox.receipt_lookups.lock();
+        if let Some(known) = lookups.get(&receipt.key)
+            && known.targets.iter().eq(receipt.events.keys())
+        {
+            return Ok((known.timestamp, None));
+        }
+        Ok((u64::MAX, Some((room, receipt))))
+    }
+
+    fn resolve_missing_receipts(&self, mut pending: Vec<(Room, StoredReceipts)>) {
+        {
+            let mut lookups = self.state().inbox.receipt_lookups.lock();
+            pending.retain(|(_, receipt)| {
+                if lookups
+                    .get(&receipt.key)
+                    .is_some_and(|known| known.targets.iter().eq(receipt.events.keys()))
+                {
+                    return false;
+                }
+                lookups.insert(
+                    receipt.key.clone(),
+                    ReceiptLookup {
+                        targets: receipt.events.keys().cloned().collect(),
+                        timestamp: u64::MAX,
+                    },
+                );
+                true
+            });
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let session = self.clone();
+        spawn(async move {
+            let work = stream::iter(pending)
+                .map(|(room, receipt)| {
+                    let session = &session;
+                    async move {
+                        let resolved = resolve_receipt_ts(&room, &receipt).await;
+                        let mut lookups = session.state().inbox.receipt_lookups.lock();
+                        let Some(lookup) = lookups.get_mut(&receipt.key) else {
+                            return false;
+                        };
+                        if !lookup.targets.iter().eq(receipt.events.keys()) {
+                            return false;
+                        }
+                        match resolved {
+                            Ok(ts) => {
+                                lookup.timestamp = ts;
+                                true
+                            }
+                            Err(error) => {
+                                lookups.remove(&receipt.key);
+                                warn!(?error, "resolving inbox receipt failed");
+                                false
+                            }
+                        }
+                    }
+                })
+                .buffer_unordered(8)
+                .fold(false, |changed, found| std::future::ready(changed || found));
+            if session.until_ended(work).await == Some(true) {
+                session
+                    .core()
+                    .emit_if_current(session.generation(), CoreEvent::InboxChanged);
+            }
+        });
+    }
+
     #[expect(
         clippy::too_many_lines,
-        reason = "resolves saved replies and counts every matching unread event before paginating"
+        reason = "resolves receipt boundaries once per room or thread and counts before paginating"
     )]
     pub(crate) async fn focused_inbox(
         &self,
@@ -1381,91 +1524,117 @@ impl SignedIn {
         scope: InboxScope<'_>,
     ) -> Result<InboxOk, RpcError> {
         let client = self.client();
-        let mut stored = self.stored_inbox().await?;
-        let seen = &stored.seen_notifications;
-        let legacy_replies = stored.entries.iter_mut().filter(|entry| {
-            entry.reply
-                && (entry.reply_to_own.is_none()
-                    || entry.activity == InboxActivity::Legacy
-                        && entry.reply_to_own == Some(true)
-                        && (entry.kind == "mention" || entry.kind.is_empty() && entry.highlight))
-                && entry.sender != client.user_id().unwrap_or(&entry.sender)
-                && (include_read || !seen.contains(&entry.event_id))
-        });
-        let updated = stream::iter(legacy_replies)
-            .map(|entry| async move {
-                let room = client.get_room(&entry.room_id)?;
-                if room.state() != matrix_sdk::RoomState::Joined {
-                    return None;
-                }
-                let event = room
-                    .load_or_fetch_event(&entry.event_id, Some(RequestConfig::short_retry()))
-                    .await
-                    .ok()?;
-                let content = event
-                    .raw()
-                    .get_field::<serde_json::Value>("content")
-                    .ok()??;
-                if entry.reply_to_own.is_none() {
-                    entry.reply_to_own = match reply_event_id(&content) {
-                        Some(target) => is_own_reply(&room, &target).await,
-                        None => Some(false),
-                    };
-                }
-                if entry.reply_to_own == Some(true) {
-                    entry.resolve_legacy_mention(&content, &room).await;
-                    if entry.activity == InboxActivity::Legacy {
-                        entry.activity = InboxActivity::Silent;
-                    }
-                }
-                entry
-                    .reply_to_own
-                    .map(|_| InboxUpdate::Notifies(entry.clone()))
-            })
-            .buffer_unordered(8)
-            .filter_map(std::future::ready)
-            .collect::<Vec<_>>()
-            .await;
-        self.record_inbox(updated, BTreeMap::new(), BTreeMap::new())
-            .await?;
-
+        let stored = self.stored_inbox().await?;
+        let timestamps: HashMap<_, _> = stored
+            .entries
+            .iter()
+            .map(|entry| (&entry.event_id, entry.ts))
+            .collect();
         let query = scope
             .query
             .map(str::to_lowercase)
             .filter(|query| !query.is_empty());
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut rooms = HashMap::new();
+        let mut scopes = HashMap::new();
+        for entry in &stored.entries {
+            if scope.room_id.is_some_and(|id| id != entry.room_id) {
+                continue;
+            }
+            let seen = entry.ts <= stored.seen_through
+                || stored.seen_notifications.contains(&entry.event_id);
+            if seen && !include_read {
+                continue;
+            }
+            let threads = scopes.entry(&entry.room_id).or_insert_with(HashSet::new);
+            if !seen {
+                threads.insert(None);
+                if let Some(thread) = &entry.thread_root {
+                    threads.insert(Some(thread));
+                }
+            }
+        }
+        let mut rooms = Vec::new();
+        let mut receipts = Vec::new();
+        for (id, threads) in scopes {
+            if let Some(room) = client
+                .get_room(id)
+                .filter(|room| room.state() == matrix_sdk::RoomState::Joined)
+            {
+                receipts.extend(
+                    threads
+                        .into_iter()
+                        .map(|thread| ((id, thread), room.clone())),
+                );
+                rooms.push(room);
+            }
+        }
+        let mut states = stream::iter(&rooms)
+            .map(|room| async move {
+                let state = self
+                    .core()
+                    .with_open_stores(async || (is_dm(room).await, notified(room).await))
+                    .await;
+                (room.room_id(), state)
+            })
+            .buffer_unordered(8)
+            .collect::<HashMap<_, _>>()
+            .await;
+        let resolved = stream::iter(receipts)
+            .map(|(key, room)| {
+                let timestamps = &timestamps;
+                async move {
+                    Ok::<_, RpcError>((key, self.focused_receipt(room, key.1, timestamps).await?))
+                }
+            })
+            .buffer_unordered(8)
+            .try_collect::<Vec<_>>()
+            .await?;
+        let mut boundaries = HashMap::new();
+        let mut pending = Vec::new();
+        for (key, (ts, lookup)) in resolved {
+            boundaries.insert(key, ts);
+            pending.extend(lookup);
+        }
+        self.resolve_missing_receipts(pending);
         let mut counts = InboxCounts::default();
         let mut items = Vec::new();
         let mut has_more = false;
-        for mut entry in stored.entries {
-            let read = seen.contains(&entry.event_id);
-            if read && !include_read || scope.room_id.is_some_and(|room| room != entry.room_id) {
+        for entry in &stored.entries {
+            let Some((direct, remaining)) = states.get_mut::<RoomId>(&entry.room_id) else {
                 continue;
-            }
-            let room = rooms.entry(entry.room_id.clone());
-            let direct = match room {
-                std::collections::hash_map::Entry::Occupied(room) => *room.get(),
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    let room = client
-                        .get_room(slot.key())
-                        .filter(|room| room.state() == matrix_sdk::RoomState::Joined);
-                    let direct = match room {
-                        Some(room) => Some(
-                            self.core()
-                                .with_open_stores(async || is_dm(&room).await)
-                                .await,
-                        ),
-                        None => None,
-                    };
-                    *slot.insert(direct)
-                }
             };
-            let Some(direct) = direct else { continue };
-            entry.is_direct = direct;
+            let direct = *direct;
+            let boundary = boundaries
+                .get(&(&entry.room_id, None))
+                .copied()
+                .unwrap_or(0)
+                .max(
+                    entry
+                        .thread_root
+                        .as_ref()
+                        .and_then(|root| boundaries.get(&(&entry.room_id, Some(root))))
+                        .copied()
+                        .unwrap_or(0),
+                );
             let reply = entry.reply_to_own == Some(true);
             let mention = entry.is_mention();
             let thread = entry.thread_root.is_some();
+            let after_receipt = entry.ts > boundary;
+            let counted = after_receipt && *remaining > 0;
+            if counted {
+                *remaining -= 1;
+            }
+            let unread = if boundary > 0 && (mention || reply || thread) {
+                after_receipt
+            } else {
+                counted
+            };
+            let read = !unread
+                || entry.ts <= stored.seen_through
+                || stored.seen_notifications.contains(&entry.event_id);
+            if read && !include_read {
+                continue;
+            }
             if !read && !direct && !reply && !mention && !thread {
                 counts.room_messages |= entry.activity == InboxActivity::Message;
                 counts.room_events |= entry.activity == InboxActivity::Event;
@@ -1494,7 +1663,7 @@ impl SignedIn {
             let shows_body = self.core().shows_inbox_body(entry.encrypted);
             if query
                 .as_ref()
-                .is_some_and(|query| !contains_query(&entry, query, shows_body))
+                .is_some_and(|query| !contains_query(entry, query, shows_body))
             {
                 continue;
             }
@@ -1502,7 +1671,9 @@ impl SignedIn {
                 has_more = true;
                 continue;
             }
-            items.push(entry.into_view(shows_body, read, filter));
+            let mut item = entry.clone().into_view(shows_body, read, filter);
+            item.is_direct = direct;
+            items.push(item);
         }
         Ok(InboxOk {
             items,
@@ -1522,20 +1693,31 @@ impl SignedIn {
         }
         let stored = inbox.stored();
         let before = stored.seen_notifications.len();
+        let previous_boundary = stored.seen_through;
+        if event_ids.is_none() {
+            stored.seen_through = stored.seen_through.max(crate::now_ms());
+            stored.seen_notifications.clear();
+        }
         stored.seen_notifications.extend(
             stored
                 .entries
                 .iter()
-                .map(|entry| &entry.event_id)
-                .filter(|id| event_ids.as_ref().is_none_or(|events| events.contains(*id)))
-                .cloned(),
+                .filter(|entry| entry.ts > stored.seen_through)
+                .filter(|entry| {
+                    event_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&entry.event_id))
+                })
+                .map(|entry| entry.event_id.clone()),
         );
-        let changed = stored.seen_notifications.len() != before;
+        let changed =
+            stored.seen_notifications.len() != before || stored.seen_through != previous_boundary;
         if changed {
             inbox.revision += 1;
             self.state().inbox.changed.notify_one();
         }
         drop(inbox);
+        self.flush_inbox().await?;
         if changed {
             self.core()
                 .emit_if_current(self.generation(), CoreEvent::InboxChanged);
@@ -1543,6 +1725,72 @@ impl SignedIn {
         Ok(())
     }
 
+    async fn resolve_saved_replies(
+        &self,
+        stored: Stored,
+        include_read: bool,
+        room_id: Option<&RoomId>,
+    ) -> Vec<InboxUpdate> {
+        let client = self.client();
+        let seen = &stored.seen_notifications;
+        let legacy_replies: Vec<_> = stored
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                entry.reply
+                    && (entry.reply_to_own.is_none()
+                        || entry.reply_to_own == Some(true) && entry.target_event_id.is_none()
+                        || entry.activity == InboxActivity::Legacy
+                            && entry.reply_to_own == Some(true)
+                            && (entry.kind == "mention"
+                                || entry.kind.is_empty() && entry.highlight))
+                    && entry.sender != client.user_id().unwrap_or(&entry.sender)
+                    && (include_read
+                        || entry.ts > stored.seen_through && !seen.contains(&entry.event_id))
+                    && room_id.is_none_or(|room| room == entry.room_id)
+            })
+            .collect();
+        stream::iter(legacy_replies)
+            .map(|mut entry| async move {
+                let room = client.get_room(&entry.room_id)?;
+                if room.state() != matrix_sdk::RoomState::Joined {
+                    return None;
+                }
+                let event = room
+                    .load_or_fetch_event(&entry.event_id, Some(RequestConfig::short_retry()))
+                    .await
+                    .ok()?;
+                let content = event
+                    .raw()
+                    .get_field::<serde_json::Value>("content")
+                    .ok()??;
+                entry.target_event_id = reply_event_id(&content);
+                if entry.reply_to_own.is_none() {
+                    entry.reply_to_own = match &entry.target_event_id {
+                        Some(target) => is_own_reply(&room, target).await,
+                        None => Some(false),
+                    };
+                }
+                if entry.reply_to_own == Some(true) {
+                    entry.resolve_legacy_mention(&content, &room).await;
+                    if entry.activity == InboxActivity::Legacy {
+                        entry.activity = InboxActivity::Silent;
+                    }
+                }
+                entry
+                    .reply_to_own
+                    .map(|_| InboxUpdate::Notifies(Box::new(entry)))
+            })
+            .buffer_unordered(8)
+            .filter_map(std::future::ready)
+            .collect::<Vec<_>>()
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "commits notification updates and the corresponding pagination cursors together"
+    )]
     pub(crate) async fn backfill_inbox(
         &self,
         include_read: bool,
@@ -1557,9 +1805,9 @@ impl SignedIn {
         let every_encrypted = self.every_encrypted_event_pushed().await;
         let candidates =
             backfill_candidates(self.core(), client, &stored, include_read, room_id).await?;
-        drop(stored);
-
-        let mut updates = Vec::new();
+        let mut updates = self
+            .resolve_saved_replies(stored, include_read, room_id)
+            .await;
         let mut cursors = BTreeMap::new();
         let mut unread_scans = BTreeMap::new();
         let mut pages = 0;

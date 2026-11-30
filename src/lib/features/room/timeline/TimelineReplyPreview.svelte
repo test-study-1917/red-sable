@@ -22,7 +22,7 @@
   import SenderName from '../members/SenderName.svelte';
   import { replyText } from '../messages/reply-fallback.js';
   import PreviewSegments from '../messages/PreviewSegments.svelte';
-  import { previewSegments } from '../messages/reply-preview.js';
+  import { previewSegments, replyPreviewBody } from '../messages/reply-preview.js';
   import { stateEventText } from './state-event-text';
 
   interface Props {
@@ -99,7 +99,8 @@
     ) {
       return [stateEventText(target, i18n.t)];
     }
-    const full = replyText(reply, i18n.t);
+    if (kind === 'redacted') return [i18n.t('timeline.redacted')];
+    const full = replyText(reply, i18n.t) || (target ? replyPreviewBody(target.content) : '');
     const text = stripReplyFallback(full, persona);
     return previewSegments(text, roomMedia?.hidden ? [] : reply.emotes, full.length - text.length);
   });

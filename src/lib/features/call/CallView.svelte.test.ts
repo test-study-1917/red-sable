@@ -115,9 +115,12 @@ test('pins either screen of an account sharing from two devices, and unpins to t
     return within(featured);
   };
   const strip = () => within(screen.getByRole('list', { name: /participants?$/ }));
+  const top = container.querySelector<HTMLElement>('.top');
+  if (!top) throw new Error('no call toolbar');
+  const toolbar = within(top);
 
   expect(
-    spotlight().getByRole('button', { name: 'Unpin @there:x’s screen', pressed: true })
+    toolbar.getByRole('button', { name: 'Unpin @there:x’s screen', pressed: true })
   ).toBeInTheDocument();
 
   await user.click(strip().getByRole('button', { name: 'Pin @here:x’s screen' }));
@@ -125,9 +128,9 @@ test('pins either screen of an account sharing from two devices, and unpins to t
   expect(strip().getAllByRole('button', { name: /^Pin .*’s screen$/ })).toHaveLength(1);
 
   await user.click(spotlight().getByRole('button', { name: 'Unpin @here:x’s screen' }));
-  expect(spotlight().getByRole('button', { name: 'Unpin @there:x’s screen' })).toBeInTheDocument();
+  expect(toolbar.getByRole('button', { name: 'Unpin @there:x’s screen' })).toBeInTheDocument();
 
-  await user.click(spotlight().getByRole('button', { name: 'Unpin @there:x’s screen' }));
+  await user.click(toolbar.getByRole('button', { name: 'Unpin @there:x’s screen' }));
   expect(container.querySelector('.featured')).not.toBeInTheDocument();
   expect(container.querySelector('.grid')).toBeInTheDocument();
 });
@@ -251,7 +254,7 @@ test('exits native fullscreen before opening call settings', async () => {
   );
   const stage = screen.getByRole('region', { name: 'Call' });
   const user = userEvent.setup();
-  await user.click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await user.click(within(stage).getByRole('button', { name: 'Expand call view' }));
   expect(request).not.toHaveBeenCalled();
   expect(stage.parentElement).toBe(document.body);
   expect(stage).toHaveClass('expanded');
@@ -263,7 +266,7 @@ test('exits native fullscreen before opening call settings', async () => {
   expect(container).toContainElement(stage);
   expect(stage).not.toHaveClass('expanded');
 
-  await user.click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await user.click(within(stage).getByRole('button', { name: 'Expand call view' }));
   unmount();
   expect(stage).not.toBeInTheDocument();
 });
@@ -272,7 +275,7 @@ test('web call fullscreen still uses the browser API', async () => {
   const request = mockBrowserFullscreen();
   mountBothSharing();
   const stage = screen.getByRole('region', { name: 'Call' });
-  await userEvent.setup().click(within(stage).getAllByRole('button', { name: 'Full screen' })[0]);
+  await userEvent.setup().click(within(stage).getByRole('button', { name: 'Expand call view' }));
   expect(request).toHaveBeenCalledOnce();
   expect(request.mock.instances[0]).toBe(stage);
 });
@@ -312,110 +315,4 @@ test('reporting a problem from a call opens the bug report with a call snapshot'
     expect(goto).toHaveBeenCalledOnce();
   });
   expect(takeCallSnapshot()).toMatchObject({ lifecycle: 'active', members: 2, participants: 1 });
-});
-
-function watchingScreenWith(other: CallParticipant) {
-  const session = new CallSession({} as CoreClient);
-  session.lifecycle = 'active';
-  session.mediaReady = true;
-  session.watchedScreenShareIds = [shared.id];
-  session.transport = {
-    ...idleTransportState(),
-    connection: 'connected',
-    self: { identity: '@here:x', local: true },
-    participants: [{ identity: '@there:x', screenShare: shared }, other],
-  };
-  return session;
-}
-
-test('collapses the participant strip and still shows who is speaking', async () => {
-  const user = userEvent.setup();
-  const session = watchingScreenWith({
-    identity: '@talker:x',
-    microphone: { id: 'mic', muted: false, subscribed: true },
-    speaking: true,
-  });
-  const { container } = render(CallViewHarness, { session, members: [] });
-  const strip = () => screen.queryByRole('list', { name: /participants?$/ });
-
-  expect(strip()).toBeInTheDocument();
-  expect(container.querySelector('.speakers')).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole('button', { name: 'Hide participants', expanded: true }));
-  expect(session.participantsCollapsed).toBe(true);
-  expect(strip()).not.toBeInTheDocument();
-  expect(container.querySelector('.featured video')).toBeInTheDocument();
-  expect(container.querySelector('.speakers')).toHaveTextContent('@talker:x');
-
-  session.transport = {
-    ...session.transport,
-    participants: session.transport.participants.map((participant) =>
-      participant.identity === '@talker:x' ? { ...participant, speaking: false } : participant
-    ),
-  };
-  await vi.waitFor(() => {
-    expect(container.querySelector('.speakers')).not.toBeInTheDocument();
-  });
-
-  await user.click(screen.getByRole('button', { name: 'Show participants', expanded: false }));
-  expect(session.participantsCollapsed).toBe(false);
-  expect(strip()).toBeInTheDocument();
-});
-
-function collapsedOnScreen() {
-  const session = watchingScreenWith({
-    identity: '@third:x',
-    camera: { id: 'cam', muted: false, subscribed: true },
-  });
-  session.participantsCollapsed = true;
-  return { session, ...render(CallViewHarness, { session, members: [] }) };
-}
-
-test('a screen shared while participants are collapsed can still be watched', async () => {
-  const { session } = collapsedOnScreen();
-  expect(screen.queryByRole('list', { name: /participants?$/ })).not.toBeInTheDocument();
-
-  session.transport = {
-    ...session.transport,
-    participants: session.transport.participants.map((participant) =>
-      participant.identity === '@third:x'
-        ? { ...participant, screenShare: { ...shared, id: 'new' } }
-        : participant
-    ),
-  };
-
-  const strip = await screen.findByRole('list', { name: '1 participant' });
-  expect(
-    within(strip).getByRole('button', { name: 'Watch @third:x’s screen' })
-  ).toBeInTheDocument();
-  expect(within(strip).queryByText('@here:x')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Show participants' })).toBeInTheDocument();
-});
-
-test('participants come back when the spotlight ends while they are collapsed', async () => {
-  const { session } = collapsedOnScreen();
-
-  session.transport = {
-    ...session.transport,
-    participants: session.transport.participants.map((participant) =>
-      participant.identity === '@there:x' ? { identity: '@there:x' } : participant
-    ),
-  };
-  await vi.waitFor(() => {
-    expect(session.participantsCollapsed).toBe(false);
-  });
-
-  session.transport = {
-    ...session.transport,
-    participants: session.transport.participants.map((participant) =>
-      participant.identity === '@there:x' ? { ...participant, screenShare: shared } : participant
-    ),
-  };
-  expect(await screen.findByRole('list', { name: /participants?$/ })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Hide participants' })).toBeInTheDocument();
-});
-
-test('offers no participant collapse in the grid', () => {
-  mountBothSharing({ identity: 'me:AAAA', local: true }, [], '@there:x', []);
-  expect(screen.queryByRole('button', { name: 'Hide participants' })).not.toBeInTheDocument();
 });

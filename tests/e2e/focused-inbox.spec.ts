@@ -18,8 +18,20 @@ test('a notification stays in Show read after Mark all as read', async ({
   await inbox.getByRole('button', { name: 'Mark all as read', exact: true }).click();
   await expect(inbox.getByRole('listitem')).toHaveCount(0);
   await expect(inbox.getByRole('button', { name: 'Mark all as read', exact: true })).toBeDisabled();
-  await inbox.getByRole('button', { name: 'Show read', exact: true }).click();
+  const showRead = inbox.getByRole('button', { name: 'Show read', exact: true });
+  const originalBackground = await showRead.evaluate(
+    (button) => getComputedStyle(button).backgroundColor
+  );
+  await showRead.click();
+  await page.mouse.move(0, 0);
+  await expect(showRead).toHaveAttribute('aria-pressed', 'true');
+  await expect(showRead).not.toHaveCSS('background-color', originalBackground);
   await expect(inbox.getByRole('listitem')).toHaveCount(1);
+  await showRead.click();
+  await page.mouse.move(0, 0);
+  await expect(showRead).toHaveAttribute('aria-pressed', 'false');
+  await expect(showRead).toHaveCSS('background-color', originalBackground);
+  await expect(inbox.getByRole('listitem')).toHaveCount(0);
   expect(
     await page.evaluate(() =>
       window.__e2eCalls
@@ -137,6 +149,77 @@ test('room event dots follow the preference and unread rooms are checked before 
       .getByRole('link', { name: 'Inbox, 1 unread notification and other unread activity' })
       .locator('.inbox-dot')
   ).toBeVisible();
+});
+
+test('a reply shows the original message when its embedded preview has no body', async ({
+  page,
+  installRoomCore,
+}) => {
+  await page.addInitScript(
+    (reply) => {
+      window.__e2eInboxPreview = reply;
+    },
+    {
+      ...timelineItem('general-19', 'Answer to your question'),
+      in_reply_to: {
+        event_id: '$general-18:example.test',
+        sender: '@e2e:example.test',
+        sender_name: 'Me',
+        sender_mentioned: false,
+        selected_quote: null,
+        body: null,
+        emotes: [],
+        fallback: null,
+      },
+    }
+  );
+  await installRoomCore('ready');
+  await page.goto('/inbox?filter=replies');
+  const notification = page.getByRole('main').getByRole('listitem');
+  await expect(notification.getByText('Answer to your question')).toBeVisible();
+  await expect(notification.locator('.reply-body')).toHaveText('General message 18');
+});
+
+test('bookmarks open in the inbox and the standalone page has a way back', async ({
+  page,
+  installRoomCore,
+}) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('e2e-bookmarks') !== null) return;
+    sessionStorage.setItem(
+      'e2e-bookmarks',
+      JSON.stringify([
+        {
+          bookmark_id: 'saved',
+          room_id: '!room:example.test',
+          room_name: 'General',
+          event_id: '$general-18:example.test',
+          sender: '@alice:example.test',
+          body_preview: 'General message 18',
+          event_ts: 1700000000018,
+          bookmarked_ts: 1700000000020,
+        },
+      ])
+    );
+  });
+  await installRoomCore('ready');
+  await page.goto('/inbox?filter=mentions');
+  await page.getByRole('tab', { name: 'Bookmarks' }).click();
+  const saved = page.getByRole('region', { name: 'Bookmarks' }).getByRole('listitem');
+  await expect(saved.getByText('General message 18', { exact: true })).toBeVisible();
+  await expect(saved.getByRole('button', { name: /Remove bookmark/ })).toBeVisible();
+  await page.getByRole('tab', { name: 'Notifications' }).click();
+  await expect(page.getByRole('button', { name: /^Mentions/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await page.goto('/bookmarks');
+  await expect(saved.getByText('General message 18', { exact: true })).toBeVisible();
+  await page.getByRole('main').getByRole('link', { name: 'Inbox' }).click();
+  await expect(page.getByRole('tab', { name: 'Notifications' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
 });
 
 test('a long mention wraps, shows the match with context, and scrolls on its own', async ({

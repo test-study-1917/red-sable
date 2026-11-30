@@ -2,19 +2,26 @@ import { on } from 'svelte/events';
 
 import { holdOverlayBack } from '#lib/platform/overlay-back.svelte.js';
 
-export function callFullscreen(element: () => HTMLElement | undefined, native: () => boolean) {
+export function callFullscreen(
+  element: () => HTMLElement | undefined,
+  native: () => boolean,
+  beforeChange?: () => void
+) {
   let browserFullscreen = $state(false);
   let expanded = $state(false);
   let restore: (() => void) | undefined;
 
   function exit(): void {
     if (restore) {
+      beforeChange?.();
       restore();
       restore = undefined;
       expanded = false;
-    } else if (document.fullscreenElement === element()) {
-      document.exitFullscreen().catch(reportError);
+      return;
     }
+    if (document.fullscreenElement !== element()) return;
+    beforeChange?.();
+    document.exitFullscreen().catch(reportError);
   }
 
   holdOverlayBack(() => expanded, exit);
@@ -47,6 +54,7 @@ export function callFullscreen(element: () => HTMLElement | undefined, native: (
     }
     const target = element();
     if (!target) return;
+    beforeChange?.();
     if (!native()) {
       target.requestFullscreen().catch(reportError);
       return;

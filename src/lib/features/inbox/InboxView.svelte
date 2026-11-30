@@ -1,10 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { Tabs } from 'bits-ui';
-  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimpleIcon';
-  import LinkButton from '#lib/ui/primitives/LinkButton.svelte';
+  import BookmarkList from './BookmarkList.svelte';
   import { i18n } from '#lib/i18n.js';
   import { useCoreClient } from '#lib/core/context.js';
   import AppPageShell from '#lib/ui/primitives/AppPageShell.svelte';
@@ -56,17 +54,12 @@
 </script>
 
 <AppPageShell title={i18n.t('nav.inbox')} density="compact">
-  {#snippet actions()}
-    <LinkButton href={resolve('bookmarks')} variant="ghost" size="small" draggable="false">
-      <BookmarkSimpleIcon aria-hidden="true" />
-      {i18n.t('inbox.bookmarks')}
-    </LinkButton>
-  {/snippet}
   <Tabs.Root bind:value={tab} onValueChange={selectTab} class="inbox">
     <Tabs.List class="inbox-tabs" aria-label={i18n.t('nav.inbox')}>
       <Tabs.Trigger value="notifications" class="inbox-tab">
         {i18n.t('inbox.notifications')}
       </Tabs.Trigger>
+      <Tabs.Trigger value="bookmarks" class="inbox-tab">{i18n.t('inbox.bookmarks')}</Tabs.Trigger>
       <Tabs.Trigger value="invites" class="inbox-tab">
         {i18n.t('inbox.invitesTab', { defaultValue: 'Invites' })}
         <UnreadBadge counts={inviteCounts} aria-hidden="true" />
@@ -80,6 +73,7 @@
         <NotificationList {filter} onFilter={selectFilter} />
       {/key}
     </Tabs.Content>
+    <Tabs.Content value="bookmarks"><BookmarkList /></Tabs.Content>
     <Tabs.Content value="invites">
       <InviteList />
       {#if pendingInvites(roomList.rooms).length === 0}

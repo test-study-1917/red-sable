@@ -46,6 +46,9 @@ test('a mention that arrived in the background is seen once the window is focuse
     window.dispatchEvent(new Event('focus'));
   });
   await expect(control).toBeHidden();
+  await expect(
+    timeline.message('A ping for you').locator('xpath=ancestor-or-self::article[1]')
+  ).toHaveClass(/mention-loud/);
 });
 
 test('a mention listed only after the window is focused again is seen too', async ({
@@ -96,4 +99,42 @@ test('a mention listed only after the window is focused again is seen too', asyn
   // Long enough for the answer to reach the room, so a control that shows late is caught.
   await quietFor(page, RECEIPT_COALESCE_MS);
   await expect(control).toBeHidden();
+});
+
+test('an already-read reply to me keeps its row highlight without a mention', async ({
+  app,
+  timeline,
+  core,
+  installRoomCore,
+  page,
+}) => {
+  await installRoomCore('ready');
+  await app.openRoom('!room:example.test');
+  await timeline.expectRevealed();
+  const original = {
+    ...timelineItem('mine', 'Original question'),
+    is_own: true,
+    sender: '@e2e:example.test',
+  };
+  const reply = {
+    ...timelineItem('answer', 'Already read answer'),
+    in_reply_to: {
+      event_id: '$mine:example.test',
+      sender: null,
+      sender_name: null,
+      sender_mentioned: false,
+      selected_quote: null,
+      body: null,
+      emotes: [],
+      fallback: null,
+    },
+  };
+  await core.emitTimelineDiff(await core.subscription(), [
+    { op: 'push_back', value: original },
+    { op: 'push_back', value: reply },
+  ]);
+  const row = timeline.message('Already read answer').locator('xpath=ancestor-or-self::article[1]');
+  await expect(row).toHaveClass(/mention-silent/);
+  await expect(row.locator('.reply-body')).toHaveText('Original question');
+  await expect(page.getByRole('button', { name: /^Next unread mention/ })).toBeHidden();
 });

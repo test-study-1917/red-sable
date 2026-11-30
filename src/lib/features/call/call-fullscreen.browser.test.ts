@@ -1,13 +1,13 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
+import * as fakeHistory from '#lib/platform/overlay-back-history.test.svelte.js';
 
 vi.mock('./call-telemetry', () => ({ CallTelemetry: vi.fn() }));
-vi.mock('#lib/platform/overlay-back.svelte.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('#lib/platform/overlay-back.svelte.js')>()),
-  holdOverlayBack: () => {},
-}));
+vi.mock('$app/navigation', () => ({ goto: fakeHistory.goto }));
+vi.mock('$app/state', () => ({ page: fakeHistory.pageStub }));
 
+import { setLanguage } from '#lib/i18n.js';
 import type { CallSession } from './call-session.svelte.js';
 import { idleTransportState, type CallVideoRect } from './call-transport';
 import CallViewHarness from './CallViewHarness.test.svelte';
@@ -15,8 +15,10 @@ import CallViewHarness from './CallViewHarness.test.svelte';
 afterEach(() => vi.restoreAllMocks());
 
 test('both fullscreen controls resize native video', async () => {
+  await setLanguage('en');
   await page.viewport(390, 844);
   const request = vi.spyOn(HTMLElement.prototype, 'requestFullscreen');
+  vi.spyOn(history, 'go').mockImplementation(fakeHistory.go);
   const place = vi.fn((_rect: CallVideoRect) => Promise.resolve());
   const session = {
     lifecycle: 'active',
@@ -54,14 +56,18 @@ test('both fullscreen controls resize native video', async () => {
   const top = stage?.querySelector<HTMLElement>('.top');
   if (!stage || !tile || !slot || !top) throw new Error('call not rendered');
 
-  for (const [surface, controls] of [
-    [stage, top],
-    [tile, tile],
-  ]) {
+  const screenFullscreen = page.elementLocator(top).getByRole('button', {
+    name: 'Full screen',
+    exact: true,
+  });
+  for (const surface of [stage, tile]) {
     await page.elementLocator(tile).hover();
     await page
-      .elementLocator(controls)
-      .getByRole('button', { name: 'Full screen', exact: true })
+      .elementLocator(top)
+      .getByRole('button', {
+        name: surface === stage ? 'Expand call view' : 'Full screen',
+        exact: true,
+      })
       .click();
     for (const [width, height] of [
       [390, 844],
@@ -90,18 +96,40 @@ test('both fullscreen controls resize native video', async () => {
       expect(document.fullscreenElement).toBeNull();
       expect(tile.querySelector('.video')).toBe(slot);
     }
-    await page.elementLocator(controls).getByRole('button', { name: 'Exit full screen' }).click();
+    await page
+      .elementLocator(surface === stage ? top : tile)
+      .getByRole('button', { name: surface === stage ? 'Restore call view' : 'Exit full screen' })
+      .click();
     await expect.poll(() => container.contains(surface)).toBe(true);
   }
   expect(request).not.toHaveBeenCalled();
 
-  await page.elementLocator(top).getByRole('button', { name: 'Full screen', exact: true }).click();
   await page.elementLocator(tile).hover();
-  await page.elementLocator(tile).getByRole('button', { name: 'Full screen', exact: true }).click();
-  await page.elementLocator(tile).getByRole('button', { name: 'Exit full screen' }).click();
+  await page
+    .elementLocator(top)
+    .getByRole('button', { name: 'Expand call view', exact: true })
+    .click();
+  (screenFullscreen.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  const exitScreenFullscreen = page
+    .elementLocator(tile)
+    .getByRole('button', { name: 'Exit full screen' });
+  await expect.element(exitScreenFullscreen).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(screenFullscreen).toHaveFocus();
   expect(stage.classList.contains('expanded')).toBe(true);
   expect(stage.contains(tile)).toBe(true);
-  await page.elementLocator(tile).getByRole('button', { name: 'Full screen', exact: true }).click();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(exitScreenFullscreen).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(screenFullscreen).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(exitScreenFullscreen).toHaveFocus();
+  await expect.poll(fakeHistory.entries).toBe(3);
+  fakeHistory.go(-1);
+  await expect.poll(() => stage.contains(tile)).toBe(true);
+  await expect.element(screenFullscreen).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
   await unmount();
   expect(document.querySelector('.expanded')).toBeNull();
 });

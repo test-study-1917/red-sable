@@ -1335,7 +1335,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         ]
           .map((item) => ({
             ...item,
-            read: params.focused ? seenNotifications.has(item.event_id) : item.read,
+            read: item.read || (params.focused === true && seenNotifications.has(item.event_id)),
+            reply_to_event_id:
+              window.__e2eInboxPreview?.event_id === item.event_id
+                ? (window.__e2eInboxPreview.in_reply_to?.event_id ?? null)
+                : null,
           }))
           .filter(
             (item) =>
@@ -1350,13 +1354,13 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             (params.filter !== 'mentions' || item.highlight) &&
             (params.filter !== 'all' || !params.focused || item.highlight) &&
             (params.filter !== 'direct' || item.is_direct) &&
-            params.filter !== 'replies' &&
+            (params.filter !== 'replies' || item.reply_to_event_id !== null) &&
             params.filter !== 'threads'
         );
         return {
           items: matches.slice(0, params.limit).map((item) => ({
             ...item,
-            kind: item.highlight ? 'mention' : 'message',
+            kind: params.filter === 'replies' ? 'reply' : item.highlight ? 'mention' : 'message',
             jump_event_id: item.event_id,
             reaction_key: '',
             keyword: '',
@@ -1364,7 +1368,8 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           has_more: matches.length > params.limit,
           counts: params.focused
             ? (window.__e2eInboxCounts ?? {
-                replies: 0,
+                replies: items.filter((item) => !item.read && item.reply_to_event_id !== null)
+                  .length,
                 mentions: unreadMentions,
                 all: unreadMentions,
                 total: unreadMentions,

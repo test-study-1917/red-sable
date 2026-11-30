@@ -29,6 +29,7 @@ import RoomNotificationsPanel from './RoomNotificationsPanel.svelte';
 function item(eventId: string, body: string, read = true): InboxItemView {
   return {
     kind: 'message',
+    reply_to_event_id: null,
     jump_event_id: eventId,
     reaction_key: null,
     keyword: null,

@@ -193,14 +193,13 @@
   onDestroy(() => stopSearchPeers?.());
   const roomList = new RoomList(core);
   provideRoomList(roomList);
-  let showingInbox = $derived(page.url.pathname === '/inbox');
   let unreadRoomSignal = $derived(backfillSignal(roomList.rooms));
   $effect(() => {
     void core.accountRevision;
     if (core.status !== 'ready' || !core.session) return;
     const feed = new InboxFeed(core.rpc.notifications);
     $effect(() => {
-      if (unreadRoomSignal !== '[]' && !showingInbox) {
+      if (unreadRoomSignal !== '[]') {
         untrack(() => void feed.backfill(false));
       }
     });

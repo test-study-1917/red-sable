@@ -86,6 +86,7 @@
     onVotePoll,
     onEndPoll,
     events,
+    replyTarget: fetchedReply = null,
     onMenuOpenChange,
     placeholder = false,
     placeholderCharacters = 35,
@@ -139,9 +140,10 @@
   }));
   let replyPreviewHeight = $state(0);
   let replyTarget = $derived(
-    item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? null) : null
+    item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? fetchedReply) : null
   );
   let replySender = $derived(item.in_reply_to?.sender ?? replyTarget?.sender ?? null);
+  let replyToMe = $derived(!item.is_own && currentUserId !== null && replySender === currentUserId);
   let shieldShown = $derived(
     item.shield !== null && (item.shield.critical || !preferences.hideMessageShields)
   );
@@ -344,7 +346,9 @@
         persona: sender.tint,
         own: item.is_own,
         'align-own': alignOwn,
-        'mention-silent': preferences.highlightMentions && item.mention === 'silent',
+        'mention-silent':
+          preferences.highlightMentions &&
+          (item.mention === 'silent' || (replyToMe && item.mention !== 'loud')),
         'mention-loud': preferences.highlightMentions && item.mention === 'loud',
         'menu-open': row.actionsPinned || row.menu.isOpen(item.id),
       },
@@ -770,13 +774,17 @@
   }
 
   .message.mention-silent {
-    background: color-mix(in srgb, var(--sec-container) 25%, transparent);
-    border-inline-start-color: var(--sec-container-line);
+    --message-hover-container: var(--sec-container-hover);
+
+    background: var(--sec-container);
+    border-inline-start-color: var(--sec-main);
   }
 
   .message.mention-loud {
-    background: color-mix(in srgb, var(--warn-container) 25%, transparent);
-    border-inline-start-color: var(--warn-container-line);
+    --message-hover-container: var(--warn-container-hover);
+
+    background: var(--warn-container);
+    border-inline-start-color: var(--warn-main);
   }
 
   /* The sheet pairs multi-select with keyboard focus; focus is the half that
@@ -1426,14 +1434,6 @@
     .placeholder-copy,
     :global(.skeleton.placeholder-avatar) {
       background: var(--bg-container-hover);
-    }
-
-    .message.mention-silent {
-      background: var(--sec-container);
-    }
-
-    .message.mention-loud {
-      background: var(--warn-container);
     }
 
     .message.persona :global(.message-avatar .avatar-fallback) {

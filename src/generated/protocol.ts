@@ -584,6 +584,7 @@ export type InboxItemView = {
 	read: boolean,
 	thread_root: string | null,
 	reply: boolean,
+	reply_to_event_id: string | null,
 	/**  Custom notification category retained across upgrades. */
 	kind: string,
 	jump_event_id: string,

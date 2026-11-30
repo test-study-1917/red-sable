@@ -104,8 +104,8 @@ test('keeps the notification filter while navigating tabs with the keyboard', as
   const user = userEvent.setup();
   screen.getByRole('tab', { name: 'Notifications' }).focus();
   await user.keyboard('{ArrowRight}');
-  expect(screen.getByRole('tab', { name: 'Invites' })).toHaveFocus();
-  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions&tab=invites', {
+  expect(screen.getByRole('tab', { name: 'Bookmarks' })).toHaveFocus();
+  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions&tab=bookmarks', {
     replace: true,
     reset: false,
   });

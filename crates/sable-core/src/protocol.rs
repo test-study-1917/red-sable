@@ -3448,6 +3448,7 @@ pub struct InboxItemView {
     pub read: bool,
     pub thread_root: Option<String>,
     pub reply: bool,
+    pub reply_to_event_id: Option<String>,
     /// Custom notification category retained across upgrades.
     pub kind: String,
     pub jump_event_id: String,

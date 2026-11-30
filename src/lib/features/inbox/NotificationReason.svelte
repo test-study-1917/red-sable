@@ -2,7 +2,7 @@
   import ArrowBendUpLeftIcon from 'phosphor-svelte/lib/ArrowBendUpLeftIcon';
   import AtIcon from 'phosphor-svelte/lib/AtIcon';
   import ThreadIcon from 'phosphor-svelte/lib/ScribbleLoopIcon';
-  import type { InboxItemView } from '#src/generated/protocol';
+  import type { InboxItemView, TimelineItemView } from '#src/generated/protocol';
   import type { ClassValue } from 'svelte/elements';
 
   import { useEventItems } from '#lib/features/room/messages/event-items.svelte.js';
@@ -13,17 +13,24 @@
     item,
     class: className,
     focused = false,
+    message,
   }: {
     item: InboxItemView;
     class?: ClassValue;
     focused?: boolean;
+    message?: TimelineItemView | null;
   } = $props();
   const eventItems = useEventItems();
 
   let reply = $derived(
     focused
-      ? item.kind === 'reply'
+      ? item.kind === 'reply' || !!item.reply_to_event_id
       : item.reply || (eventItems.get(item.room_id, item.event_id)?.in_reply_to ?? null) !== null
+  );
+  let original = $derived(
+    focused && item.reply_to_event_id && !message?.in_reply_to
+      ? eventItems.get(item.room_id, item.reply_to_event_id)
+      : null
   );
   let threadTitle = $derived.by(() => {
     if (!focused || !item.thread_root) return '';
@@ -54,9 +61,27 @@
       </span>
     {/if}
   </p>
+  {#if original}
+    <blockquote>
+      {original.content.kind === 'redacted'
+        ? i18n.t('timeline.redacted')
+        : replyPreviewBody(original.content)}
+    </blockquote>
+  {/if}
 {/if}
 
 <style>
+  blockquote {
+    border-inline-start: var(--border-width-500) solid var(--surface-container-line);
+    margin: var(--space-100) 0;
+    max-block-size: 5lh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior-y: contain;
+    padding-inline-start: var(--space-300);
+    white-space: pre-wrap;
+  }
+
   .reason {
     color: var(--surface-var-on-container);
     display: flex;

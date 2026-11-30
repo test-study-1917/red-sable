@@ -100,6 +100,7 @@ export interface TimelineItemProps extends TimelineCallbacks {
   members?: readonly MemberView[];
   onJumpToEvent?: (eventId: string) => void;
   events?: TimelineEventIndex;
+  replyTarget?: TimelineItemView | null;
   onMenuOpenChange?: (open: boolean) => void;
   placeholder?: boolean;
   placeholderCharacters?: number;

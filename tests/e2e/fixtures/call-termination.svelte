@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import type { CoreEvent } from '#src/generated/protocol';
   import type { CoreClient } from '#lib/core/client.svelte.js';
@@ -16,6 +16,7 @@
     idleTransportState,
     type CallTransport,
     type CallTransportState,
+    type CallVideoRect,
   } from '#lib/features/call/call-transport.js';
 
   type Probe = {
@@ -88,6 +89,16 @@
     },
   } as unknown as CoreClient;
 
+  let {
+    dual = false,
+    voice = false,
+    share = false,
+    nativeVideo = false,
+  }: { dual?: boolean; voice?: boolean; share?: boolean; nativeVideo?: boolean } = $props();
+  const callGridPlacements: (CallVideoRect & {
+    gridWidth: number;
+    expectedTop: number;
+  })[] = [];
   let transportState = idleTransportState();
   const transportListeners = new SvelteSet<(state: CallTransportState) => void>();
   const publish = () => transportListeners.forEach((listener) => listener(transportState));
@@ -98,7 +109,14 @@
         ...idleTransportState(),
         connection: 'connected',
         self: { identity: '@me:example.org:LAPTOP', local: true },
-        participants: [{ identity: '@other:example.org:PHONE' }],
+        participants: [
+          {
+            identity: '@other:example.org:PHONE',
+            screenShare: share
+              ? { id: 'fixture-screen', muted: false, subscribed: true }
+              : undefined,
+          },
+        ],
       };
       publish();
     },
@@ -122,7 +140,28 @@
       return () => transportListeners.delete(listener);
     },
     getState: () => transportState,
-    capabilities: {},
+    capabilities: untrack(() => nativeVideo)
+      ? {
+          remoteVideo: {
+            place: async (rect) => {
+              const grid = document.querySelector('.media .grid');
+              const screen = grid?.querySelector('.screen');
+              const video = screen?.querySelector('.video');
+              if (!grid || !screen || !video) return;
+              const { width, top, height } = grid.getBoundingClientRect();
+              const gap = Number.parseFloat(getComputedStyle(grid).rowGap);
+              const inset = video.getBoundingClientRect().top - screen.getBoundingClientRect().top;
+              callGridPlacements.push({
+                ...rect,
+                gridWidth: width,
+                // The top of the second of two centered, equal-height rows, plus native controls.
+                expectedTop: top + (height + gap) / 2 + inset,
+              });
+            },
+            clear: async () => {},
+          },
+        }
+      : {},
   };
   const session = new CallSession(client, {
     createTransport: () => transport,
@@ -131,7 +170,6 @@
     },
   });
   provideCallSession(session);
-  let { dual = false, voice = false }: { dual?: boolean; voice?: boolean } = $props();
   let callNode: Element | null = null;
   let chatOriginal: Element | null = null;
   let compact = $state(false);
@@ -163,7 +201,7 @@
           disconnects: probe.disconnects,
         }),
       });
-    window.callTerminationProbe = probe;
+    Object.assign(window, { callTerminationProbe: probe, callGridPlacements });
     void session.join('!room:example.org', { microphone: false, camera: false }).then(() => {
       emit({
         type: 'call_members',

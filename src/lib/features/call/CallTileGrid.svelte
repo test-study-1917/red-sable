@@ -1,23 +1,19 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { GRID_GAP_PX } from './call-layout';
+  import { GRID_GAP_PX, sizeCallGrid } from './call-layout';
 
   interface Props {
     alone: boolean;
-    tileWidth: number;
-    width: number;
-    height: number;
+    count: number;
     children: Snippet;
   }
 
-  let { alone, tileWidth, width = $bindable(), height = $bindable(), children }: Props = $props();
+  let { alone, count, children }: Props = $props();
 </script>
 
 <ul
   class={['grid', { alone }]}
-  bind:clientWidth={width}
-  bind:clientHeight={height}
-  style:--tile-width="{Math.floor(tileWidth)}px"
+  {@attach (node) => sizeCallGrid(node, count, true)}
   style:--grid-gap="{GRID_GAP_PX}px"
 >
   {@render children()}
@@ -25,6 +21,7 @@
 
 <style>
   .grid {
+    container: call-tiles / size;
     display: flex;
     flex: 1;
     flex-wrap: wrap;
@@ -38,8 +35,18 @@
   }
 
   .grid > :global(.tile) {
-    aspect-ratio: var(--tile-aspect);
+    --tile-width-at-aspect: var(--wide-tile-width, 0px);
+    --tile-width: var(--measured-tile-width, var(--tile-width-at-aspect));
+
+    aspect-ratio: var(--measured-tile-aspect, var(--tile-aspect, 16 / 9));
     inline-size: var(--tile-width);
+  }
+
+  @container call-tiles (width < 560px) {
+    .grid > :global(.tile) {
+      --tile-aspect: 1;
+      --tile-width-at-aspect: var(--square-tile-width, 0px);
+    }
   }
 
   .grid.alone {

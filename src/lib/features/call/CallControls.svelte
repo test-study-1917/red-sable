@@ -551,6 +551,22 @@
     }
   }
 
+  @container call-stage (height < 22rem) and (width < 34rem) {
+    .controls:not(.compact) {
+      flex-wrap: nowrap;
+      justify-content: safe center;
+      overflow-x: auto;
+    }
+
+    .controls:not(.compact) .action {
+      background: var(--bg-container);
+      border-radius: var(--radius-inner);
+      flex: none;
+      inset-inline-end: 0;
+      position: sticky;
+    }
+  }
+
   .controls :global(.btn:not(.icon-button)) {
     white-space: nowrap;
   }
