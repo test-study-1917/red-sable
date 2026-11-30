@@ -734,6 +734,86 @@ async fn an_unfetchable_receipt_event_falls_back_to_the_receipt_time() {
 }
 
 #[tokio::test]
+async fn focused_inbox_corrects_a_receipt_estimate_when_the_same_target_becomes_available() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room, mut events) = setup_with_events(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id()).add_receipt(
+                factory
+                    .read_receipts()
+                    .add_with_timestamp(
+                        event_id!("$old"),
+                        client.user_id().unwrap(),
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                        Some(ruma::MilliSecondsSinceUnixEpoch(300u32.into())),
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    session
+        .record_inbox(
+            notifying(vec![
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention-after-receipt", 400)
+                },
+                Entry {
+                    kind: "mention".to_owned(),
+                    ..entry("mention-before-receipt", 200)
+                },
+            ]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    let unavailable =
+        Mock::given(method("GET"))
+            .and(path_regex("/event/.*old$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(
+                json!({"errcode": "M_NOT_FOUND", "error": "temporarily unavailable"}),
+            ))
+            .expect(1)
+            .mount_as_scoped(server.server())
+            .await;
+    let unread = || session.focused_inbox(InboxFilter::All, false, 30, None, InboxScope::default());
+    assert!(unread().await.unwrap().items.is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    drop(unavailable);
+
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*old$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message("$old", 100, None)))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    // Keep mentions newer than the estimate visible while re-fetching the target.
+    let estimated = unread().await.unwrap();
+    assert_eq!(estimated.items.len(), 1);
+    assert_eq!(estimated.items[0].event_id, "$mention-after-receipt");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::InboxChanged) {}
+    })
+    .await
+    .unwrap();
+    let page = unread().await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[1].event_id, "$mention-before-receipt");
+    assert_eq!(page.counts.unwrap().mentions, 2);
+}
+
+#[tokio::test]
 async fn unread_backfill_resumes_after_five_empty_pages() {
     let server = MatrixMockServer::new().await;
     let (core, client, _) = setup(&server, 1).await;

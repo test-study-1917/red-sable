@@ -574,6 +574,12 @@ struct StoredReceipts {
 struct ReceiptLookup {
     targets: Vec<OwnedEventId>,
     timestamp: u64,
+    can_retry: bool,
+}
+
+struct ReceiptResolution {
+    timestamp: u64,
+    confirmed: bool,
 }
 
 async fn stored_receipts(
@@ -644,7 +650,8 @@ async fn stored_receipts(
 }
 
 pub(crate) async fn receipt_ts(room: &Room) -> matrix_sdk::Result<u64> {
-    resolve_receipt_ts(room, &stored_receipts(room, None).await?).await
+    let receipt = resolve_receipt_ts(room, &stored_receipts(room, None).await?).await?;
+    Ok(receipt.timestamp)
 }
 
 /// The later of the thread's receipt and the room's, which `read_state` skips for a room
@@ -692,9 +699,15 @@ async fn cached_room_receipt_ts(
     Ok(ts)
 }
 
-async fn resolve_receipt_ts(room: &Room, stored: &StoredReceipts) -> matrix_sdk::Result<u64> {
-    if let Some(ts) = stored.cached_ts {
-        return Ok(ts);
+async fn resolve_receipt_ts(
+    room: &Room,
+    stored: &StoredReceipts,
+) -> matrix_sdk::Result<ReceiptResolution> {
+    if let Some(timestamp) = stored.cached_ts {
+        return Ok(ReceiptResolution {
+            timestamp,
+            confirmed: true,
+        });
     }
     let targets: std::collections::BTreeSet<OwnedEventId> = stored.events.keys().cloned().collect();
     let client = room.client();
@@ -731,7 +744,10 @@ async fn resolve_receipt_ts(room: &Room, stored: &StoredReceipts) -> matrix_sdk:
             .set_custom_value_no_read(stored.key.as_bytes(), bytes)
             .await?;
     }
-    Ok(latest)
+    Ok(ReceiptResolution {
+        timestamp: latest,
+        confirmed: resolved,
+    })
 }
 
 async fn is_dm(room: &Room) -> bool {
@@ -798,10 +814,11 @@ async fn inbox_receipt_ts(
         resolve_receipt_ts(room, &stored).await
     }
     .await;
-    Ok(receipt_ts.map_err(|error| {
+    let receipt = receipt_ts.map_err(|error| {
         warn!("resolving the inbox read receipt failed: {error}");
         RpcCode::Unavailable
-    })?)
+    })?;
+    Ok(receipt.timestamp)
 }
 
 async fn backfill_candidates(
@@ -1446,7 +1463,8 @@ impl SignedIn {
         if let Some(known) = lookups.get(&receipt.key)
             && known.targets.iter().eq(receipt.events.keys())
         {
-            return Ok((known.timestamp, None));
+            let retry = known.can_retry.then_some((room, receipt));
+            return Ok((known.timestamp, retry));
         }
         Ok((u64::MAX, Some((room, receipt))))
     }
@@ -1455,17 +1473,17 @@ impl SignedIn {
         {
             let mut lookups = self.state().inbox.receipt_lookups.lock();
             pending.retain(|(_, receipt)| {
-                if lookups
-                    .get(&receipt.key)
-                    .is_some_and(|known| known.targets.iter().eq(receipt.events.keys()))
+                if let Some(lookup) = lookups.get_mut(&receipt.key)
+                    && lookup.targets.iter().eq(receipt.events.keys())
                 {
-                    return false;
+                    return std::mem::take(&mut lookup.can_retry);
                 }
                 lookups.insert(
                     receipt.key.clone(),
                     ReceiptLookup {
                         targets: receipt.events.keys().cloned().collect(),
                         timestamp: u64::MAX,
+                        can_retry: false,
                     },
                 );
                 true
@@ -1489,9 +1507,13 @@ impl SignedIn {
                             return false;
                         }
                         match resolved {
-                            Ok(ts) => {
-                                lookup.timestamp = ts;
-                                true
+                            Ok(resolution) => {
+                                // The change event reloads the inbox. Do not trigger another
+                                // lookup if the retry returned the same estimated boundary.
+                                let changed = lookup.timestamp != resolution.timestamp;
+                                lookup.timestamp = resolution.timestamp;
+                                lookup.can_retry = !resolution.confirmed;
+                                changed
                             }
                             Err(error) => {
                                 lookups.remove(&receipt.key);
