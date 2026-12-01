@@ -1,11 +1,16 @@
 <script lang="ts">
   import { getContext, onDestroy, tick } from 'svelte';
-  import { MediaQuery } from 'svelte/reactivity';
+  import { MediaQuery, SvelteMap } from 'svelte/reactivity';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
-  import type { HistoryPageCursor, TimelineItemView } from '#src/generated/protocol';
+  import type {
+    HistoryCacheCursor,
+    HistoryPageCursor,
+    TimelineItemView,
+  } from '#src/generated/protocol';
   import { startOfDay } from '#lib/day.js';
   import { holdOverlayBack } from '#lib/platform/overlay-back.svelte.js';
   import { scheduleInputs } from '#lib/features/composer/schedule-time.js';
+  import { galleryItemId } from '#lib/ui/media/media-items.js';
   import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.js';
   import Select from '#lib/ui/primitives/Select.svelte';
   import Spinner from '#lib/ui/primitives/Spinner.svelte';
@@ -39,10 +44,18 @@
   // Only the launcher takes space in the search header. The dialog opens in
   // the browser top layer, outside the search layout.
   const source = getContext<RoomHistoryExportContext | undefined>(HISTORY_EXPORT_CONTEXT);
-  const loadedCache = new HistoryExportCache();
+  let loadedCache = new HistoryExportCache();
   let loadedRecords = $state.raw<readonly ExportedMessage[]>([]);
   let queryRecords = $state.raw<readonly ExportedMessage[]>([]);
-  let queryMedia = $state.raw<readonly TimelineItemView[]>([]);
+  let loadedCursor = $state.raw<HistoryCacheCursor | null>(null);
+  let loadedCacheReading = $state(false);
+  let cachedQueryReading = $state(false);
+  let sessionOnlyCache = $state(false);
+  const loadedPreviews = new SvelteMap<string, TimelineItemView>();
+  const queryPreviews = new SvelteMap<string, TimelineItemView>();
+  let confirmClear = $state(false);
+  let clearing = $state(false);
+  let clearCutoff = $state<number | null>(null);
   const filters = $state<HistoryFilter>({
     query: '',
     senderId: '',
@@ -54,6 +67,7 @@
   let hasUndecryptableEvents = $state(false);
   let feedback = $state('');
   let requestId = 0;
+  let flushQuery: (() => void) | undefined;
   let visibleCount = $state(100);
   let dialog = $state<HTMLDialogElement | undefined>(undefined);
   let historyOpen = $state(false);
@@ -89,14 +103,10 @@
     resumeHistoryAfterMedia = true;
     exportMediaViewerOpened = false;
     if (dialog?.open) dialog.close();
-    mediaViewerState.open(
-      eventId,
-      result === 'loaded' ? source.timelineItems : () => queryMedia,
-      (target) => {
-        closeHistory();
-        source.jumpToMessage(target);
-      }
-    );
+    mediaViewerState.open(eventId, previewItems, (target) => {
+      closeHistory();
+      source.jumpToMessage(target);
+    });
   }
 
   $effect(() => {
@@ -126,7 +136,6 @@
     })();
   });
   let formatMenuOpen = $state(false);
-  const MAX_PAGES = 5000;
   const L = {
     previewImage: '预览图片',
     previewVideo: '预览视频',
@@ -168,7 +177,11 @@
     return `${start} – ${start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end}`;
   });
   const showCollapsedStatus = $derived(
-    result === 'pending' || result === 'reading' || result === 'partial' || hasUndecryptableEvents
+    result === 'pending' ||
+      result === 'reading' ||
+      result === 'partial' ||
+      hasUndecryptableEvents ||
+      sessionOnlyCache
   );
   let records = $derived(result === 'loaded' ? loadedRecords : queryRecords);
   let matching = $derived(filterHistory(records, filters));
@@ -190,7 +203,7 @@
       ? [!source?.reachesStart() && L.missingOlder, !source?.reachesLatest() && L.missingNewer]
           .filter(Boolean)
           .join('；')
-      : result === 'partial'
+      : result === 'partial' || cachedQueryReading
         ? hasDates
           ? '所选时段未读完'
           : '全部历史未读完'
@@ -203,11 +216,11 @@
         ? '仅导出已读取结果'
         : `导出 ${matching.length} 条`
   );
-  let canExport = $derived(result !== 'reading' && matching.length > 0);
+  let canExport = $derived(result !== 'reading' && !cachedQueryReading && matching.length > 0);
 
   $effect(() => {
-    if (source)
-      loadedRecords = loadedCache.collect(source.timelineItems(), nameMap(source.members()));
+    if (!source) return;
+    loadedRecords = loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
   });
 
   onDestroy(() => {
@@ -218,42 +231,232 @@
     if (!dialog || dialog.open) return;
     referenceDay = startOfDay(Date.now());
     filtersExpanded = false;
+    const serial = ++requestId;
     dialog.showModal();
     historyOpen = true;
     await tick();
     if (messageArea) messageArea.scrollTop = messageArea.scrollHeight;
+    if (!source || result === 'pending' || serial !== requestId) return;
+    if (result === 'loaded') {
+      loadedCursor = null;
+      loadedCache = new HistoryExportCache();
+      loadedPreviews.clear();
+      loadedRecords = loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
+      await loadCachedWindow(serial);
+      await tick();
+      if (serial === requestId && messageArea) messageArea.scrollTop = messageArea.scrollHeight;
+      return;
+    }
+    cachedQueryReading = true;
+    const cache = new HistoryExportCache();
+    queryPreviews.clear();
+    try {
+      await readCachedPages(
+        filters.after ? parseHistoryBoundary(filters.after, false) : null,
+        filters.before ? parseHistoryBoundary(filters.before, true) : null,
+        serial,
+        (items, unreadable) => {
+          queryRecords = cache.collect(items, nameMap(source.members()));
+          collectPreviews(queryPreviews, items);
+          hasUndecryptableEvents = unreadable;
+        }
+      );
+    } catch (error) {
+      if (serial === requestId) {
+        console.warn('[sable history] Could not read cached history', error);
+        result = 'partial';
+      }
+    } finally {
+      if (serial === requestId) cachedQueryReading = false;
+    }
+  }
+
+  async function loadCachedWindow(serial: number): Promise<void> {
+    if (!source || loadedCacheReading) return;
+    loadedCacheReading = true;
+    const cursor = loadedCursor;
+    try {
+      const page = await source.readCache({
+        room_id: source.roomId(),
+        after: null,
+        before: null,
+        cursor,
+      });
+      if (serial !== requestId) return;
+      sessionOnlyCache = page.session_only === true;
+      const cutoff = page.clear_cutoff ?? null;
+      if (cutoff !== clearCutoff) {
+        clearCutoff = cutoff;
+        loadedCache = new HistoryExportCache();
+        loadedPreviews.clear();
+        loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
+      }
+      loadedRecords = loadedCache.collect(page.items, nameMap(source.members()));
+      collectPreviews(loadedPreviews, page.items);
+      loadedCursor = page.cursor;
+      if (!cursor) hasUndecryptableEvents = page.has_undecryptable_events;
+    } catch (error) {
+      if (serial === requestId)
+        console.warn('[sable history] Could not read cached history', error);
+    } finally {
+      if (serial === requestId) loadedCacheReading = false;
+    }
+  }
+
+  async function readCachedPages(
+    after: number | null,
+    before: number | null,
+    serial: number,
+    append: (items: readonly TimelineItemView[], unreadable: boolean) => void
+  ): Promise<void> {
+    if (!source) return;
+    let cursor: HistoryCacheCursor | null = null;
+    let unreadable = false;
+    let step = 1;
+    let pages = 0;
+    let pending: TimelineItemView[] = [];
+    do {
+      const response = await source.readCache({ room_id: source.roomId(), after, before, cursor });
+      if (serial !== requestId) return;
+      sessionOnlyCache = response.session_only === true;
+      unreadable ||= response.has_undecryptable_events;
+      pending.push(...response.items);
+      cursor = response.cursor;
+      pages += 1;
+      if (!cursor || pages === step) {
+        append(pending, unreadable);
+        pending = [];
+        pages = 0;
+        step *= 2;
+      }
+    } while (cursor);
+  }
+
+  async function clearHistory(): Promise<void> {
+    if (!source || clearing) return;
+    requestId += 1;
+    clearing = true;
+    confirmClear = false;
+    loadedCacheReading = false;
+    cachedQueryReading = false;
+    try {
+      await source.clearCache({ room_id: source.roomId() });
+      clearCutoff = Date.now();
+      loadedCache = new HistoryExportCache();
+      loadedRecords = [];
+      loadedPreviews.clear();
+      loadedCursor = null;
+      queryRecords = [];
+      queryPreviews.clear();
+      hasUndecryptableEvents = false;
+      result = filters.after || filters.before ? 'pending' : 'loaded';
+      formatMenuOpen = false;
+      feedback = '已清除本房间的历史和搜索缓存。';
+    } catch (error) {
+      console.warn('[sable history] Could not clear history', error);
+      feedback = '无法清除缓存。';
+    } finally {
+      clearing = false;
+    }
   }
 
   function stopReading(): void {
     if (result !== 'reading') return;
+    flushQuery?.();
+    flushQuery = undefined;
     requestId += 1;
     result = 'partial';
   }
 
   function closeHistory(): void {
     stopReading();
+    requestId += 1;
+    confirmClear = false;
+    loadedCacheReading = false;
+    cachedQueryReading = false;
     historyOpen = false;
     resumeHistoryAfterMedia = false;
     formatMenuOpen = false;
     dialog?.close();
   }
 
+  function previewItems(): readonly TimelineItemView[] {
+    const byId = new Map(result === 'loaded' ? loadedPreviews : queryPreviews);
+    if (result === 'loaded') {
+      collectPreviews(byId, currentHistoryItems());
+    }
+    return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  function currentHistoryItems(): readonly TimelineItemView[] {
+    const timeline = source?.timelineItems() ?? [];
+    const cutoff = clearCutoff;
+    return cutoff === null ? timeline : timeline.filter((item) => item.timestamp > cutoff);
+  }
+
+  function collectPreviews(
+    media: Map<string, TimelineItemView>,
+    items: readonly TimelineItemView[],
+    removed: readonly string[] = []
+  ): void {
+    for (const item of items) {
+      if (!item.event_id) continue;
+      if (previewId(item)) {
+        media.set(item.event_id, item);
+      }
+      if (item.content.kind === 'redacted') media.delete(item.event_id);
+    }
+    for (const eventId of removed) media.delete(eventId);
+  }
+
+  function previewId(item: TimelineItemView): string | null {
+    if (!item.event_id) return null;
+    const content = item.content;
+    if (content.kind === 'gallery') {
+      const index = content.items.findIndex(
+        (attachment) =>
+          (attachment.kind === 'image' || attachment.kind === 'video') && attachment.source
+      );
+      return index < 0 ? null : galleryItemId(item.event_id, index);
+    }
+    if (
+      (content.kind === 'image' || content.kind === 'sticker' || content.kind === 'video') &&
+      content.source
+    ) {
+      return item.event_id;
+    }
+    return null;
+  }
+
   function previewOriginal(eventId: string, media: boolean): void {
     if (!source) return;
-    const previewItems = result === 'loaded' ? source.timelineItems() : queryMedia;
-    if (media && previewItems.some((item) => item.event_id === eventId)) {
+    const preview =
+      media &&
+      (result === 'loaded'
+        ? (currentHistoryItems().find((item) => item.event_id === eventId) ??
+          loadedPreviews.get(eventId))
+        : queryPreviews.get(eventId));
+    const target = preview && previewId(preview);
+    if (target) {
       formatMenuOpen = false;
-      openSableMediaAndRestoreExportDialog(eventId);
+      openSableMediaAndRestoreExportDialog(target);
       return;
     }
     closeHistory();
     source.jumpToMessage(eventId);
   }
 
-  async function onRecordScroll(): Promise<void> {
+  async function revealEarlierMessages(loadMoreCached = false): Promise<void> {
     const panel = messageArea;
-    if (!panel || panel.scrollTop > 80 || visibleCount >= matching.length) return;
+    if (!panel || (!loadMoreCached && panel.scrollTop > 80)) return;
     const heightBefore = panel.scrollHeight;
+    if (
+      result === 'loaded' &&
+      loadedCursor &&
+      (loadMoreCached || visibleCount >= matching.length)
+    ) {
+      await loadCachedWindow(requestId);
+    }
     visibleCount = Math.min(matching.length, visibleCount + 100);
     await tick();
     if (panel.isConnected) panel.scrollTop += panel.scrollHeight - heightBefore;
@@ -265,9 +468,12 @@
     filters.after = after;
     filters.before = before;
     requestId += 1;
+    flushQuery = undefined;
     queryRecords = [];
-    queryMedia = [];
+    queryPreviews.clear();
     hasUndecryptableEvents = false;
+    cachedQueryReading = false;
+    loadedCacheReading = false;
     result = after || before ? 'pending' : 'loaded';
     visibleCount = 100;
     feedback = '';
@@ -296,60 +502,79 @@
       filtersExpanded = false;
       filterSummary?.focus();
     }
-    const through = before ?? (after === null ? null : Date.now());
+    const lower = after === null ? null : Math.max(0, after);
+    const upper = before === null ? null : Math.max(0, before);
     const serial = ++requestId;
     const roomId = source.roomId();
     const cache = new HistoryExportCache();
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- collects pages for one request; the UI reads the published array
-    const media = new Map<string, TimelineItemView>();
+    const names = nameMap(source.members());
+    const pending: (TimelineItemView | { event_id: string; content: { kind: 'redacted' } })[] = [];
+    flushQuery = () => {
+      queryRecords = cache.collect(pending, names);
+      pending.length = 0;
+    };
+    let batchSize = 1;
+    let pages = 0;
     let cursor: HistoryPageCursor | null = null;
     queryRecords = [];
-    queryMedia = [];
+    queryPreviews.clear();
     hasUndecryptableEvents = false;
+    loadedCacheReading = false;
+    cachedQueryReading = false;
     result = 'reading';
     visibleCount = 100;
     feedback = '';
     formatMenuOpen = false;
 
-    if (after !== null && through !== null && after > through) {
-      result = 'complete';
-      return;
-    }
     try {
-      for (let page = 0; page < MAX_PAGES; page += 1) {
+      await readCachedPages(lower, upper, serial, (items, unreadable) => {
+        queryRecords = cache.collect(items, names);
+        collectPreviews(queryPreviews, items);
+        hasUndecryptableEvents = unreadable;
+      });
+      if (serial !== requestId) return;
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- cursor tracking is local to this request
+      const seen = new Set<string>();
+      while (serial === requestId) {
         const response = await source.readPage({
           room_id: roomId,
-          after: after === null ? null : Math.max(0, after),
-          before: through === null ? null : Math.max(0, through),
+          after: lower,
+          before: upper,
           cursor,
         });
         if (serial !== requestId) return;
-        hasUndecryptableEvents ||= response.has_undecryptable_events;
-        queryRecords = cache.collect(response.items, nameMap(source.members()));
-        for (const item of response.items) {
-          if (!item.event_id) continue;
-          if (
-            item.content.kind === 'image' ||
-            item.content.kind === 'sticker' ||
-            item.content.kind === 'video'
-          ) {
-            media.set(item.event_id, item);
-          }
-          if (item.content.kind === 'redacted') media.delete(item.event_id);
-        }
-        queryMedia = [...media.values()].sort((a, b) => a.timestamp - b.timestamp);
+        hasUndecryptableEvents =
+          response.remaining_undecryptable_events ??
+          (hasUndecryptableEvents || response.has_undecryptable_events);
+        const removed = response.removed ?? [];
+        pending.push(...response.items);
+        for (const event_id of removed) pending.push({ event_id, content: { kind: 'redacted' } });
+        collectPreviews(queryPreviews, response.items, removed);
         if (!response.cursor) {
           result = 'complete';
           return;
         }
-        if (response.cursor.from === cursor?.from) break;
+        const token = JSON.stringify(response.cursor);
+        if (seen.has(token)) break;
+        seen.add(token);
         cursor = response.cursor;
+        pages += 1;
+        if (pages === batchSize) {
+          flushQuery?.();
+          pages = 0;
+          batchSize *= 2;
+        }
       }
       result = 'partial';
     } catch (error) {
       if (serial !== requestId) return;
       console.warn('[sable history] Could not read history', error);
       result = 'partial';
+    } finally {
+      if (serial === requestId) {
+        flushQuery?.();
+        flushQuery = undefined;
+      }
     }
   }
 
@@ -360,10 +585,14 @@
     const period = hasDates
       ? `${filters.after.replace('T', ' ') || '最早可读记录'} 至 ${filters.before.replace('T', ' ') || '查询时刻'}`
       : '';
-    const partial = Boolean(historyGaps) || hasUndecryptableEvents;
+    const partial =
+      Boolean(historyGaps) ||
+      hasUndecryptableEvents ||
+      (result === 'loaded' && loadedCursor !== null);
     const scope = [
       partial ? L.partialScope : L.loadedScope,
       historyGaps,
+      result === 'loaded' && loadedCursor && '还有本地缓存尚未载入',
       hasUndecryptableEvents && L.undecryptableEvents,
       period,
     ]
@@ -524,7 +753,9 @@
               class:screen-reader-only={filtersCollapsed && !showCollapsedStatus}
               role="status"
             >
-              {#if result === 'pending'}
+              {#if cachedQueryReading || loadedCacheReading}
+                正在读取本地缓存
+              {:else if result === 'pending'}
                 查询后显示所选时段的记录
               {:else if result === 'reading'}
                 正在读取历史 · 已读取 {records.length} 条
@@ -541,6 +772,7 @@
                   : ''}
               {/if}
               {hasUndecryptableEvents ? ` · ${L.undecryptableEvents}` : ''}
+              {sessionOnlyCache ? ' · 缓存仅在当前会话内保留' : ''}
             </div>
             {#if filtersCollapsed && result === 'reading'}
               <button class="action compact-stop" type="button" onclick={stopReading}
@@ -554,9 +786,19 @@
       <section
         class="message-area"
         bind:this={messageArea}
-        onscroll={() => void onRecordScroll()}
+        onscroll={() => void revealEarlierMessages()}
         aria-label="聊天记录列表"
       >
+        {#if result === 'loaded' && loadedCursor}
+          <button
+            class="action"
+            type="button"
+            disabled={loadedCacheReading}
+            onclick={() => void revealEarlierMessages(true)}
+          >
+            显示更多本地缓存
+          </button>
+        {/if}
         {#if matching.length === 0}
           {#if result !== 'pending' && result !== 'reading'}
             <div class="empty-history">
@@ -577,7 +819,16 @@
             <article class="history-message">
               <div class="message-heading">
                 <strong title={item.senderId}>{item.senderName}</strong>
-                <time>{dateTime(item.timestamp)}</time>
+                <div class="message-actions">
+                  <time>{dateTime(item.timestamp)}</time>
+                  <button
+                    type="button"
+                    class="jump-message"
+                    onclick={() => previewOriginal(item.eventId, false)}
+                  >
+                    跳转到消息
+                  </button>
+                </div>
               </div>
               {#if item.category === 'image' || item.category === 'video'}
                 <button
@@ -634,6 +885,22 @@
       <footer class="dialog-footer">
         <div class="feedback-line" role="status">{feedback}</div>
         <div class="dialog-actions">
+          {#if confirmClear}
+            <button class="action" type="button" onclick={() => (confirmClear = false)}>取消</button
+            >
+            <button class="action" type="button" onclick={() => void clearHistory()}
+              >确认清除本房间的历史和搜索缓存</button
+            >
+          {:else}
+            <button
+              class="action"
+              type="button"
+              disabled={clearing || result === 'reading'}
+              onclick={() => (confirmClear = true)}
+            >
+              清除缓存
+            </button>
+          {/if}
           <div class="format-menu-wrap">
             <button
               class="action primary"
@@ -914,6 +1181,27 @@
   .message-heading strong {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  .message-actions {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-200);
+  }
+
+  .jump-message {
+    background: none;
+    border: 0;
+    color: var(--primary-main);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--font-size-small);
+    padding: 0;
+  }
+
+  .jump-message:hover {
+    text-decoration: underline;
   }
 
   .message-heading time {

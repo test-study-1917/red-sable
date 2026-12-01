@@ -108,7 +108,7 @@ test('date query reads its own pages and applies message type to preview and dow
     [
       {
         items: [{ ...timelineImage('dated-image'), timestamp: yesterday.end }],
-        cursor: { from: 'older', stop_at: '$previous:example.test' },
+        cursor: { from: 'older', stop_at: '$previous:example.test', through: null },
         has_undecryptable_events: true,
       },
       {

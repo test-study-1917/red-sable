@@ -14,7 +14,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function openRoomHistory(readPage: RoomHistoryExportContext['readPage']) {
+function openRoomHistory(
+  readPage: RoomHistoryExportContext['readPage'],
+  overrides: Partial<RoomHistoryExportContext> = {}
+) {
   const context: RoomHistoryExportContext = {
     roomId: () => '!room:example.org',
     roomName: () => 'Room',
@@ -23,7 +26,10 @@ function openRoomHistory(readPage: RoomHistoryExportContext['readPage']) {
     reachesLatest: () => false,
     members: () => [],
     readPage,
+    readCache: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
+    clearCache: () => Promise.resolve(null),
     jumpToMessage: () => {},
+    ...overrides,
   };
   const download = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:history');
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
@@ -32,6 +38,36 @@ function openRoomHistory(readPage: RoomHistoryExportContext['readPage']) {
   });
   return { panel, download };
 }
+
+test('opens cached messages, jumps to originals, and clears only the current room', async () => {
+  const readPage = vi.fn<RoomHistoryExportContext['readPage']>();
+  const readCache = vi.fn<RoomHistoryExportContext['readCache']>().mockResolvedValue({
+    items: [timelineItem('cached', 'Cached message')],
+    cursor: null,
+    has_undecryptable_events: false,
+  });
+  const clearCache = vi.fn<RoomHistoryExportContext['clearCache']>().mockResolvedValue(null);
+  const jumpToMessage = vi.fn<RoomHistoryExportContext['jumpToMessage']>();
+  const { panel } = openRoomHistory(readPage, { readCache, clearCache, jumpToMessage });
+  const launch = panel.getByRole('button', { name: '查看及导出聊天记录' });
+  await fireEvent.click(launch);
+  const dialog = within(panel.getByRole('dialog'));
+  const cached = await dialog.findByText('Cached message');
+  const message = cached.closest('article');
+  assert(message);
+  await fireEvent.click(within(message).getByRole('button', { name: '跳转到消息' }));
+  expect(jumpToMessage).toHaveBeenCalledExactlyOnceWith('$cached');
+  expect(readPage).not.toHaveBeenCalled();
+
+  await fireEvent.click(launch);
+  await dialog.findByText('Cached message');
+  await fireEvent.click(dialog.getByRole('button', { name: '清除缓存' }));
+  expect(clearCache).not.toHaveBeenCalled();
+  await fireEvent.click(dialog.getByRole('button', { name: '确认清除本房间的历史和搜索缓存' }));
+  expect(clearCache).toHaveBeenCalledExactlyOnceWith({ room_id: '!room:example.org' });
+  expect(dialog.queryByText('Cached message')).toBeNull();
+  expect(dialog.queryByText('Current message')).toBeNull();
+});
 
 test('opening history allows immediate export of the current window without fetching', async () => {
   const readPage = vi.fn<RoomHistoryExportContext['readPage']>();
@@ -62,6 +98,36 @@ test('opening history allows immediate export of the current window without fetc
   });
 });
 
+test('session-only cache still permits querying and saving history', async () => {
+  const readPage = vi.fn<RoomHistoryExportContext['readPage']>().mockResolvedValue({
+    cursor: null,
+    items: [timelineItem('server', 'History from the server')],
+    has_undecryptable_events: false,
+  });
+  const { panel, download } = openRoomHistory(readPage, {
+    readCache: () =>
+      Promise.resolve({
+        cursor: null,
+        items: [],
+        has_undecryptable_events: false,
+        session_only: true,
+      }),
+  });
+  await fireEvent.click(panel.getByRole('button', { name: '查看及导出聊天记录' }));
+  const dialog = within(panel.getByRole('dialog'));
+  await dialog.findByText(/缓存仅在当前会话内保留/);
+
+  await fireEvent.click(dialog.getByRole('button', { name: '读取全部历史' }));
+  await dialog.findByText('History from the server');
+  expect(readPage).toHaveBeenCalledOnce();
+  expect(dialog.getByText(/缓存仅在当前会话内保留/)).toBeVisible();
+  await fireEvent.click(dialog.getByRole('button', { name: '导出 1 条 ▾' }));
+  await fireEvent.click(dialog.getByRole('button', { name: 'TXT (.txt)' }));
+  const file = download.mock.lastCall?.[0];
+  assert(file instanceof Blob);
+  expect(await file.text()).toContain('History from the server');
+});
+
 test('the selected date range governs the same preview and export', async () => {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
@@ -70,12 +136,20 @@ test('the selected date range governs the same preview and export', async () => 
   const readPage = vi
     .fn<RoomHistoryExportContext['readPage']>()
     .mockResolvedValueOnce({
-      items: [timelineItem('upper', 'Last message', { timestamp: end.getTime() })],
-      cursor: { from: 'older', stop_at: '$stop' },
+      items: [],
+      cursor: { from: 'older', stop_at: '$stop', through: null },
       has_undecryptable_events: true,
     })
     .mockReturnValueOnce(next.promise);
-  const { panel, download } = openRoomHistory(readPage);
+  const readCache = vi.fn<RoomHistoryExportContext['readCache']>().mockImplementation(({ after }) =>
+    Promise.resolve({
+      items:
+        after === null ? [] : [timelineItem('upper', 'Last message', { timestamp: end.getTime() })],
+      cursor: null,
+      has_undecryptable_events: false,
+    })
+  );
+  const { panel, download } = openRoomHistory(readPage, { readCache });
   await fireEvent.click(panel.getByRole('button', { name: '查看及导出聊天记录' }));
   const dialog = within(panel.getByRole('dialog'));
   await fireEvent.click(dialog.getByRole('button', { name: '昨天' }));
@@ -88,6 +162,7 @@ test('the selected date range governs the same preview and export', async () => 
     before: end.getTime(),
     cursor: null,
   });
+  expect(dialog.getByText('Last message')).toBeVisible();
   expect(dialog.getByRole('button', { name: /导出/ })).toBeDisabled();
   next.resolve({
     items: [
@@ -126,7 +201,7 @@ test('cancelled and stale results cannot complete or expand a partial export', a
     .fn<RoomHistoryExportContext['readPage']>()
     .mockResolvedValueOnce({
       items: [timelineItem('partial', 'Partial result', { timestamp: yesterday.getTime() })],
-      cursor: { from: 'older', stop_at: '$stop' },
+      cursor: { from: 'older', stop_at: '$stop', through: null },
       has_undecryptable_events: true,
     })
     .mockReturnValueOnce(next.promise)

@@ -58,6 +58,11 @@ function senderIdOf(item: Record<string, unknown>): string {
 }
 
 function categoryOf(content: Record<string, unknown>): ExportedMessage['category'] {
+  if (content.kind === 'gallery' && Array.isArray(content.items)) {
+    if (content.items.some((item) => record(item).kind === 'image')) return 'image';
+    if (content.items.some((item) => record(item).kind === 'video')) return 'video';
+    return 'file';
+  }
   const embedded = record(content.message);
   const media = record(content.media);
   const nested = record(embedded.content);
@@ -149,6 +154,8 @@ function historyChange(
     timestamp: timestamp(timestampValue),
     senderId,
     senderName:
+      string(record(item.per_message_profile).display_name) ??
+      // eslint-disable-next-line no-restricted-properties -- this input also accepts historical record shapes
       string(item.sender_name) ??
       string(item.display_name) ??
       string(record(item.sender).display_name) ??

@@ -88,6 +88,7 @@ pub(in crate::search) fn document(
         edit_id: None,
         encrypted: Some(false),
         media: Vec::new(),
+        sticker: None,
         state: false,
     }
 }

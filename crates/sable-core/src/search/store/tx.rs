@@ -270,6 +270,23 @@ impl<'store> RoomTx<'store> {
         Ok(())
     }
 
+    pub(in crate::search) async fn import_backup_pending_edit(
+        &mut self,
+        target: &EventId,
+        edit: &EventId,
+        event: &TimelineEvent,
+    ) -> Result<()> {
+        let row = self.row(target).await?;
+        self.queue_edit(target, edit, event)?;
+        if let Some((id, existing)) = row
+            && existing.encrypted.is_some()
+        {
+            let document = self.apply_pending(existing.clone()).await?;
+            self.write(&document, Some((id, existing)));
+        }
+        Ok(())
+    }
+
     pub(in crate::search) async fn apply_pending(
         &mut self,
         document: Document,

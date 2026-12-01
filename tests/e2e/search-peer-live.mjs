@@ -9,6 +9,7 @@ const pages = [];
 const browsers = [];
 let sequence = 0;
 let stopping = false;
+let stage = 'starting the browsers';
 const input = createInterface({ input: process.stdin });
 input.on('line', (line) => {
   const message = JSON.parse(line);
@@ -53,6 +54,7 @@ const server = await createServer({
   root: fileURLToPath(new URL('../..', import.meta.url)),
   appType: 'custom',
   logLevel: 'error',
+  optimizeDeps: { noDiscovery: true, include: [] },
   resolve: {
     alias: {
       '#src': fileURLToPath(new URL('../../src', import.meta.url)),
@@ -67,14 +69,18 @@ server.middlewares.use((request, response, next) => {
   response.end('<!doctype html><title>Peer test</title>');
 });
 const timeout = setTimeout(() => {
-  console.error('Search transfer timed out');
+  console.error(`Search transfer timed out while ${stage}`);
   process.exit(1);
 }, 60_000);
 try {
   await server.listen();
   const { port } = server.httpServer.address();
   for (const [side, engine] of [chromium, webkit].entries()) {
-    const browser = await engine.launch({ headless: true });
+    stage = `starting ${engine.name()}`;
+    const browser = await engine.launch({
+      headless: true,
+      ...(engine === chromium && { args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] }),
+    });
     browsers.push(browser);
     const page = await browser.newPage();
     pages.push(page);
@@ -101,12 +107,11 @@ try {
       window.peerEvent = (event) => listeners.forEach((listener) => listener(event));
       const route = (method) => (params) => window.peerCall(method, params);
       const rpc = {
-        search: {
-          peerStart: route('search.peer_start'),
-        },
+        search: { peerStart: async () => {} },
         rtc: { signal: route('rtc.signal'), close: route('rtc.close') },
         calls: { turnServer: route('calls.turn_server') },
       };
+      const listening = Promise.withResolvers();
       window.stopPeers = watchSearchPeers(
         {
           session: { account_id: `device-${side}` },
@@ -115,29 +120,46 @@ try {
             new Uint8Array(await window.peerData(sessionId, Array.from(frame))),
           subscribeEvents(listener) {
             listeners.add(listener);
+            listening.resolve();
             return () => listeners.delete(listener);
           },
         },
-        { unmeteredOnly: true, stunServers: [] }
+        { stunServers: [] }
       );
+      await listening.promise;
     }, side);
   }
+  stage = 'finding the source device';
   await call(0, 'search.peer_start');
   await call(1, 'search.peer_find');
   for (;;) {
-    const result = await call(1, 'search.messages', { query: 'needle', limit: 100, offset: 0 });
-    if (result.hits.length === 60) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  for (;;) {
-    const metrics = await Promise.all([0, 1].map((side) => call(side, 'search.metrics')));
-    if (metrics.every(({ sharing }) => sharing.state === 'idle')) {
-      assert.equal(metrics[1].sharing.outcome, 'completed');
-      assert.equal(metrics[1].sharing.rooms_copied, 1);
+    const { sharing } = await call(1, 'search.metrics');
+    stage = `finding the source device (${sharing.state}, ${sharing.asked} asked)`;
+    if (sharing.state === 'choosing') {
+      assert.equal(sharing.candidates.length, 1);
+      await call(1, 'search.peer_copy', { device_id: sharing.candidates[0].device_id });
       break;
+    }
+    if (sharing.state === 'idle' && sharing.outcome !== null) {
+      assert.fail(`Device discovery ended with ${sharing.outcome}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  stage = 'receiving the selected device history';
+  for (;;) {
+    const [source, target] = await Promise.all([0, 1].map((side) => call(side, 'search.metrics')));
+    stage = `receiving the selected device history (${source.sharing.state}, ${target.sharing.state})`;
+    if (target.sharing.state === 'idle' && target.sharing.outcome !== null) {
+      assert.equal(target.sharing.outcome, 'completed');
+      if (source.sharing.state === 'idle') {
+        assert.equal(target.sharing.transferred_rooms, 1);
+        break;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const result = await call(1, 'search.messages', { query: 'needle', limit: 100, offset: 0 });
+  assert.equal(result.hits.length, 60);
   assert.equal(
     Math.max(
       ...(await Promise.all(pages.map((page) => page.evaluate(() => window.largestPeerFrame))))

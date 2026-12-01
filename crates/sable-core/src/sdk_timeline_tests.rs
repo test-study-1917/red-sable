@@ -932,6 +932,12 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
         .unwrap();
     let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
 
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::search::Store::open_account(directory.path().to_str().unwrap()).await;
+    assert!(store.durable());
+    *core.signed_in().unwrap().state().search_index.lock().await =
+        crate::search::MessageIndex::with_store(store);
+
     let room_path = format!("/_matrix/client/v1/rooms/{room_id}");
     for (ts, dir, id) in [("3001", "f", "$above"), ("1999", "b", "$below")] {
         Mock::given(method("GET"))
@@ -1029,6 +1035,7 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
     assert_eq!(page["items"][0]["content"]["body"], "Decrypted text");
     assert_eq!(page["has_undecryptable_events"], false);
     params["cursor"] = page["cursor"].clone();
+    params["cursor"].as_object_mut().unwrap().remove("through");
 
     let page = core
         .call("timeline.history_page", &params.to_string())
@@ -1040,6 +1047,15 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
     assert_eq!(page["items"][0]["content"]["body"], "Edited text");
     assert!(page["cursor"].is_null());
     assert_eq!(page["has_undecryptable_events"], true);
+
+    params["cursor"] = serde_json::Value::Null;
+    let cached = core
+        .call("timeline.history_cache", &params.to_string())
+        .await
+        .unwrap();
+    let cached: serde_json::Value = serde_json::from_str(cached.get()).unwrap();
+    assert_eq!(cached["items"].as_array().unwrap().len(), 2);
+    assert_eq!(cached["has_undecryptable_events"], true);
 }
 
 #[tokio::test]

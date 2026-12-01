@@ -1478,6 +1478,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       'session.integration_manager_url': () => 'https://integrations.example.test/index.html',
       'search.messages': (params) => ({ hits: searchHits(params) }),
       'search.peer_start': () => null,
+      'search_backup.requests': () => ({ requests: [] }),
       'rtc.signal': () => null,
       'rtc.close': () => null,
       'search.coverage': () => ({
@@ -1827,6 +1828,8 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         });
       },
       'timeline.events': () => [],
+      'timeline.history_cache': () => ({ items: [], cursor: null, has_undecryptable_events: false }),
+      'timeline.history_clear': () => null,
       'timeline.history_page': () =>
         window.__e2eHistoryPages?.shift() ?? {
           items: [],

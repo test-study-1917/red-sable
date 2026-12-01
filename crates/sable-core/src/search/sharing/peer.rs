@@ -112,6 +112,9 @@ enum Phase {
         query: String,
         until: Instant,
     },
+    Choosing {
+        query: String,
+    },
     /// The device with the most history is busy, discovery runs again at `until`.
     Waiting {
         until: Instant,
@@ -130,7 +133,10 @@ impl Phase {
             Self::Connecting { session, .. }
             | Self::Receiving(session)
             | Self::Sending(session) => Some(session),
-            Self::Idle | Self::Discovering { .. } | Self::Waiting { .. } => None,
+            Self::Idle
+            | Self::Discovering { .. }
+            | Self::Choosing { .. }
+            | Self::Waiting { .. } => None,
         }
     }
 
@@ -139,7 +145,10 @@ impl Phase {
             Self::Connecting { session, .. }
             | Self::Receiving(session)
             | Self::Sending(session) => Some(session),
-            Self::Idle | Self::Discovering { .. } | Self::Waiting { .. } => None,
+            Self::Idle
+            | Self::Discovering { .. }
+            | Self::Choosing { .. }
+            | Self::Waiting { .. } => None,
         }
     }
 }
@@ -177,10 +186,11 @@ enum Next {
 #[derive(Default)]
 struct State {
     phase: Phase,
+    manual: bool,
     asked: Vec<(OwnedDeviceId, Option<String>)>,
     candidates: Vec<Candidate>,
-    /// This device's `(documents, complete_rooms)` when discovery ended. Only
-    /// devices with more are copied from.
+    /// This device's `(documents, complete_rooms)` when discovery ended.
+    /// Automatic copies only use devices with more history.
     own: (u64, u64),
     outcome: Option<SearchPeerOutcome>,
     transferred_rooms: usize,
@@ -199,10 +209,16 @@ struct State {
 }
 
 impl State {
-    fn begin(&mut self, query: String, now: Instant) -> bool {
-        if !matches!(self.phase, Phase::Idle | Phase::Waiting { .. }) {
+    fn begin(&mut self, query: String, now: Instant, manual: bool) -> bool {
+        if !(matches!(self.phase, Phase::Idle | Phase::Waiting { .. })
+            || manual
+                && (matches!(self.phase, Phase::Choosing { .. })
+                    || !self.manual && matches!(self.phase, Phase::Discovering { .. })))
+        {
             return false;
         }
+        self.manual = manual;
+        self.auto_tried |= manual;
         self.phase = Phase::Discovering {
             query,
             until: now + DISCOVERY,
@@ -231,6 +247,35 @@ impl State {
         self.candidates
             .iter_mut()
             .find(|candidate| candidate.device == device)
+    }
+
+    fn offered(&self, device: &DeviceId) -> Option<&str> {
+        let Phase::Choosing { query } = &self.phase else {
+            return None;
+        };
+        self.candidates
+            .iter()
+            .any(|candidate| {
+                candidate.device == device
+                    && candidate.documents > 0
+                    && candidate.status == SearchPeerCandidateStatus::Waiting
+            })
+            .then_some(query.as_str())
+    }
+
+    fn connect(&mut self, device: OwnedDeviceId, session: String, now: Instant) {
+        if let Some(candidate) = self.candidate_mut(&device) {
+            candidate.status = SearchPeerCandidateStatus::Trying;
+        }
+        self.phase = Phase::Connecting {
+            session: Session::new(
+                session,
+                device,
+                Transfer::Receiving(ReceiverState::new(self.epoch)),
+                now,
+            ),
+            until: now + CONNECT_TIMEOUT,
+        };
     }
 
     /// Records an `Info`. Returns true when it refuses the session this
@@ -275,9 +320,20 @@ impl State {
 
     fn next(&mut self, failed: Option<&str>, session: String, now: Instant) -> Next {
         match (&self.phase, failed) {
-            (Phase::Discovering { .. }, None) => {
+            (Phase::Discovering { query, .. }, None) => {
                 self.candidates
                     .sort_by_key(|candidate| std::cmp::Reverse(candidate.score()));
+                if self.manual
+                    && self
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.documents > 0)
+                {
+                    self.phase = Phase::Choosing {
+                        query: query.clone(),
+                    };
+                    return Next::Ignore;
+                }
             }
             (Phase::Connecting { session, .. } | Phase::Receiving(session), Some(failed))
                 if session.id == failed =>
@@ -287,6 +343,15 @@ impl State {
                     && candidate.status == SearchPeerCandidateStatus::Trying
                 {
                     candidate.status = SearchPeerCandidateStatus::Failed;
+                }
+                if self.manual {
+                    let outcome = if self.transferred_rooms > 0 {
+                        SearchPeerOutcome::Interrupted
+                    } else {
+                        SearchPeerOutcome::Failed
+                    };
+                    self.finish(Some(outcome));
+                    return Next::Finished(outcome);
                 }
             }
             _ => return Next::Ignore,
@@ -321,17 +386,8 @@ impl State {
             };
             return Next::Wait;
         }
-        candidate.status = SearchPeerCandidateStatus::Trying;
         let device = candidate.device.clone();
-        self.phase = Phase::Connecting {
-            session: Session::new(
-                session,
-                device.clone(),
-                Transfer::Receiving(ReceiverState::new(self.epoch)),
-                now,
-            ),
-            until: now + CONNECT_TIMEOUT,
-        };
+        self.connect(device.clone(), session, now);
         Next::Try(device)
     }
 
@@ -341,7 +397,7 @@ impl State {
             sender,
         };
         match &self.phase {
-            Phase::Idle => None,
+            Phase::Idle | Phase::Choosing { .. } => None,
             Phase::Discovering { until, .. } => (now >= *until).then_some(Overdue::Discovery),
             Phase::Waiting { until } => (now >= *until).then_some(Overdue::Retry),
             Phase::Connecting {
@@ -493,14 +549,15 @@ impl SignedIn {
         let session = content.session;
         match content.kind {
             Discovery::Query => {
-                let busy = self
-                    .state()
-                    .search_peers
-                    .state
-                    .lock()
-                    .phase
-                    .session()
-                    .is_some();
+                let busy = {
+                    let state = self.state().search_peers.state.lock();
+                    state.phase.session().is_some()
+                        || state.manual
+                            && matches!(
+                                state.phase,
+                                Phase::Discovering { .. } | Phase::Choosing { .. }
+                            )
+                };
                 self.send_info(&id, &session, busy).await;
             }
             Discovery::Info {
@@ -553,10 +610,13 @@ impl SignedIn {
                 Phase::Sending(current) if current.device == device || current.stale(now) => {
                     Some((current.id.clone(), true))
                 }
-                Phase::Connecting { session, .. } if session.device == device && yields => {
+                Phase::Connecting { session, .. }
+                    if session.device == device && yields && !state.manual =>
+                {
                     Some((session.id.clone(), false))
                 }
-                Phase::Idle | Phase::Discovering { .. } | Phase::Waiting { .. } => None,
+                Phase::Idle | Phase::Waiting { .. } => None,
+                Phase::Discovering { .. } if !state.manual => None,
                 _ => return Err(()),
             };
             if !matches!(state.phase, Phase::Idle | Phase::Sending(_)) {
@@ -614,7 +674,7 @@ impl SignedIn {
             .as_ref()
             .is_some_and(Saved::copy_due);
         if due {
-            self.discover_search_peers().await?;
+            self.discover_search_peers(false).await?;
         }
         let mut state = self.state().search_peers.state.lock();
         state.auto_tried = !matches!(state.phase, Phase::Sending(_));
@@ -626,7 +686,51 @@ impl SignedIn {
             return Err(RpcCode::Unavailable.into());
         }
         self.update_sharing(|state| state.available = true);
-        self.discover_search_peers().await
+        self.discover_search_peers(true).await
+    }
+
+    pub(crate) async fn copy_search_peer(&self, device: OwnedDeviceId) -> Result<(), RpcError> {
+        let client = self.client();
+        let user = client.user_id().ok_or(RpcCode::NotLoggedIn)?;
+        let query = self
+            .state()
+            .search_peers
+            .state
+            .lock()
+            .offered(&device)
+            .map(str::to_owned)
+            .ok_or(RpcCode::Unavailable)?;
+        if Some(device.as_ref()) == client.device_id() || !self.core().peers_allowed() {
+            return Err(RpcCode::Unavailable.into());
+        }
+        if !client
+            .encryption()
+            .get_device(user, &device)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|device| device.is_verified())
+        {
+            return Err(RpcCode::Unavailable.into());
+        }
+        let session = session_id().ok_or(RpcCode::Unavailable)?;
+        if !self.core().peers_allowed()
+            || self.has_ended()
+            || !self.update_sharing(|state| {
+                if state.offered(&device) != Some(query.as_str()) {
+                    return false;
+                }
+                state.connect(device.clone(), session.clone(), Instant::now());
+                true
+            })
+        {
+            return Err(RpcCode::Unavailable.into());
+        }
+        if self.connect_search_peer(&device, &session).await {
+            return Ok(());
+        }
+        self.next_search_peer(Some(session)).await;
+        Err(RpcCode::Unavailable.into())
     }
 
     async fn tick_search_peers(&self, generation: u64) {
@@ -644,7 +748,7 @@ impl SignedIn {
                 self.next_search_peer(None).await;
             }
             Some(Overdue::Retry) => {
-                if let Err(error) = self.discover_search_peers().await {
+                if let Err(error) = self.discover_search_peers(false).await {
                     tracing::debug!(?error, "could not ask search peers again");
                 }
             }
@@ -674,7 +778,6 @@ impl SignedIn {
     }
 
     async fn next_search_peer(&self, mut failed: Option<String>) {
-        let client = self.client();
         loop {
             let Some(session) = session_id() else {
                 self.update_sharing(|state| state.finish(Some(SearchPeerOutcome::Failed)));
@@ -691,20 +794,27 @@ impl SignedIn {
                 Next::Ignore | Next::Wait | Next::Finished(_) => return,
                 Next::Try(device) => device,
             };
-            if self.open_rtc(
-                RtcPurpose::SearchSharing,
-                session.clone(),
-                device.clone(),
-                false,
-            ) && send_discovery(client, &device, &session, Discovery::Request)
-                .await
-                .is_ok()
-            {
+            if self.connect_search_peer(&device, &session).await {
                 return;
             }
-            self.close_rtc(&session);
             failed = Some(session);
         }
+    }
+
+    async fn connect_search_peer(&self, device: &DeviceId, session: &str) -> bool {
+        if self.open_rtc(
+            RtcPurpose::SearchSharing,
+            session.to_owned(),
+            device.to_owned(),
+            false,
+        ) && send_discovery(self.client(), device, session, Discovery::Request)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        self.close_rtc(session);
+        false
     }
 
     pub(crate) async fn close_search_peer(&self, session_id: &str) {
@@ -773,10 +883,11 @@ impl SignedIn {
             self.cancel_search_peers();
         } else if self.core().app_in_foreground.load(Ordering::Relaxed) && {
             let state = self.state().search_peers.state.lock();
-            matches!(state.phase, Phase::Idle)
+            !state.manual
+                && matches!(state.phase, Phase::Idle)
                 && state.outcome == Some(SearchPeerOutcome::Interrupted)
         } {
-            let _ = self.find_search_peers().await;
+            let _ = self.discover_search_peers(false).await;
         } else {
             self.update_sharing(|_| {});
         }
@@ -807,10 +918,12 @@ impl SignedIn {
     pub(crate) fn interrupt_search_sharing(&self) {
         self.update_sharing(|state| {
             state.available = false;
-            state.auto_tried = false;
+            state.auto_tried = state.manual;
             match state.phase {
                 Phase::Idle => {}
-                Phase::Discovering { .. } | Phase::Waiting { .. } => state.finish(None),
+                Phase::Discovering { .. } | Phase::Choosing { .. } | Phase::Waiting { .. } => {
+                    state.finish(None);
+                }
                 Phase::Connecting { .. } | Phase::Receiving(_) => {
                     state.finish(Some(SearchPeerOutcome::Interrupted));
                 }
@@ -849,10 +962,13 @@ impl SignedIn {
         });
     }
 
-    async fn discover_search_peers(&self) -> Result<(), RpcError> {
+    async fn discover_search_peers(&self, manual: bool) -> Result<(), RpcError> {
         let client = self.client();
         let query = session_id().ok_or(RpcCode::Unavailable)?;
-        if !self.update_sharing(|state| state.begin(query.clone(), Instant::now())) {
+        if !self.update_sharing(|state| state.begin(query.clone(), Instant::now(), manual)) {
+            if manual {
+                return Err(RpcCode::Unavailable.into());
+            }
             return Ok(());
         }
         let devices = match query_targets(client).await {
@@ -1030,6 +1146,7 @@ impl Core {
             state: match state.phase {
                 Phase::Idle => SearchPeerState::Idle,
                 Phase::Discovering { .. } => SearchPeerState::Discovering,
+                Phase::Choosing { .. } => SearchPeerState::Choosing,
                 Phase::Waiting { .. } => SearchPeerState::Waiting,
                 Phase::Connecting { .. } => SearchPeerState::Connecting,
                 Phase::Receiving(_) => SearchPeerState::Receiving,

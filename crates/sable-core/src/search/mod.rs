@@ -1,4 +1,5 @@
 mod apply;
+pub(crate) mod backup;
 mod ban;
 mod core_api;
 mod crawl;
@@ -9,6 +10,7 @@ mod sharing;
 pub(crate) use network::CrawlNetwork;
 mod exec;
 mod filter;
+pub(crate) mod history;
 mod persist;
 mod server;
 mod store;
@@ -18,6 +20,7 @@ mod store_web;
 pub(crate) const MAX_SEARCH_RESULTS: usize = 200;
 
 pub(crate) use crawl::CrawlProgress;
+pub(crate) use backup::SearchBackup;
 pub(crate) use filter::IndexFilter;
 pub(crate) use server::ServerSearch;
 pub(crate) use sharing::SearchPeers;
@@ -36,6 +39,8 @@ use matrix_sdk::ruma::{OwnedEventId, OwnedUserId};
 use self::document::Document;
 use self::document::{indexable_body, replacement_of};
 pub(crate) use self::index::{ContextLine, Hit, MessageIndex};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::persist::{LEGACY_ROOM_CATALOG, legacy_document_room};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::store::DIRECTORY;
 #[cfg(not(target_family = "wasm"))]

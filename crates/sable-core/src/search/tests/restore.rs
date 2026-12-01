@@ -151,7 +151,8 @@ async fn test_chinese_search_survives_a_reopen_with_an_old_crawl_checkpoint() {
         crate::search::store::Store::open_account(&store_id(&directory)).await,
     );
     let crawl = crate::search::persist::load_crawl(index.store()).await;
-    assert!(crawl.rooms.is_empty());
+    assert!(crawl.rooms[&room].reached_start);
+    assert!(crawl.rooms[&room].gapped);
     let hits = index
         .search_pinned(
             "搜索",
@@ -167,6 +168,16 @@ async fn test_chinese_search_survives_a_reopen_with_an_old_crawl_checkpoint() {
         .await;
 
     assert_eq!(hits.len(), 1);
+
+    let future = br#"{"version":42,"rooms":{}}"#.to_vec();
+    index
+        .store()
+        .set_meta("crawl", future.clone())
+        .await
+        .unwrap();
+    let crawl = crate::search::persist::load_crawl(index.store()).await;
+    assert_eq!(crawl.version, 0);
+    assert_eq!(index.store().meta("crawl").await.unwrap(), Some(future));
 }
 
 #[async_test]

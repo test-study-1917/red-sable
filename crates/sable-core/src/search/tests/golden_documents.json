@@ -184,7 +184,13 @@
     "mentions": [],
     "origin_server_ts": 1009,
     "sender": "@kris:localhost",
-    "state": false
+    "state": false,
+    "sticker": {
+      "height": null,
+      "mime": null,
+      "source": "mxc://localhost/moai",
+      "width": null
+    }
   },
   {
     "attachments": [],

@@ -49,21 +49,7 @@ fn open(databases: &Databases, name: &str) -> Result<Connection, OpenError> {
 
 fn connection<'a>(databases: &'a mut Databases, name: &str) -> Result<&'a mut Connection, String> {
     if !databases.open.contains_key(name) {
-        let opened = open(databases, name)
-            .or_else(|error| {
-                if !error.starts_over() {
-                    return Err(error);
-                }
-                warn(&format!(
-                    "the search database cannot be used, starting it over: {error}"
-                ));
-                if let Some(pool) = &databases.pool {
-                    let _ = pool.remove(name);
-                    let _ = pool.remove(&format!("{name}-journal"));
-                }
-                open(databases, name)
-            })
-            .map_err(|error| error.to_string())?;
+        let opened = open(databases, name).map_err(|error| error.to_string())?;
         databases.open.insert(name.to_owned(), opened);
     }
     databases

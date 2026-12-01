@@ -1,12 +1,11 @@
-
 use serde::{Deserialize, Serialize};
 
 use super::SessionHandler;
-use crate::search::MAX_SEARCH_RESULTS;
 use crate::protocol::{
     RpcError, SearchCoverageView, SearchFilter, SearchHitView, SearchMetricsView,
 };
-use crate::{view, SignedIn};
+use crate::search::MAX_SEARCH_RESULTS;
+use crate::{SignedIn, view};
 
 const MAX_SEARCH_CONTEXT: usize = 3;
 
@@ -16,6 +15,7 @@ domain! {
     metrics,
     peer_start,
     peer_find,
+    peer_copy,
     peer_reset,
 }
 
@@ -38,6 +38,19 @@ impl SessionHandler for PeerFindParams {
     type Ok = ();
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
         session.find_search_peers().await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct PeerCopyParams {
+    pub device_id: String,
+}
+
+impl SessionHandler for PeerCopyParams {
+    type Ok = ();
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.copy_search_peer(self.device_id.into()).await
     }
 }
 

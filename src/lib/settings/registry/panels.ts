@@ -221,6 +221,14 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
   ],
   search: [
     {
+      id: 'search-backup',
+      section: 'message-search',
+      targets: targets([
+        ['search-backup-export', 'settings.searchBackupExport', 'settings.searchBackupExportHint'],
+        ['search-backup-import', 'settings.searchBackupRestore', 'settings.searchBackupRestoreHint'],
+      ]),
+    },
+    {
       id: 'search-sharing-status',
       section: 'message-search',
       supported: () => preferences.searchSharing,

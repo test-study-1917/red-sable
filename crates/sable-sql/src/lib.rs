@@ -241,49 +241,131 @@ pub enum OpenError {
     Schema(i64),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error("search document {id} did not parse: {source}")]
+    Document { id: i64, source: serde_json::Error },
+    #[error("the rebuilt search index has {indexed} entries for {documents} documents")]
+    Incomplete { indexed: i64, documents: i64 },
 }
 
 #[cfg(feature = "engine")]
-impl OpenError {
-    /// Whether the file itself is at fault, so that only starting it over
-    /// helps. A busy or unreadable file is left alone.
-    #[must_use]
-    pub fn starts_over(&self) -> bool {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-
-        match self {
-            Self::Schema(_) => true,
-            Self::Sqlite(error) => matches!(
-                error.sqlite_error_code(),
-                Some(NotADatabase | DatabaseCorrupt)
-            ),
-        }
-    }
-}
-
-#[cfg(feature = "engine")]
-/// Gets a database ready for use, creating its tables when it is new.
+/// Gets a database ready for use, creating or upgrading its tables as needed.
 ///
 /// # Errors
 /// Fails when the file is not a search database, or one of another version.
 pub fn prepare(connection: &Connection, write_ahead_log: bool) -> Result<(), OpenError> {
-    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != 0 && version != SCHEMA {
-        return Err(OpenError::Schema(version));
-    }
-    if version == 0 {
-        connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
-    }
+    prepare_schema(connection)?;
     if write_ahead_log {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "journal_size_limit", LOG_BYTES)?;
     }
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "cache_size", -CACHE_KIB)?;
+    Ok(())
+}
+
+#[cfg(feature = "engine")]
+fn schema_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+#[cfg(feature = "engine")]
+fn prepare_schema(connection: &Connection) -> Result<(), OpenError> {
+    let version = schema_version(connection)?;
+    if version == SCHEMA {
+        return Ok(());
+    }
+    if !matches!(version, 0 | 1) {
+        return Err(OpenError::Schema(version));
+    }
     if version == 0 {
-        connection.execute_batch(&format!(
-            "BEGIN; {SCHEMA_SQL} PRAGMA user_version = {SCHEMA}; COMMIT;"
-        ))?;
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+    match schema_version(&transaction)? {
+        0 => {
+            let has_tables: bool =
+                transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+                    row.get(0)
+                })?;
+            if has_tables {
+                return Err(OpenError::Schema(0));
+            }
+            transaction.execute_batch(SCHEMA_SQL)?;
+            transaction.execute_batch(FTS_SQL)?;
+            transaction.execute_batch(ATTACHMENT_INDEX_SQL)?;
+        }
+        1 => migrate_v1(&transaction)?,
+        SCHEMA => return Ok(()),
+        version => return Err(OpenError::Schema(version)),
+    }
+    transaction.pragma_update(None, "user_version", SCHEMA)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+#[cfg(feature = "engine")]
+fn migrate_v1(connection: &Connection) -> Result<(), OpenError> {
+    #[derive(Deserialize)]
+    struct IndexedFields {
+        body: String,
+        has_link: bool,
+        attachments: Vec<serde::de::IgnoredAny>,
+        #[serde(default)]
+        media: Vec<serde::de::IgnoredAny>,
+    }
+
+    connection.execute_batch(
+        "ALTER TABLE doc ADD COLUMN attachment INTEGER NOT NULL DEFAULT 0;
+         DROP TRIGGER doc_deleted;
+         DROP TABLE fts_vocab;
+         DROP TABLE fts;",
+    )?;
+    connection.execute_batch(FTS_SQL)?;
+    {
+        let mut documents = connection.prepare("SELECT id, json FROM doc")?;
+        let mut rows = documents.query([])?;
+        let mut attachment = connection.prepare("UPDATE doc SET attachment = 1 WHERE id = ?1")?;
+        let mut indexed_text =
+            connection.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let json: Vec<u8> = row.get(1)?;
+            let fields: IndexedFields = serde_json::from_slice(&json)
+                .map_err(|source| OpenError::Document { id, source })?;
+            if fields.has_link || !fields.attachments.is_empty() || !fields.media.is_empty() {
+                attachment.execute([id])?;
+            }
+            indexed_text.execute((id, sable_search::matching::indexed_text(&fields.body)))?;
+        }
+    }
+    connection.execute_batch(ATTACHMENT_INDEX_SQL)?;
+    verify_index(connection)
+}
+
+#[cfg(feature = "engine")]
+/// Checks that the full-text index is readable and covers the stored documents.
+///
+/// # Errors
+/// Fails if FTS reports corruption or the rows differ.
+pub fn verify_index(connection: &Connection) -> Result<(), OpenError> {
+    connection.execute_batch("INSERT INTO fts (fts) VALUES ('integrity-check');")?;
+    let (documents, indexed): (i64, i64) = connection.query_row(
+        "SELECT (SELECT count(*) FROM doc),
+                (SELECT count(*) FROM fts)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if documents != indexed {
+        return Err(OpenError::Incomplete { indexed, documents });
+    }
+    let indexed = connection.query_row(
+        "SELECT count(*) FROM doc JOIN fts ON fts.rowid = doc.id",
+        [],
+        |row| row.get(0),
+    )?;
+    if documents != indexed {
+        return Err(OpenError::Incomplete { indexed, documents });
     }
     Ok(())
 }
@@ -308,8 +390,6 @@ const SCHEMA_SQL: &str =
                  CREATE UNIQUE INDEX doc_by_event ON doc (room_id, event_id);
                  CREATE INDEX doc_by_age ON doc (room_id, ts, event_id);
                  CREATE INDEX doc_by_ts ON doc (ts);
-                 CREATE INDEX doc_by_attachment ON doc (room_id, ts, event_id)
-                     WHERE attachment = 1;
                  CREATE TABLE classified (
                      room_id TEXT NOT NULL,
                      event_id TEXT NOT NULL,
@@ -336,7 +416,10 @@ const SCHEMA_SQL: &str =
                      event BLOB NOT NULL,
                      PRIMARY KEY (room_id, edit_id)
                  ) WITHOUT ROWID;
-                 CREATE INDEX pending_edit_by_target ON pending_edit (room_id, target_id);
+                 CREATE INDEX pending_edit_by_target ON pending_edit (room_id, target_id);";
+
+#[cfg(feature = "engine")]
+const FTS_SQL: &str = "
                  -- Terms arrive split by our tokenizer, so only white space may
                  -- separate them. The default categories also cut at marks and
                  -- symbols, which breaks Indic, Khmer, Myanmar and Lao words and
@@ -350,6 +433,10 @@ const SCHEMA_SQL: &str =
                  CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, row);
                  CREATE TRIGGER doc_deleted AFTER DELETE ON doc
                      BEGIN DELETE FROM fts WHERE rowid = old.id; END;";
+
+#[cfg(feature = "engine")]
+const ATTACHMENT_INDEX_SQL: &str =
+    "CREATE INDEX doc_by_attachment ON doc (room_id, ts, event_id) WHERE attachment = 1;";
 
 #[cfg(all(test, feature = "engine"))]
 mod tests {
@@ -435,23 +522,119 @@ mod tests {
         assert_eq!(kept[0], [vec![Value::Integer(1)]]);
     }
 
-    #[test]
-    fn only_a_file_at_fault_is_started_over() {
+    fn version_one() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection.pragma_update(None, "user_version", 1).unwrap();
-        let outdated = prepare(&connection, false).unwrap_err();
-        assert!(matches!(outdated, OpenError::Schema(1)));
-        assert!(outdated.starts_over());
+        connection
+            .execute_batch(&SCHEMA_SQL.replace("attachment INTEGER NOT NULL,", ""))
+            .unwrap();
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE fts USING fts5(
+                     text, content = '', contentless_delete = 1,
+                     tokenize = 'unicode61 remove_diacritics 0'
+                 );
+                 CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, row);
+                 CREATE TRIGGER doc_deleted AFTER DELETE ON doc
+                     BEGIN DELETE FROM fts WHERE rowid = old.id; END;
+                 INSERT INTO room VALUES ('!room:example.org', 50);
+                 INSERT INTO meta VALUES ('crawl', x'0102');
+                 INSERT INTO classified VALUES ('!room:example.org', '$attachment', 100);
+                 INSERT INTO edit VALUES ('!room:example.org', '$revision', '$attachment');
+                 INSERT INTO redacted VALUES ('!room:example.org', '$redacted');
+                 INSERT INTO pending_edit VALUES
+                     ('!room:example.org', '$target', '$pending', x'0103');
+                 INSERT INTO fts(rowid, text) VALUES(7, 'migration');",
+            )
+            .unwrap();
+        connection
+    }
 
-        let busy = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-            None,
-        );
-        assert!(!OpenError::from(busy).starts_over());
-        let foreign = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
-            None,
-        );
-        assert!(OpenError::from(foreign).starts_over());
+    #[test]
+    fn upgrading_v1_keeps_rows_and_checkpoints_and_rebuilds_search() {
+        let connection = version_one();
+        let json =
+            r#"{"body":"migration 🎉","has_link":false,"attachments":[],"media":[[null,{}]]}"#
+                .as_bytes();
+        connection
+            .execute(
+                "INSERT INTO doc VALUES (7, '!room:example.org', '$attachment', 100,
+                                         '@alice:example.org', 0, ?1)",
+                [json],
+            )
+            .unwrap();
+
+        prepare(&connection, false).unwrap();
+        prepare(&connection, false).unwrap();
+
+        let retained: (i64, Vec<u8>, i64, i64, i64, i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT floor FROM room), (SELECT value FROM meta WHERE key = 'crawl'),
+                        (SELECT count(*) FROM classified), (SELECT count(*) FROM edit),
+                        (SELECT count(*) FROM redacted), (SELECT count(*) FROM pending_edit),
+                        (SELECT attachment FROM doc)",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(retained, (50, vec![1, 2], 1, 1, 1, 1, 1));
+        assert_eq!(schema_version(&connection).unwrap(), SCHEMA);
+        let (id, bytes): (i64, Vec<u8>) = connection
+            .query_row(
+                "SELECT doc.id, doc.json FROM fts JOIN doc ON doc.id = fts.rowid
+                 WHERE fts MATCH ?1",
+                [r#""🎉""#],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(bytes, json);
+        connection.execute("DELETE FROM doc", []).unwrap();
+        let indexed: i64 = connection
+            .query_row("SELECT count(*) FROM fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(indexed, 0);
+    }
+
+    #[test]
+    fn a_failed_upgrade_rolls_back_and_can_be_retried() {
+        let connection = version_one();
+        connection
+            .execute_batch(
+                "INSERT INTO doc VALUES (7, '!room:example.org', '$attachment', 100,
+                                         '@alice:example.org', 0, x'01');",
+            )
+            .unwrap();
+        assert!(matches!(
+            prepare(&connection, false),
+            Err(OpenError::Document { id: 7, .. })
+        ));
+        assert_eq!(schema_version(&connection).unwrap(), 1);
+        let original: Vec<u8> = connection
+            .query_row(
+                "SELECT doc.json FROM fts JOIN doc ON doc.id = fts.rowid WHERE fts MATCH 'migration'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, [1]);
+        connection
+            .execute(
+                "UPDATE doc SET json = ?1",
+                [br#"{"body":"migration","has_link":false,"attachments":[]}"#.as_slice()],
+            )
+            .unwrap();
+        prepare(&connection, false).unwrap();
+        assert_eq!(schema_version(&connection).unwrap(), SCHEMA);
     }
 }

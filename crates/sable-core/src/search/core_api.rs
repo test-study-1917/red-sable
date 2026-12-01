@@ -110,28 +110,43 @@ impl SignedIn {
 
     /// Replaces the index with the account's own database, and forgets the rooms left since.
     pub(super) async fn open_search_index(&self, store_id: &str) {
+        #[cfg(target_family = "wasm")]
+        super::store_web::wait_for_port().await;
         let client = self.client();
         let session_state = self.state();
         // Opened while the stores are open, so a suspension closes it with them.
-        let store = self
+        let installed = self
             .core()
             .with_open_stores(async || {
                 let store = Store::open_account(store_id).await;
+                if store.ready()
+                    && let Err(error) = persist::migrate_legacy(&store, client, store_id).await
+                {
+                    warn!("the old search index could not be migrated: {error}");
+                }
                 let mut index = session_state.search_index.lock().await;
                 // The teardown closed the index under this lock, and nothing would close this one.
                 if self.has_ended() {
                     #[cfg(not(target_family = "wasm"))]
                     store.close().await;
-                    return None;
+                    return false;
                 }
-                index.replace_store(store.clone());
-                Some(store)
+                let stored = persist::load_crawl(&store).await;
+                let cleared = store.cleared_history_rooms().await.unwrap_or_default();
+                {
+                    let mut crawl = self.state().search_crawl.lock();
+                    crawl.restore(stored.rooms);
+                    for (room, cleared_at) in cleared {
+                        crawl.clear_history(&room, cleared_at);
+                    }
+                }
+                index.replace_store(store);
+                true
             })
             .await;
-        let Some(store) = store else {
+        if !installed {
             return;
-        };
-        persist::purge_legacy(&store, client, store_id).await;
+        }
         let index = session_state.search_index.lock().await;
         for room_id in index.rooms().await {
             if client
@@ -343,6 +358,7 @@ impl SignedIn {
         target = "sable_core::tasks",
         name = "search.index_room_search"
     )]
+    #[expect(clippy::too_many_lines, reason = "keeps subscription and live index updates together")]
     pub(super) async fn index_room_search(&self, room: &matrix_sdk::Room) {
         let client = self.client();
         use tokio::sync::broadcast::error::TryRecvError;
@@ -363,12 +379,24 @@ impl SignedIn {
         let Ok((cache, _drop_handles)) = event_cache.room(&room_id).await else {
             return;
         };
-        let Ok(events) = cache.events().await else {
+        let Ok(mut events) = cache.events().await else {
             return;
         };
         {
             let session_state = self.state();
             let index = session_state.search_index.lock().await;
+            let cleared_at = self
+                .state()
+                .search_crawl
+                .lock()
+                .history_cleared_at(&room_id);
+            if let Some(cleared_at) = cleared_at {
+                events.retain(|event| {
+                    event
+                        .timestamp()
+                        .is_some_and(|ts| u64::from(ts.0) > cleared_at)
+                });
+            }
             // Dropping the last SDK subscriber reloads the cache from storage.
             if index.has_room(&room_id).await
                 && index.unclassified(&room_id, events).await.is_empty()
@@ -385,6 +413,18 @@ impl SignedIn {
         loop {
             let session_state = self.state();
             let index = session_state.search_index.lock().await;
+            let cleared_at = self
+                .state()
+                .search_crawl
+                .lock()
+                .history_cleared_at(&room_id);
+            if let Some(cleared_at) = cleared_at {
+                events.retain(|event| {
+                    event
+                        .timestamp()
+                        .is_some_and(|ts| u64::from(ts.0) > cleared_at)
+                });
+            }
             let total = events.len();
             let fresh = index.unclassified(&room_id, events).await;
             let bans = ban::bans_in(&fresh);

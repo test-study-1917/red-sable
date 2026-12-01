@@ -139,6 +139,8 @@ pub enum RpcCode {
     },
     /// A file that is not a backup this app wrote.
     InvalidBackup,
+    SearchBackupWrongAccount,
+    SearchBackupUnverified,
     /// Not an `http` or `https` URL.
     InvalidUrl,
     /// Matrix JSON integers must fit in ±(2^53 - 1).
@@ -372,6 +374,11 @@ pub enum CoreEvent {
 
     SearchSharing {
         sharing: SearchSharingView,
+    },
+    SearchBackupRequests,
+    SearchBackupResponse {
+        backup_id: String,
+        approved: bool,
     },
 
     Notification {
@@ -824,6 +831,7 @@ pub enum SearchPeerState {
     Off,
     Idle,
     Discovering,
+    Choosing,
     /// The device with the most history is busy with another copy.
     Waiting,
     Connecting,

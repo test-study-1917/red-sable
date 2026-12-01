@@ -7,10 +7,17 @@
     "auth-session:default",
     "dialog:allow-save",
     "dialog:allow-open",
-    "fs:allow-write-file",
+    {
+      "identifier": "fs:allow-write-file",
+      "allow": [{ "path": "$DOCUMENT/sable-search-*.sable-search-backup" }]
+    },
     {
       "identifier": "fs:allow-read-file",
-      "allow": [{ "path": "$TEMP/**/*" }, { "path": "$APPCACHE/**/*" }]
+      "allow": [
+        { "path": "$TEMP/**/*" },
+        { "path": "$APPCACHE/**/*" },
+        { "path": "$DOCUMENT/sable-search-*.sable-search-backup" }
+      ]
     },
     {
       "identifier": "fs:allow-remove",

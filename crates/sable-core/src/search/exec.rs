@@ -18,6 +18,8 @@ pub(super) struct SqlError(pub(super) String);
 pub(super) type Result<T> = std::result::Result<T, SqlError>;
 
 pub(super) enum Exec {
+    #[cfg(not(target_family = "wasm"))]
+    Unavailable,
     /// `None` while the app is suspended.
     #[cfg(not(target_family = "wasm"))]
     Native(Arc<Mutex<Option<Connection>>>),
@@ -40,11 +42,16 @@ impl Exec {
     pub(super) fn ready(&self) -> bool {
         match self {
             #[cfg(not(target_family = "wasm"))]
+            Self::Unavailable => false,
+            #[cfg(not(target_family = "wasm"))]
             Self::Native(_) => true,
             #[cfg(all(test, not(target_family = "wasm")))]
             Self::Wire(..) => true,
             #[cfg(target_family = "wasm")]
-            Self::Web(database) => database.is_some() && super::store_web::attached(),
+            Self::Web(database) => database
+                .as_deref()
+                .and_then(super::store_web::database_durability)
+                .is_some(),
         }
     }
 
@@ -59,6 +66,10 @@ impl Exec {
     )]
     pub(super) async fn batch(&self, statements: Vec<Statement>) -> Result<Vec<Rows>> {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Unavailable => Err(SqlError(
+                "the account search database is unavailable".to_owned(),
+            )),
             #[cfg(all(not(target_family = "wasm"), not(test)))]
             Self::Native(connection) => {
                 let connection = connection.clone();

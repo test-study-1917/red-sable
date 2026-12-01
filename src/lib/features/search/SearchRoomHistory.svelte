@@ -27,6 +27,8 @@
     reachesLatest: () => servesRoom() && timeline.reachesLatest,
     members: () => [],
     readPage: (params) => core.rpc.timeline.historyPage(params),
+    readCache: (params) => core.rpc.timeline.historyCache(params),
+    clearCache: (params) => core.rpc.timeline.historyClear(params),
     jumpToMessage: (eventId) => {
       // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the target
       void afterOverlayPops().then(() => goto(roomSectionPath(roomList.rooms, roomId, eventId)));

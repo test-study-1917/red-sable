@@ -133,15 +133,15 @@ class SearchDatabase {
   worker = new Worker(new URL('./search-db.worker.ts', import.meta.url), { type: 'module' });
   port: MessagePort;
   #next = 1;
-  #waiting = new Map<number, (rows: unknown[][][]) => void>();
+  #waiting = new Map<number, (result: { Ok?: unknown[][][]; Err?: string }) => void>();
 
   constructor() {
     const channel = new MessageChannel();
     this.port = channel.port2;
     this.port.onmessage = ({ data }: MessageEvent<Uint8Array>) => {
       const [id, result] = unpack(data) as [number, { Ok?: unknown[][][]; Err?: string }];
-      if (result.Err) throw new Error(result.Err);
-      this.#waiting.get(id)?.(result.Ok ?? []);
+      this.#waiting.get(id)?.(result);
+      this.#waiting.delete(id);
     };
     this.worker.postMessage({ port: channel.port1 }, [channel.port1]);
   }
@@ -150,8 +150,14 @@ class SearchDatabase {
     const id = this.#next++;
     const out: number[] = [];
     pack([id, database, statements.map(([sql, params]) => [sql, params.map(value)]), false], out);
-    return new Promise((resolve) => {
-      this.#waiting.set(id, resolve);
+    return new Promise((resolve, reject) => {
+      this.#waiting.set(id, (result) => {
+        if (result.Err) {
+          reject(new Error(result.Err));
+          return;
+        }
+        resolve(result.Ok ?? []);
+      });
       const bytes = new Uint8Array(out);
       this.port.postMessage(bytes, [bytes.buffer]);
     });
@@ -187,4 +193,70 @@ test('a document written through the search worker is found again after the work
   second.stop();
 
   expect(again).toEqual([[{ Text: '$one' }]]);
+});
+
+test('the worker upgrades the original SQLite index and keeps its crawl checkpoint', async () => {
+  const database = `v1-${DATABASE}`;
+  const first = new SearchDatabase();
+  try {
+    await first.batch(database, [
+      ['DROP TRIGGER doc_deleted', []],
+      ['DROP INDEX doc_by_attachment', []],
+      ['ALTER TABLE doc DROP COLUMN attachment', []],
+      ['DROP TABLE fts_vocab', []],
+      ['DROP TABLE fts', []],
+      [
+        `CREATE VIRTUAL TABLE fts USING fts5(text, content = '', contentless_delete = 1,
+           tokenize = 'unicode61 remove_diacritics 0')`,
+        [],
+      ],
+      ['CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, row)', []],
+      [
+        'CREATE TRIGGER doc_deleted AFTER DELETE ON doc BEGIN DELETE FROM fts WHERE rowid = old.id; END',
+        [],
+      ],
+      [
+        `INSERT INTO doc VALUES (2, '!room:example.org', '$legacy', 5, '@alice:example.org', 0,
+             CAST(?1 AS BLOB))`,
+        [JSON.stringify({ body: 'needle', has_link: false, attachments: ['file'] })],
+      ],
+      ["INSERT INTO fts (rowid, text) VALUES (2, 'needle')", []],
+      ["INSERT INTO meta VALUES ('crawl', 'checkpoint')", []],
+      ['PRAGMA user_version = 1', []],
+    ]);
+  } finally {
+    first.stop();
+  }
+
+  const second = new SearchDatabase();
+  try {
+    const [hits, checkpoint] = await second.batch(database, [
+      [
+        "SELECT d.event_id, d.attachment FROM fts JOIN doc d ON d.id = fts.rowid WHERE fts MATCH 'needl'",
+        [],
+      ],
+      ["SELECT value FROM meta WHERE key = 'crawl'", []],
+    ]);
+    expect(hits).toEqual([[{ Text: '$legacy' }, { Integer: 1 }]]);
+    expect(checkpoint).toEqual([[{ Text: 'checkpoint' }]]);
+  } finally {
+    second.stop();
+  }
+});
+
+test('the worker does not replace a search index written by an unknown schema', async () => {
+  const database = `future-${DATABASE}`;
+  const first = new SearchDatabase();
+  try {
+    await first.batch(database, [['PRAGMA user_version = 42', []]]);
+  } finally {
+    first.stop();
+  }
+  const second = new SearchDatabase();
+  try {
+    await expect(second.batch(database, [])).rejects.toThrow('written by schema 42');
+    await expect(second.batch(database, [])).rejects.toThrow('written by schema 42');
+  } finally {
+    second.stop();
+  }
 });
