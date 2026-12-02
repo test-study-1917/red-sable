@@ -51,7 +51,8 @@ test('skips empty filtered pages without losing the result’s room or querying 
     cursor: first.cursor,
     filter: { query: '二期', sender: '', kind: null },
   });
-  await fireEvent.click(view.getByRole('button', { name: '!two:example.org' }));
+  expect(view.getByText('!two:example.org')).toBeInTheDocument();
+  await fireEvent.click(view.getByRole('button', { name: '跳转到消息' }));
   expect(jump).toHaveBeenCalledWith('!two:example.org', '$two');
 });
 

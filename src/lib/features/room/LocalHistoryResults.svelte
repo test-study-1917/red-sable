@@ -292,13 +292,16 @@
       {#each entries as entry (`${entry.room.id}/${entry.eventId}`)}
         <article>
           <header>
-            <button
-              class="room-link"
-              type="button"
-              onclick={() => jump(entry.room.id, entry.eventId)}>{entry.room.name}</button
-            >
+            <strong class="room-name">{entry.room.name}</strong>
             <span>{entry.senderName}</span>
             <time>{dateTime(entry.timestamp)}</time>
+            <button
+              class="jump-message"
+              type="button"
+              onclick={() => jump(entry.room.id, entry.eventId)}
+            >
+              跳转到消息
+            </button>
           </header>
           <p>{entry.body}</p>
         </article>
@@ -427,15 +430,21 @@
     white-space: pre-wrap;
   }
 
-  .room-link {
-    background: transparent;
-    border: 0;
-    color: inherit;
-    font: inherit;
-    font-weight: 700;
+  .room-name {
     overflow-wrap: anywhere;
-    padding: 0;
-    text-align: start;
+  }
+
+  .jump-message {
+    background: none;
+    border: 0;
+    color: var(--primary-main);
+    cursor: pointer;
+    font: inherit;
+    margin-inline-start: auto;
+    padding: var(--space-100) var(--space-200);
+  }
+
+  .jump-message:hover {
     text-decoration: underline;
   }
 

@@ -521,9 +521,10 @@ test.describe('phone room search', () => {
   });
 });
 
-test('touch and desktop: global search opens all-room local history and exports matches beyond the preview', async ({
+test('touch and desktop: global search opens all-room local history and exports and jumps to matches beyond the preview', async ({
   page,
   core,
+  timeline,
   installRoomCore,
 }, testInfo) => {
   await installRoomCore('ready');
@@ -536,6 +537,7 @@ test('touch and desktop: global search opens all-room local history and exports 
   } else {
     await page.goto('/search');
   }
+  const targetEvent = '$random-4:example.test';
   const localPages: RpcResult<Rpc['timeline']['historyLocal']>[] = [
     {
       items: [
@@ -557,7 +559,7 @@ test('touch and desktop: global search opens all-room local history and exports 
       items: [
         {
           room_id: '!second:example.test',
-          event_id: '$local-older:example.test',
+          event_id: targetEvent,
           body: 'Budget older',
           timestamp: 1700000000000,
           kind: 'message',
@@ -603,7 +605,9 @@ test('touch and desktop: global search opens all-room local history and exports 
     expect(content).toContain('Budget older');
     expect(content).not.toContain('Unrelated message');
     expect(content.indexOf('Budget older')).toBeLessThan(content.indexOf('Budget latest'));
-    expect(content).toContain(`${encodeURIComponent('!second:example.test')}/%24local-older`);
+    expect(content).toContain(
+      `${encodeURIComponent('!second:example.test')}/${encodeURIComponent(targetEvent)}`
+    );
   }
   expect(await core.commands()).not.toContain('timeline.history_page');
   await dialog.getByLabel('房间', { exact: true }).selectOption('!second:example.test');
@@ -613,4 +617,17 @@ test('touch and desktop: global search opens all-room local history and exports 
   await expect(dialog.getByText('Budget latest')).not.toBeVisible();
   expect(await core.commands()).toContain('timeline.history_cache');
   expect(await core.commands()).not.toContain('timeline.history_page');
+
+  await dialog.getByLabel('房间', { exact: true }).selectOption('');
+  await dialog.getByRole('button', { name: '下一页', exact: true }).click();
+  const result = dialog.getByRole('article').filter({ hasText: 'Budget older' });
+  await expect(result.getByText('Random', { exact: true })).toBeVisible();
+  await result.getByRole('button', { name: '跳转到消息', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page).toHaveURL((url) => url.searchParams.get('event') === targetEvent);
+  await expect(timeline.itemByEventId(targetEvent)).toBeInViewport();
+  await expect(timeline.itemByEventId(targetEvent)).toContainText('Random message 4');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/search(?:[?#].*)?$/);
+  await expect(dialog).not.toBeVisible();
 });
