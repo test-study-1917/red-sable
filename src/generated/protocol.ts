@@ -725,6 +725,31 @@ export type LiteralValue = boolean | number | string | RoomReference;
 
 export type LobbyAction = "join" | "knock";
 
+export type LocalHistoryCursor = {
+	timestamp: number,
+	id: number,
+};
+
+export type LocalHistoryFilter = {
+	query: string,
+	sender: string,
+	kind: RoomAttachmentKind | null,
+};
+
+/**  No attachment payloads or timeline decorations cross from the worker into the preview. */
+export type LocalHistoryItem = {
+	room_id: string,
+	event_id: string,
+	timestamp: number,
+	sender: string,
+	sender_name: string | null,
+	kind: LocalHistoryKind,
+	body: string,
+	links: string[],
+};
+
+export type LocalHistoryKind = "message" | "image" | "video" | "file";
+
 export type LoginFlowsView = {
 	password: boolean,
 	oidc: boolean,
@@ -4049,6 +4074,16 @@ export type Rpc = {
 	clear_cutoff?: number | null,
 	session_only?: boolean,
 }>;
+    historyLocal: (params: {
+	after: number | null,
+	before: number | null,
+	cursor: LocalHistoryCursor | null,
+	filter: LocalHistoryFilter,
+}) => Promise<{
+	items: LocalHistoryItem[],
+	cursor: LocalHistoryCursor | null,
+	session_only: boolean,
+}>;
     historyClear: (params: {
 	room_id: string,
 }) => Promise<null>;
@@ -4519,6 +4554,7 @@ export type RpcMethods = {
   'timeline.timestamp_to_event': Rpc['timeline']['timestampToEvent'];
   'timeline.history_page': Rpc['timeline']['historyPage'];
   'timeline.history_cache': Rpc['timeline']['historyCache'];
+  'timeline.history_local': Rpc['timeline']['historyLocal'];
   'timeline.history_clear': Rpc['timeline']['historyClear'];
   'timeline.list_threads': Rpc['timeline']['listThreads'];
   'timeline.thread_replies': Rpc['timeline']['threadReplies'];
@@ -4933,6 +4969,7 @@ export function createRpc(call: RpcCall): Rpc {
       timestampToEvent: (params) => call('timeline.timestamp_to_event', params) as ReturnType<Rpc['timeline']['timestampToEvent']>,
       historyPage: (params) => call('timeline.history_page', params) as ReturnType<Rpc['timeline']['historyPage']>,
       historyCache: (params) => call('timeline.history_cache', params) as ReturnType<Rpc['timeline']['historyCache']>,
+      historyLocal: (params) => call('timeline.history_local', params) as ReturnType<Rpc['timeline']['historyLocal']>,
       historyClear: (params) => call('timeline.history_clear', params) as ReturnType<Rpc['timeline']['historyClear']>,
       listThreads: (params) => call('timeline.list_threads', params) as ReturnType<Rpc['timeline']['listThreads']>,
       threadReplies: (params) => call('timeline.thread_replies', params) as ReturnType<Rpc['timeline']['threadReplies']>,

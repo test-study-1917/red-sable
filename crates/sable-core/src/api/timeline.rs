@@ -40,6 +40,7 @@ domain! {
     timestamp_to_event,
     history_page,
     history_cache,
+    history_local,
     history_clear,
     list_threads,
     thread_replies,
@@ -394,6 +395,28 @@ impl SessionHandler for HistoryCacheParams {
     async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
         session
             .cached_history(&self.room_id, self.after, self.before, self.cursor)
+            .await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct HistoryLocalParams {
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    after: Option<u64>,
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    before: Option<u64>,
+    cursor: Option<crate::search::history::local::LocalHistoryCursor>,
+    filter: crate::search::history::local::LocalHistoryFilter,
+}
+
+impl SessionHandler for HistoryLocalParams {
+    type Ok = crate::search::history::local::LocalHistoryOk;
+    const ENDS_WITH_SESSION: bool = true;
+
+    async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        session
+            .local_history(self.after, self.before, self.cursor, &self.filter)
             .await
     }
 }

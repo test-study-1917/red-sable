@@ -285,3 +285,103 @@ async fn export_uses_existing_peer_coverage_without_matrix_requests() {
         seen
     );
 }
+
+#[tokio::test]
+async fn local_history_walks_equal_timestamps_across_joined_rooms_without_backfill() {
+    use super::local::LocalHistoryFilter;
+    use crate::protocol::RoomAttachmentKind;
+    use crate::search::tests::document;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let first = room_id!("!one:example.org");
+    let second = room_id!("!two:example.org");
+    for room in [first, second] {
+        server.sync_joined_room(&client, room).await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+    let store = open_search_store(&session, dir.path()).await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"/rooms/[^/]+/messages$"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(server.server())
+        .await;
+    for (room, seed) in [
+        (first, "first"),
+        (second, "second"),
+        (room_id!("!gone:example.org"), "gone"),
+    ] {
+        let mut tx = store.room(room).await.unwrap();
+        tx.upsert(&document(
+            seed,
+            "这份预算盘点 https://example.org/report",
+            "@alice:example.org",
+            42,
+            None,
+            vec![],
+        ))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // A full page of non-matches at exactly the same time must not hide the matching tail.
+    let mut tx = store.room(second).await.unwrap();
+    for i in 0..super::HISTORY_BATCH {
+        tx.upsert(&document(
+            &format!("other-{i}"),
+            "other",
+            "@bob:example.org",
+            42,
+            None,
+            vec![],
+        ))
+        .await
+        .unwrap();
+    }
+    tx.upsert(&document(
+        "out-of-range",
+        "预算 https://example.org",
+        "@alice:example.org",
+        43,
+        None,
+        vec![],
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let filter = LocalHistoryFilter {
+        query: "预算".into(),
+        sender: "ALICE".into(),
+        kind: Some(RoomAttachmentKind::Link),
+    };
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    assert!(page.cursor.is_some());
+    let next = session
+        .local_history(Some(42), Some(42), page.cursor, &filter)
+        .await
+        .unwrap();
+    assert!(next.cursor.is_none());
+    assert_eq!(
+        next.items
+            .iter()
+            .map(|item| (item.room_id.as_str(), item.event_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(second.as_str(), "$second"), (first.as_str(), "$first")]
+    );
+    let images = LocalHistoryFilter {
+        kind: Some(RoomAttachmentKind::Media),
+        ..filter
+    };
+    let page = session
+        .local_history(Some(43), Some(43), None, &images)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty() && page.cursor.is_none());
+}

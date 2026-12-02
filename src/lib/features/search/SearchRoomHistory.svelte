@@ -13,11 +13,24 @@
     type RoomHistoryExportContext,
   } from '../room/room-history-export-context.js';
 
-  let { roomId }: { roomId: string } = $props();
+  let { initialRoomId }: { initialRoomId?: string } = $props();
   const core = useCoreClient();
   const roomList = useRoomList();
+  let selectedRoomId = $state<string>();
+  const roomId = $derived(selectedRoomId ?? initialRoomId ?? '');
+  const rooms = $derived(
+    roomList.rooms
+      .filter((room) => room.state === 'joined' && room.room_kind !== 'space')
+      .map((room) => ({ id: room.room_id, name: roomList.labelFor(room.room_id) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  );
   const timeline = activeRoomTimeline(core).timeline;
   const servesRoom = () => timeline.serves(roomId, preferences.showHiddenEvents);
+
+  function jump(room: string, event: string): void {
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the target
+    void afterOverlayPops().then(() => goto(roomSectionPath(roomList.rooms, room, event)));
+  }
 
   setContext(HISTORY_EXPORT_CONTEXT, {
     roomId: () => roomId,
@@ -29,11 +42,17 @@
     readPage: (params) => core.rpc.timeline.historyPage(params),
     readCache: (params) => core.rpc.timeline.historyCache(params),
     clearCache: (params) => core.rpc.timeline.historyClear(params),
-    jumpToMessage: (eventId) => {
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the target
-      void afterOverlayPops().then(() => goto(roomSectionPath(roomList.rooms, roomId, eventId)));
-    },
+    jumpToMessage: (eventId) => jump(roomId, eventId),
   } satisfies RoomHistoryExportContext);
 </script>
 
-<RoomHistoryExportTools browserBack />
+<RoomHistoryExportTools
+  browserBack
+  scope={{
+    rooms,
+    selectRoom: (id) => (selectedRoomId = id),
+    readLocal: (params) => core.rpc.timeline.historyLocal(params),
+    roomName: (id) => roomList.labelFor(id),
+    jump,
+  }}
+/>

@@ -85,6 +85,7 @@ declare global {
     __e2eTimelineSubscriptions: number[];
     __e2eTimelineFocus: TimelineFocusView[];
     __e2eRoomAttachments?: RpcResult<Rpc['rooms']['attachments']>['items'];
+    __e2eLocalHistoryPages?: RpcResult<Rpc['timeline']['historyLocal']>[];
     __e2eHistoryPages?: RpcResult<Rpc['timeline']['historyPage']>[];
     __e2eHistoryPageDelayMs?: number;
     __e2ePaginationDirections: string[];
@@ -1828,7 +1829,21 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         });
       },
       'timeline.events': () => [],
-      'timeline.history_cache': () => ({ items: [], cursor: null, has_undecryptable_events: false }),
+      'timeline.history_cache': () => ({
+        items: [],
+        cursor: null,
+        has_undecryptable_events: false,
+      }),
+      'timeline.history_local': (params) => {
+        const page = window.__e2eLocalHistoryPages?.[params.cursor ? 1 : 0];
+        if (!page) return { items: [], cursor: null, session_only: false };
+        return {
+          ...page,
+          items: page.items.filter((item) =>
+            item.body.toLowerCase().includes(params.filter.query.toLowerCase())
+          ),
+        };
+      },
       'timeline.history_clear': () => null,
       'timeline.history_page': () =>
         window.__e2eHistoryPages?.shift() ?? {

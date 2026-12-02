@@ -18,6 +18,8 @@
     HISTORY_EXPORT_CONTEXT,
     type RoomHistoryExportContext,
   } from './room-history-export-context.js';
+  import type { Rpc } from '#src/generated/protocol';
+  import LocalHistoryResults from './LocalHistoryResults.svelte';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
     createHistoryText,
@@ -35,7 +37,15 @@
     type HistoryFilter,
   } from './room-history-export.js';
 
-  let { browserBack = false }: { browserBack?: boolean } = $props();
+  interface ScopePicker {
+    rooms: { id: string; name: string }[];
+    selectRoom: (id: string) => void;
+    readLocal: Rpc['timeline']['historyLocal'];
+    roomName: (id: string) => string;
+    jump: (roomId: string, eventId: string) => void;
+  }
+
+  let { browserBack = false, scope }: { browserBack?: boolean; scope?: ScopePicker } = $props();
   const compactDates = new MediaQuery('(width <= 36rem)');
   const filtersId = $props.id();
   let filtersExpanded = $state(false);
@@ -44,6 +54,7 @@
   // Only the launcher takes space in the search header. The dialog opens in
   // the browser top layer, outside the search layout.
   const source = getContext<RoomHistoryExportContext | undefined>(HISTORY_EXPORT_CONTEXT);
+  const allRooms = $derived(Boolean(scope && !source?.roomId()));
   let loadedCache = new HistoryExportCache();
   let loadedRecords = $state.raw<readonly ExportedMessage[]>([]);
   let queryRecords = $state.raw<readonly ExportedMessage[]>([]);
@@ -219,7 +230,7 @@
   let canExport = $derived(result !== 'reading' && !cachedQueryReading && matching.length > 0);
 
   $effect(() => {
-    if (!source) return;
+    if (!source || allRooms) return;
     loadedRecords = loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
   });
 
@@ -236,7 +247,7 @@
     historyOpen = true;
     await tick();
     if (messageArea) messageArea.scrollTop = messageArea.scrollHeight;
-    if (!source || result === 'pending' || serial !== requestId) return;
+    if (!source || allRooms || result === 'pending' || serial !== requestId) return;
     if (result === 'loaded') {
       loadedCursor = null;
       loadedCache = new HistoryExportCache();
@@ -269,6 +280,39 @@
     } finally {
       if (serial === requestId) cachedQueryReading = false;
     }
+  }
+
+  async function changeRoom(roomId: string): Promise<void> {
+    if (!scope || !source || source.roomId() === roomId) return;
+    const serial = ++requestId;
+    flushQuery = undefined;
+    closeFilterOptions();
+    filtersExpanded = false;
+    formatMenuOpen = false;
+    confirmClear = false;
+    clearing = false;
+    feedback = '';
+    clearCutoff = null;
+    loadedCursor = null;
+    sessionOnlyCache = false;
+    hasUndecryptableEvents = false;
+    loadedCacheReading = false;
+    cachedQueryReading = false;
+    loadedCache = new HistoryExportCache();
+    loadedPreviews.clear();
+    queryPreviews.clear();
+    queryRecords = [];
+    Object.assign(filters, { query: '', senderId: '', category: 'all', after: '', before: '' });
+    result = 'loaded';
+    visibleCount = 100;
+    scope.selectRoom(roomId);
+    loadedRecords = roomId
+      ? loadedCache.collect(currentHistoryItems(), nameMap(source.members()))
+      : [];
+    if (!roomId) return;
+    await loadCachedWindow(serial);
+    await tick();
+    if (serial === requestId && messageArea) messageArea.scrollTop = messageArea.scrollHeight;
   }
 
   async function loadCachedWindow(serial: number): Promise<void> {
@@ -638,287 +682,316 @@
       <header class="dialog-header">
         <div class="dialog-heading">
           <h2 id="history-dialog-title">聊天记录</h2>
-          <span class="room-name">{source.roomName()}</span>
+          {#if scope}
+            <select
+              class="scope-select"
+              aria-label="房间"
+              value={source.roomId()}
+              disabled={clearing}
+              onchange={(event) => void changeRoom(event.currentTarget.value)}
+            >
+              <option value="">全部房间</option>
+              {#each scope.rooms as room (room.id)}
+                <option value={room.id}>{room.name}</option>
+              {/each}
+            </select>
+          {:else}
+            <span class="room-name">{source.roomName()}</span>
+          {/if}
         </div>
         <button type="button" class="close-button" aria-label="关闭聊天记录" onclick={closeHistory}
           >×</button
         >
       </header>
 
-      <div>
-        {#if compactDates.current}
-          <button
-            bind:this={filterSummary}
-            class="filter-summary"
-            type="button"
-            aria-controls={filtersId}
-            aria-expanded={filtersExpanded}
-            aria-label={`日期与筛选：${dateSummary}`}
-            onclick={() => (filtersExpanded = !filtersExpanded)}
-          >
-            <span>{dateSummary}</span>
-            <span class="summary-toggle">
-              筛选
-              <span class="summary-chevron" class:expanded={filtersExpanded} aria-hidden="true">
-                <CaretDownIcon size={16} />
-              </span>
-            </span>
-          </button>
-          <div class="compact-date-actions">
-            {@render datePresets()}
-            {#if filtersExpanded}
-              {@render queryAction()}
-            {/if}
-          </div>
+      {#if allRooms && scope}
+        {#if historyOpen}
+          <LocalHistoryResults
+            readPage={scope.readLocal}
+            roomName={scope.roomName}
+            jump={(roomId, eventId) => {
+              closeHistory();
+              scope?.jump(roomId, eventId);
+            }}
+          />
         {/if}
-        <div class="dialog-filters" class:collapsed={filtersCollapsed}>
-          <div class="filter-fields" id={filtersId} hidden={filtersCollapsed}>
-            {#if !filtersCollapsed}
-              <div class="date-controls">
-                {#if !compactDates.current}
-                  {@render datePresets()}
-                {/if}
-                <div class="date-filters">
-                  <RoomHistoryDateTimePicker
-                    label="开始时间"
-                    value={filters.after}
-                    onChange={(next) => selectDates(next, filters.before)}
-                  />
-                  <RoomHistoryDateTimePicker
-                    label="结束时间"
-                    value={filters.before}
-                    onChange={(next) => selectDates(filters.after, next)}
-                    alignEnd
-                    upperBound
-                  />
-                  {#if !compactDates.current}
-                    {@render queryAction()}
-                  {/if}
-                </div>
-              </div>
-              <div class="search-filters">
-                <label
-                  >搜索聊天记录
-                  <input
-                    type="search"
-                    placeholder="搜索发送者或消息内容"
-                    bind:value={filters.query}
-                  />
-                </label>
-                <label>
-                  发送者
-                  {#if compactDates.current && dialog}
-                    <Select
-                      aria-label="发送者"
-                      items={senderOptions}
-                      bind:value={filters.senderId}
-                      bind:dropdownOpen={senderOptionsOpen}
-                      portalTo={dialog}
-                    />
-                  {:else}
-                    <select bind:value={filters.senderId}>
-                      {#each senderOptions as sender (sender.value)}
-                        <option value={sender.value}>{sender.label}</option>
-                      {/each}
-                    </select>
-                  {/if}
-                </label>
-                <label>
-                  消息类型
-                  {#if compactDates.current && dialog}
-                    <Select
-                      aria-label="消息类型"
-                      items={types}
-                      bind:value={filters.category}
-                      bind:dropdownOpen={typeOptionsOpen}
-                      portalTo={dialog}
-                    />
-                  {:else}
-                    <select bind:value={filters.category}>
-                      {#each types as type (type.value)}
-                        <option value={type.value}>{type.label}</option>
-                      {/each}
-                    </select>
-                  {/if}
-                </label>
-              </div>
-            {/if}
-          </div>
-          <div
-            class="history-feedback"
-            class:compact-status={filtersCollapsed && showCollapsedStatus}
-          >
-            <div
-              class="history-stat"
-              class:screen-reader-only={filtersCollapsed && !showCollapsedStatus}
-              role="status"
+      {:else}
+        <div>
+          {#if compactDates.current}
+            <button
+              bind:this={filterSummary}
+              class="filter-summary"
+              type="button"
+              aria-controls={filtersId}
+              aria-expanded={filtersExpanded}
+              aria-label={`日期与筛选：${dateSummary}`}
+              onclick={() => (filtersExpanded = !filtersExpanded)}
             >
-              {#if cachedQueryReading || loadedCacheReading}
-                正在读取本地缓存
-              {:else if result === 'pending'}
-                查询后显示所选时段的记录
-              {:else if result === 'reading'}
-                正在读取历史 · 已读取 {records.length} 条
-              {:else if result === 'partial'}
-                {historyGaps} · 符合筛选条件 {matching.length} 条
-              {:else if result === 'complete'}
-                查询完成 · {hasUndecryptableEvents ? '可读' : '共'}
-                {records.length} 条{matching.length === records.length
-                  ? ''
-                  : ` · 符合筛选条件 ${matching.length} 条`}
-              {:else}
-                已载入 {records.length} 条 · 符合筛选条件 {matching.length} 条{historyGaps
-                  ? ` · ${historyGaps}`
-                  : ''}
+              <span>{dateSummary}</span>
+              <span class="summary-toggle">
+                筛选
+                <span class="summary-chevron" class:expanded={filtersExpanded} aria-hidden="true">
+                  <CaretDownIcon size={16} />
+                </span>
+              </span>
+            </button>
+            <div class="compact-date-actions">
+              {@render datePresets()}
+              {#if filtersExpanded}
+                {@render queryAction()}
               {/if}
-              {hasUndecryptableEvents ? ` · ${L.undecryptableEvents}` : ''}
-              {sessionOnlyCache ? ' · 缓存仅在当前会话内保留' : ''}
             </div>
-            {#if filtersCollapsed && result === 'reading'}
-              <button class="action compact-stop" type="button" onclick={stopReading}
-                >停止读取</button
+          {/if}
+          <div class="dialog-filters" class:collapsed={filtersCollapsed}>
+            <div class="filter-fields" id={filtersId} hidden={filtersCollapsed}>
+              {#if !filtersCollapsed}
+                <div class="date-controls">
+                  {#if !compactDates.current}
+                    {@render datePresets()}
+                  {/if}
+                  <div class="date-filters">
+                    <RoomHistoryDateTimePicker
+                      label="开始时间"
+                      value={filters.after}
+                      onChange={(next) => selectDates(next, filters.before)}
+                    />
+                    <RoomHistoryDateTimePicker
+                      label="结束时间"
+                      value={filters.before}
+                      onChange={(next) => selectDates(filters.after, next)}
+                      alignEnd
+                      upperBound
+                    />
+                    {#if !compactDates.current}
+                      {@render queryAction()}
+                    {/if}
+                  </div>
+                </div>
+                <div class="search-filters">
+                  <label
+                    >搜索聊天记录
+                    <input
+                      type="search"
+                      placeholder="搜索发送者或消息内容"
+                      bind:value={filters.query}
+                    />
+                  </label>
+                  <label>
+                    发送者
+                    {#if compactDates.current && dialog}
+                      <Select
+                        aria-label="发送者"
+                        items={senderOptions}
+                        bind:value={filters.senderId}
+                        bind:dropdownOpen={senderOptionsOpen}
+                        portalTo={dialog}
+                      />
+                    {:else}
+                      <select bind:value={filters.senderId}>
+                        {#each senderOptions as sender (sender.value)}
+                          <option value={sender.value}>{sender.label}</option>
+                        {/each}
+                      </select>
+                    {/if}
+                  </label>
+                  <label>
+                    消息类型
+                    {#if compactDates.current && dialog}
+                      <Select
+                        aria-label="消息类型"
+                        items={types}
+                        bind:value={filters.category}
+                        bind:dropdownOpen={typeOptionsOpen}
+                        portalTo={dialog}
+                      />
+                    {:else}
+                      <select bind:value={filters.category}>
+                        {#each types as type (type.value)}
+                          <option value={type.value}>{type.label}</option>
+                        {/each}
+                      </select>
+                    {/if}
+                  </label>
+                </div>
+              {/if}
+            </div>
+            <div
+              class="history-feedback"
+              class:compact-status={filtersCollapsed && showCollapsedStatus}
+            >
+              <div
+                class="history-stat"
+                class:screen-reader-only={filtersCollapsed && !showCollapsedStatus}
+                role="status"
               >
-            {/if}
+                {#if cachedQueryReading || loadedCacheReading}
+                  正在读取本地缓存
+                {:else if result === 'pending'}
+                  查询后显示所选时段的记录
+                {:else if result === 'reading'}
+                  正在读取历史 · 已读取 {records.length} 条
+                {:else if result === 'partial'}
+                  {historyGaps} · 符合筛选条件 {matching.length} 条
+                {:else if result === 'complete'}
+                  查询完成 · {hasUndecryptableEvents ? '可读' : '共'}
+                  {records.length} 条{matching.length === records.length
+                    ? ''
+                    : ` · 符合筛选条件 ${matching.length} 条`}
+                {:else}
+                  已载入 {records.length} 条 · 符合筛选条件 {matching.length} 条{historyGaps
+                    ? ` · ${historyGaps}`
+                    : ''}
+                {/if}
+                {hasUndecryptableEvents ? ` · ${L.undecryptableEvents}` : ''}
+                {sessionOnlyCache ? ' · 缓存仅在当前会话内保留' : ''}
+              </div>
+              {#if filtersCollapsed && result === 'reading'}
+                <button class="action compact-stop" type="button" onclick={stopReading}
+                  >停止读取</button
+                >
+              {/if}
+            </div>
           </div>
         </div>
-      </div>
 
-      <section
-        class="message-area"
-        bind:this={messageArea}
-        onscroll={() => void revealEarlierMessages()}
-        aria-label="聊天记录列表"
-      >
-        {#if result === 'loaded' && loadedCursor}
-          <button
-            class="action"
-            type="button"
-            disabled={loadedCacheReading}
-            onclick={() => void revealEarlierMessages(true)}
-          >
-            显示更多本地缓存
-          </button>
-        {/if}
-        {#if matching.length === 0}
-          {#if result !== 'pending' && result !== 'reading'}
-            <div class="empty-history">
-              {result === 'partial' && records.length === 0
-                ? '尚未读取到记录，可重新查询。'
-                : hasUndecryptableEvents
-                  ? '当前筛选条件下没有可显示的聊天记录。'
-                  : '当前筛选条件下没有聊天记录。'}
-            </div>
-          {/if}
-        {:else}
-          {#if matching.length > visibleMessages.length}
-            <div class="history-scroll-hint">
-              {matching.length - visibleMessages.length} 条较早记录，向上滚动即可查看
-            </div>
-          {/if}
-          {#each visibleMessages as item (item.eventId)}
-            <article class="history-message">
-              <div class="message-heading">
-                <strong title={item.senderId}>{item.senderName}</strong>
-                <div class="message-actions">
-                  <time>{dateTime(item.timestamp)}</time>
-                  <button
-                    type="button"
-                    class="jump-message"
-                    onclick={() => previewOriginal(item.eventId, false)}
-                  >
-                    跳转到消息
-                  </button>
-                </div>
-              </div>
-              {#if item.category === 'image' || item.category === 'video'}
-                <button
-                  type="button"
-                  class="media-preview"
-                  onclick={() => previewOriginal(item.eventId, true)}
-                  aria-label={item.category === 'image' ? L.previewImage : L.previewVideo}
-                >
-                  <span class="preview-icon" aria-hidden="true"
-                    >{item.category === 'image' ? '\u25a3' : '\u25b6'}</span
-                  >
-                  <span class="preview-description">
-                    <strong>{item.category === 'image' ? L.previewImage : L.previewVideo}</strong>
-                    <span class="preview-name">{item.body}</span>
-                    <small>{L.previewHint}</small>
-                  </span>
-                </button>
-              {:else if item.category === 'file'}
-                <button
-                  type="button"
-                  class="media-preview file-preview"
-                  onclick={() => previewOriginal(item.eventId, false)}
-                >
-                  <span class="preview-icon" aria-hidden="true">▤</span>
-                  <span class="preview-description"
-                    ><strong>{L.viewFile}</strong><span class="preview-name">{item.body}</span
-                    ></span
-                  >
-                </button>
-              {:else}
-                <div class="message-content">{item.body}</div>
-              {/if}
-              {#if item.links.length}
-                <div class="link-cards">
-                  {#each item.links as link (link)}
-                    <a
-                      href={link}
-                      target="_blank"
-                      rel="external noopener noreferrer"
-                      class="link-preview"
-                      title={link}
-                    >
-                      <span class="link-icon" aria-hidden="true">↗</span>
-                      <span><strong>{L.openLink}</strong><small>{link}</small></span>
-                    </a>
-                  {/each}
-                </div>
-              {/if}
-            </article>
-          {/each}
-        {/if}
-      </section>
-
-      <footer class="dialog-footer">
-        <div class="feedback-line" role="status">{feedback}</div>
-        <div class="dialog-actions">
-          {#if confirmClear}
-            <button class="action" type="button" onclick={() => (confirmClear = false)}>取消</button
-            >
-            <button class="action" type="button" onclick={() => void clearHistory()}
-              >确认清除本房间的历史和搜索缓存</button
-            >
-          {:else}
+        <section
+          class="message-area"
+          bind:this={messageArea}
+          onscroll={() => void revealEarlierMessages()}
+          aria-label="聊天记录列表"
+        >
+          {#if result === 'loaded' && loadedCursor}
             <button
               class="action"
               type="button"
-              disabled={clearing || result === 'reading'}
-              onclick={() => (confirmClear = true)}
+              disabled={loadedCacheReading}
+              onclick={() => void revealEarlierMessages(true)}
             >
-              清除缓存
+              显示更多本地缓存
             </button>
           {/if}
-          <div class="format-menu-wrap">
-            <button
-              class="action primary"
-              type="button"
-              disabled={!canExport}
-              aria-expanded={formatMenuOpen && canExport}
-              onclick={() => (formatMenuOpen = !formatMenuOpen)}>{exportLabel} ▾</button
-            >
-            {#if formatMenuOpen && canExport}
-              <div class="format-menu" role="group" aria-label="导出格式">
-                <button type="button" onclick={() => exportHistory('txt')}>TXT (.txt)</button>
-                <button type="button" onclick={() => exportHistory('md')}>Markdown (.md)</button>
-                <button type="button" onclick={() => exportHistory('html')}>HTML (.html)</button>
+          {#if matching.length === 0}
+            {#if result !== 'pending' && result !== 'reading'}
+              <div class="empty-history">
+                {result === 'partial' && records.length === 0
+                  ? '尚未读取到记录，可重新查询。'
+                  : hasUndecryptableEvents
+                    ? '当前筛选条件下没有可显示的聊天记录。'
+                    : '当前筛选条件下没有聊天记录。'}
               </div>
             {/if}
+          {:else}
+            {#if matching.length > visibleMessages.length}
+              <div class="history-scroll-hint">
+                {matching.length - visibleMessages.length} 条较早记录，向上滚动即可查看
+              </div>
+            {/if}
+            {#each visibleMessages as item (item.eventId)}
+              <article class="history-message">
+                <div class="message-heading">
+                  <strong title={item.senderId}>{item.senderName}</strong>
+                  <div class="message-actions">
+                    <time>{dateTime(item.timestamp)}</time>
+                    <button
+                      type="button"
+                      class="jump-message"
+                      onclick={() => previewOriginal(item.eventId, false)}
+                    >
+                      跳转到消息
+                    </button>
+                  </div>
+                </div>
+                {#if item.category === 'image' || item.category === 'video'}
+                  <button
+                    type="button"
+                    class="media-preview"
+                    onclick={() => previewOriginal(item.eventId, true)}
+                    aria-label={item.category === 'image' ? L.previewImage : L.previewVideo}
+                  >
+                    <span class="preview-icon" aria-hidden="true"
+                      >{item.category === 'image' ? '\u25a3' : '\u25b6'}</span
+                    >
+                    <span class="preview-description">
+                      <strong>{item.category === 'image' ? L.previewImage : L.previewVideo}</strong>
+                      <span class="preview-name">{item.body}</span>
+                      <small>{L.previewHint}</small>
+                    </span>
+                  </button>
+                {:else if item.category === 'file'}
+                  <button
+                    type="button"
+                    class="media-preview file-preview"
+                    onclick={() => previewOriginal(item.eventId, false)}
+                  >
+                    <span class="preview-icon" aria-hidden="true">▤</span>
+                    <span class="preview-description"
+                      ><strong>{L.viewFile}</strong><span class="preview-name">{item.body}</span
+                      ></span
+                    >
+                  </button>
+                {:else}
+                  <div class="message-content">{item.body}</div>
+                {/if}
+                {#if item.links.length}
+                  <div class="link-cards">
+                    {#each item.links as link (link)}
+                      <a
+                        href={link}
+                        target="_blank"
+                        rel="external noopener noreferrer"
+                        class="link-preview"
+                        title={link}
+                      >
+                        <span class="link-icon" aria-hidden="true">↗</span>
+                        <span><strong>{L.openLink}</strong><small>{link}</small></span>
+                      </a>
+                    {/each}
+                  </div>
+                {/if}
+              </article>
+            {/each}
+          {/if}
+        </section>
+
+        <footer class="dialog-footer">
+          <div class="feedback-line" role="status">{feedback}</div>
+          <div class="dialog-actions">
+            {#if confirmClear}
+              <button class="action" type="button" onclick={() => (confirmClear = false)}
+                >取消</button
+              >
+              <button class="action" type="button" onclick={() => void clearHistory()}
+                >确认清除本房间的历史和搜索缓存</button
+              >
+            {:else}
+              <button
+                class="action"
+                type="button"
+                disabled={clearing || result === 'reading'}
+                onclick={() => (confirmClear = true)}
+              >
+                清除缓存
+              </button>
+            {/if}
+            <div class="format-menu-wrap">
+              <button
+                class="action primary"
+                type="button"
+                disabled={!canExport}
+                aria-expanded={formatMenuOpen && canExport}
+                onclick={() => (formatMenuOpen = !formatMenuOpen)}>{exportLabel} ▾</button
+              >
+              {#if formatMenuOpen && canExport}
+                <div class="format-menu" role="group" aria-label="导出格式">
+                  <button type="button" onclick={() => exportHistory('txt')}>TXT (.txt)</button>
+                  <button type="button" onclick={() => exportHistory('md')}>Markdown (.md)</button>
+                  <button type="button" onclick={() => exportHistory('html')}>HTML (.html)</button>
+                </div>
+              {/if}
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      {/if}
     </div>
   </dialog>
 {/if}
@@ -1020,9 +1093,34 @@
   }
 
   .dialog-heading h2 {
+    flex-shrink: 0;
     font-size: var(--font-size-body);
     font-weight: 700;
     margin: 0;
+  }
+
+  .dialog-heading:has(.scope-select) {
+    align-items: center;
+    display: flex;
+  }
+
+  .scope-select {
+    background: var(--surface-container);
+    border: var(--border-width) solid var(--surface-container-line);
+    border-radius: var(--radius);
+    color: inherit;
+    font: inherit;
+    height: 2rem;
+    max-width: min(58vw, 26rem);
+    min-width: 0;
+    padding: var(--space-100) var(--space-200);
+    text-overflow: ellipsis;
+  }
+
+  @media (pointer: coarse) {
+    .scope-select {
+      height: var(--control-height-touch);
+    }
   }
 
   .room-name {
