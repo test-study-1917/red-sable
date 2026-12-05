@@ -813,6 +813,7 @@ impl SignedIn {
         let timeline_subscribe_started = Instant::now();
         let (items, stream) = timeline.subscribe().await;
         tracing::debug!(room = %room_id, elapsed_ms = timeline_subscribe_started.elapsed().as_millis(), "subscribe_timeline: timeline stream subscribed");
+        let queue_started = Instant::now();
         let (echoes, queue_updates) = match room.send_queue().subscribe().await {
             Ok((echoes, updates)) => (echoes, Some(updates)),
             Err(error) => {
@@ -820,9 +821,12 @@ impl SignedIn {
                 (Vec::new(), None)
             }
         };
+        tracing::debug!(room = %room_id, elapsed_ms = queue_started.elapsed().as_millis(), echo_count = echoes.len(), "subscribe_timeline: send queue subscribed");
         let local_content = view::LocalContent::new(&echoes);
         let stream_content = view::LocalContent::new(&echoes);
+        let pagination_started = Instant::now();
         let pagination = timeline.live_back_pagination_status().await;
+        tracing::debug!(room = %room_id, elapsed_ms = pagination_started.elapsed().as_millis(), "subscribe_timeline: pagination status loaded");
         let own_user_id = self.client().user_id().map(ToOwned::to_owned);
         let snapshot_started = Instant::now();
         let items = snapshot_items(
@@ -834,12 +838,14 @@ impl SignedIn {
         )
         .await;
         tracing::debug!(room = %room_id, item_count = items.len(), elapsed_ms = snapshot_started.elapsed().as_millis(), "subscribe_timeline: snapshot built");
+        let metadata_started = Instant::now();
         let encrypted = room.encryption_state().is_encrypted();
         let stored_bridge = encrypted && core.stored_bridge(&room).await;
         if stored_bridge {
             overlay.lock().set_bridged();
         }
         let (bans, redactors) = BanRedaction::in_room(&room).await;
+        tracing::debug!(room = %room_id, elapsed_ms = metadata_started.elapsed().as_millis(), "subscribe_timeline: room metadata loaded");
         overlay.lock().seed_ban_redactions(bans, redactors);
         // Seeded before the stream starts, so its diffs apply to this snapshot.
         let items = overlay.lock().reset(items);
@@ -872,6 +878,7 @@ impl SignedIn {
                 ),
             )
         });
+        let aggregation_started = Instant::now();
         let (aggregations, aggregation_task) = self
             .watch_aggregations(
                 subscription,
@@ -880,6 +887,7 @@ impl SignedIn {
                 AggregationScope::of(&focus),
             )
             .await;
+        tracing::debug!(room = %room_id, elapsed_ms = aggregation_started.elapsed().as_millis(), "subscribe_timeline: aggregations watched");
 
         let threads_task = self.watch_threads(&room_id);
         let bridge_task = (encrypted && !stored_bridge).then(|| self.watch_bridge(&room));
