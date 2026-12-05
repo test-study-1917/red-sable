@@ -791,20 +791,27 @@ impl SignedIn {
             hidden_events,
         }: SubscribeParams,
     ) -> Result<SubscribeOk, RpcError> {
+        let subscribe_started = Instant::now();
         let core = self.core();
         core.wait_for_stores().await;
         let subscription = core.allocate_subscription();
         let room = self.room(&room_id)?;
+        let timeline_started = Instant::now();
         let timeline = self
             .open_timeline(&room, &room_id, &focus, hidden_events)
             .await?;
+        tracing::debug!(room = %room_id, elapsed_ms = timeline_started.elapsed().as_millis(), "subscribe_timeline: timeline opened");
         fill_sender_profiles(&room, &timeline);
         let overlay = core.new_overlay();
 
+        let register_started = Instant::now();
         let _subscribed = self
             .register_timeline(subscription, &room, &focus, &timeline, &overlay)
             .await?;
+        tracing::debug!(room = %room_id, elapsed_ms = register_started.elapsed().as_millis(), "subscribe_timeline: registered");
+        let timeline_subscribe_started = Instant::now();
         let (items, stream) = timeline.subscribe().await;
+        tracing::debug!(room = %room_id, elapsed_ms = timeline_subscribe_started.elapsed().as_millis(), "subscribe_timeline: timeline stream subscribed");
         let (echoes, queue_updates) = match room.send_queue().subscribe().await {
             Ok((echoes, updates)) => (echoes, Some(updates)),
             Err(error) => {
@@ -816,6 +823,7 @@ impl SignedIn {
         let stream_content = view::LocalContent::new(&echoes);
         let pagination = timeline.live_back_pagination_status().await;
         let own_user_id = self.client().user_id().map(ToOwned::to_owned);
+        let snapshot_started = Instant::now();
         let items = snapshot_items(
             &room,
             &timeline,
@@ -824,6 +832,7 @@ impl SignedIn {
             &local_content,
         )
         .await;
+        tracing::debug!(room = %room_id, item_count = items.len(), elapsed_ms = snapshot_started.elapsed().as_millis(), "subscribe_timeline: snapshot built");
         let encrypted = room.encryption_state().is_encrypted();
         let stored_bridge = encrypted && core.stored_bridge(&room).await;
         if stored_bridge {
@@ -889,6 +898,7 @@ impl SignedIn {
             core.emit(timeline_pagination_event(subscription, status));
         }
 
+        tracing::debug!(room = %room_id, elapsed_ms = subscribe_started.elapsed().as_millis(), "subscribe_timeline: finished");
         Ok(SubscribeOk {
             subscription,
             items,
@@ -971,10 +981,11 @@ impl SignedIn {
         let room_id = &room.room_id().to_owned();
         // The SDK replaces its explicit-room set wholesale. Register before
         // computing the union so concurrent live subscriptions see each other.
+        let lock_wait_started = Instant::now();
         tracing::debug!(%room_id, "subscribe_timeline: waiting for room_subscriptions");
         let session_state = self.state();
         let mut subscribed = session_state.room_subscriptions.clone().lock_owned().await;
-        tracing::debug!(%room_id, "subscribe_timeline: holding room_subscriptions");
+        tracing::debug!(room = %room_id, wait_ms = lock_wait_started.elapsed().as_millis(), "subscribe_timeline: holding room_subscriptions");
         if self.has_ended() {
             return Err(RpcCode::NotLoggedIn.into());
         }
@@ -998,12 +1009,13 @@ impl SignedIn {
                 },
             },
         );
+        let sync_started = Instant::now();
         if let Err(error) = self.sync_timeline_rooms_locked(&mut subscribed).await {
             let removed = session_state.subscriptions.lock().remove(&subscription);
             drop(removed);
             return Err(error);
         }
-        tracing::debug!(%room_id, "subscribe_timeline: subscriptions synced");
+        tracing::debug!(room = %room_id, elapsed_ms = sync_started.elapsed().as_millis(), "subscribe_timeline: subscriptions synced");
         Ok(subscribed)
     }
 
