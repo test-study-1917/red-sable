@@ -805,6 +805,7 @@ impl SignedIn {
         let overlay = core.new_overlay();
 
         let register_started = Instant::now();
+        let lock_lifetime_started = Instant::now();
         let _subscribed = self
             .register_timeline(subscription, &room, &focus, &timeline, &overlay)
             .await?;
@@ -899,6 +900,8 @@ impl SignedIn {
         }
 
         tracing::debug!(room = %room_id, elapsed_ms = subscribe_started.elapsed().as_millis(), "subscribe_timeline: finished");
+        drop(_subscribed);
+        tracing::debug!(room = %room_id, held_ms = lock_lifetime_started.elapsed().as_millis(), "subscribe_timeline: room_subscriptions released");
         Ok(SubscribeOk {
             subscription,
             items,
