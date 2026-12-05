@@ -330,10 +330,21 @@ impl MessageIndex {
                 continue;
             }
 
-            if known.contains(&event_id) {
+            let classified = known.contains(&event_id);
+            if classified
+                && !(crawled
+                    && event
+                        .raw()
+                        .get_field::<serde_json::Value>("unsigned")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|unsigned| {
+                            unsigned.pointer("/m.relations/m.replace").is_some()
+                        }))
+            {
                 continue;
             }
-            fresh += 1;
+            fresh += usize::from(!classified);
 
             if event.kind.is_utd() {
                 continue;

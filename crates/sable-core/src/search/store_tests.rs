@@ -3,7 +3,7 @@ use matrix_sdk::ruma::{OwnedRoomId, RoomId, room_id};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{DATABASE, Location, Store, open_connection, open_or_start_over, search_key};
+use super::{DATABASE, Location, Store, open_account_connection, open_connection, search_key};
 use crate::api::search::SearchOrder;
 use crate::protocol::SearchAttachment;
 use crate::search::exec::{Exec, block_on};
@@ -122,21 +122,84 @@ fn an_encrypted_database_holds_no_plaintext_and_needs_its_key() {
 }
 
 #[test]
-fn a_database_of_an_older_schema_is_started_over() {
+fn a_plaintext_database_is_encrypted_when_an_account_gets_a_key() {
     let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(DATABASE);
+    let location = Location::File(path.clone());
     {
-        let older = rusqlite::Connection::open(directory.path().join(DATABASE)).unwrap();
-        older
-            .execute_batch("CREATE TABLE doc (id INTEGER PRIMARY KEY); PRAGMA user_version = 1;")
+        let index = MessageIndex::with_store(file_store(&location, None).unwrap());
+        index.upsert(
+            room(),
+            document(
+                "old",
+                "locally indexed before encryption",
+                "@kris:localhost",
+                17,
+                None,
+                Vec::new(),
+            ),
+        );
+        block_on(index.store().set_meta("crawl", b"old checkpoint".to_vec())).unwrap();
+        block_on(index.store().set_floor(room(), 8)).unwrap();
+    }
+    // The plaintext file may have been last opened by the v1 search engine.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP INDEX doc_by_attachment;
+             ALTER TABLE doc DROP COLUMN attachment;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    let encryption = key(5);
+    let connection = open_account_connection(&location, Some(&encryption)).unwrap();
+    let store = Store::from_exec(Exec::Native(Arc::new(parking_lot::Mutex::new(Some(
+        connection,
+    )))));
+    assert_eq!(
+        block_on(store.meta("crawl")).unwrap().as_deref(),
+        Some(b"old checkpoint".as_slice())
+    );
+    assert_eq!(block_on(store.floor(room())).unwrap(), 8);
+    let index = MessageIndex::with_store(store);
+    let hits = index.search("locally", &IndexFilter::default(), SearchOrder::Rank, 5, 0);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].event_id.as_str(), "$old");
+    drop(index);
+    assert!(
+        !std::fs::read(path)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
+    open_connection(&location, None).unwrap_err();
+}
+
+#[test]
+fn a_database_of_an_unknown_schema_is_left_intact() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(DATABASE);
+    {
+        let future = rusqlite::Connection::open(&path).unwrap();
+        future
+            .execute_batch(
+                "CREATE TABLE doc (id INTEGER PRIMARY KEY);
+                 INSERT INTO doc VALUES (123);
+                 PRAGMA user_version = 42;",
+            )
             .unwrap();
     }
-
-    let connection = open_or_start_over(directory.path(), None).unwrap();
-
-    let indexed: i64 = connection
-        .query_row("SELECT count(*) FROM fts", [], |row| row.get(0))
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        open_connection(&Location::File(path.clone()), None),
+        Err(sable_sql::OpenError::Schema(42))
+    ));
+    open_account_connection(&Location::File(path.clone()), Some(&key(7))).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let id: i64 = connection
+        .query_row("SELECT id FROM doc", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(indexed, 0);
+    assert_eq!(id, 123);
 }
 
 #[test]

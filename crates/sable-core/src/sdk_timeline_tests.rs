@@ -884,11 +884,20 @@ async fn permalink_timeline_loads_and_contains_its_target() {
 }
 
 #[tokio::test]
+async fn history_page_without_a_search_database_uses_the_date_anchors_and_decrypts() {
+    check_dated_history_pages(false).await;
+}
+
+#[tokio::test]
+async fn cached_history_page_uses_the_date_anchors_and_decrypts() {
+    check_dated_history_pages(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one two-page RPC flow with both readable and unreadable encrypted events"
 )]
-async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times() {
+async fn check_dated_history_pages(use_cache: bool) {
     use matrix_sdk::ruma::owned_device_id;
     use matrix_sdk_base::crypto::{
         olm::{Account, EncryptionSettings, InboundGroupSession, OutboundGroupSession, SenderData},
@@ -931,6 +940,17 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
         .await
         .unwrap();
     let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+
+    let directory = use_cache.then(|| tempfile::tempdir().unwrap());
+    if let Some(directory) = &directory {
+        let store = crate::search::Store::open_account(directory.path().to_str().unwrap()).await;
+        *core.signed_in().unwrap().state().search_index.lock().await =
+            crate::search::MessageIndex::with_store(store);
+    }
+    assert_eq!(
+        core.signed_in().unwrap().search_store().await.durable(),
+        use_cache
+    );
 
     let room_path = format!("/_matrix/client/v1/rooms/{room_id}");
     for (ts, dir, id) in [("3001", "f", "$above"), ("1999", "b", "$below")] {
@@ -1019,6 +1039,9 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
     }
 
     let mut params = json!({ "room_id": room_id, "after": 2000, "before": 3000, "cursor": null });
+    if use_cache {
+        params["use_cache"] = json!(true);
+    }
     let page = core
         .call("timeline.history_page", &params.to_string())
         .await
@@ -1028,6 +1051,10 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
     assert_eq!(page["items"][0]["event_id"], "$last");
     assert_eq!(page["items"][0]["content"]["body"], "Decrypted text");
     assert_eq!(page["has_undecryptable_events"], false);
+    assert_eq!(
+        page["remaining_undecryptable_events"].as_bool(),
+        use_cache.then_some(false)
+    );
     params["cursor"] = page["cursor"].clone();
 
     let page = core
@@ -1040,6 +1067,18 @@ async fn history_page_starts_at_the_date_anchor_and_includes_both_boundary_times
     assert_eq!(page["items"][0]["content"]["body"], "Edited text");
     assert!(page["cursor"].is_null());
     assert_eq!(page["has_undecryptable_events"], true);
+
+    if !use_cache {
+        return;
+    }
+    params["cursor"] = serde_json::Value::Null;
+    let cached = core
+        .call("timeline.history_cache", &params.to_string())
+        .await
+        .unwrap();
+    let cached: serde_json::Value = serde_json::from_str(cached.get()).unwrap();
+    assert_eq!(cached["items"].as_array().unwrap().len(), 2);
+    assert_eq!(cached["has_undecryptable_events"], true);
 }
 
 #[tokio::test]

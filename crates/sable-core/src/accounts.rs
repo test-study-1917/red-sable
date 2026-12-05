@@ -1506,6 +1506,7 @@ impl Core {
         signed_in.watch_room_keys();
         signed_in.watch_account_data_key_sharing(generation);
         signed_in.watch_search_peers(generation);
+        signed_in.watch_search_backup(generation);
         signed_in.watch_rtc(generation);
         signed_in.resume_dehydrated_device();
         signed_in.watch_devices(generation);

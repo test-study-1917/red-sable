@@ -105,10 +105,12 @@ pub(crate) struct CrawlProgress {
     reached_start: HashSet<OwnedRoomId>,
     exhausted: HashSet<OwnedRoomId>,
     failed: HashSet<OwnedRoomId>,
+    cleared_history: BTreeMap<OwnedRoomId, u64>,
     ingesting: Option<OwnedRoomId>,
     visits: HashMap<OwnedRoomId, usize>,
     tokens: HashMap<OwnedRoomId, Option<String>>,
     frontiers: HashMap<OwnedRoomId, u64>,
+    frontier_limits: HashMap<OwnedRoomId, u64>,
     resumed: HashSet<OwnedRoomId>,
     gapped: HashSet<OwnedRoomId>,
     pub(super) holes: HashMap<OwnedRoomId, Hole>,
@@ -170,6 +172,20 @@ impl CrawlProgress {
     fn skips(&self, room_id: &RoomId) -> bool {
         (self.reached_start.contains(room_id) && !self.holes.contains_key(room_id))
             || self.failed.contains(room_id)
+            || self.cleared_history.contains_key(room_id)
+    }
+
+    pub(super) fn clear_history(&mut self, room_id: &OwnedRoomId, cleared_at: u64) {
+        self.forget(room_id);
+        self.cleared_history.insert(room_id.clone(), cleared_at);
+    }
+
+    pub(super) fn history_cleared_at(&self, room_id: &RoomId) -> Option<u64> {
+        self.cleared_history.get(room_id).copied()
+    }
+
+    pub(super) fn resume_history(&mut self, room_id: &RoomId) {
+        self.cleared_history.remove(room_id);
     }
 
     /// Notes that events after `anchor` and before `until` were never seen.
@@ -179,6 +195,9 @@ impl CrawlProgress {
         anchor: OwnedEventId,
         until: OwnedEventId,
     ) {
+        if self.cleared_history.contains_key(room_id) {
+            return;
+        }
         self.changed = true;
         self.holes
             .entry(room_id.clone())
@@ -266,6 +285,7 @@ impl CrawlProgress {
             |room_id: &OwnedRoomId, token: Option<String>, reached_start: bool| StoredCrawlRoom {
                 shared_resume: self.resumed.contains(room_id),
                 frontier: self.frontiers.get(room_id).copied(),
+                frontier_until: self.frontier_limits.get(room_id).copied(),
                 gapped: self.gapped.contains(room_id),
                 token,
                 reached_start,
@@ -286,6 +306,43 @@ impl CrawlProgress {
             rooms.insert(room_id.clone(), stored(room_id, None, true));
         }
         rooms
+    }
+
+    pub(super) fn history_coverage(&self, room_id: &RoomId) -> Vec<super::history::Span> {
+        let mut spans = Vec::new();
+        if let Some(cover) = self.cover_of(room_id)
+            && cover.until > cover.from
+        {
+            spans.push(super::history::Span {
+                after: cover.from,
+                before: cover.until - 1,
+            });
+        }
+        if !self.gapped.contains(room_id)
+            && let Some(&before) = self.frontier_limits.get(room_id)
+            && let Some(after) = (if self.exhausted.contains(room_id) {
+                Some(0)
+            } else {
+                self.frontiers.get(room_id).map(|ts| ts.saturating_add(1))
+            })
+        {
+            spans.push(super::history::Span { after, before });
+        }
+        spans
+    }
+
+    pub(super) fn history_resume(&self, room_id: &RoomId) -> Option<(u64, String)> {
+        if self.gapped.contains(room_id) || self.resumed.contains(room_id) {
+            return None;
+        }
+        let frontier = *self.frontiers.get(room_id)?;
+        let token = self.tokens.get(room_id).cloned().flatten()?;
+        Some((frontier, token))
+    }
+
+    pub(super) fn reject_history_resume(&mut self, room_id: &RoomId) {
+        self.tokens.remove(room_id);
+        self.changed = true;
     }
 
     pub(super) fn cover_of(&self, room_id: &RoomId) -> Option<&Cover> {
@@ -342,6 +399,7 @@ impl CrawlProgress {
         self.covered.remove(room_id);
         self.anchored.remove(room_id);
         self.frontiers.remove(room_id);
+        self.frontier_limits.remove(room_id);
         self.exhausted.remove(room_id);
         self.reached_start.remove(room_id);
         self.saved.remove(room_id);
@@ -374,6 +432,9 @@ impl CrawlProgress {
             }
             if let Some(frontier) = room.frontier {
                 self.frontiers.insert(room_id.clone(), frontier);
+            }
+            if let Some(until) = room.frontier_until {
+                self.frontier_limits.insert(room_id.clone(), until);
             }
             if room.gapped {
                 self.gapped.insert(room_id.clone());
@@ -415,9 +476,11 @@ impl CrawlProgress {
         self.reached_start.remove(room_id);
         self.exhausted.remove(room_id);
         self.failed.remove(room_id);
+        self.cleared_history.remove(room_id);
         self.visits.remove(room_id);
         self.tokens.remove(room_id);
         self.frontiers.remove(room_id);
+        self.frontier_limits.remove(room_id);
         self.resumed.remove(room_id);
         self.gapped.remove(room_id);
         self.holes.remove(room_id);
@@ -432,6 +495,7 @@ impl CrawlProgress {
     pub(crate) fn reset(&mut self) {
         *self = Self {
             changed: true,
+            cleared_history: std::mem::take(&mut self.cleared_history),
             metrics: std::mem::take(&mut self.metrics),
             ..Self::default()
         };
@@ -456,13 +520,12 @@ impl SignedIn {
 
     async fn crawl(self) {
         let mut reported: Option<(SearchCoverageView, web_time::Instant)> = None;
-
-        let stored = persist::load_crawl(&self.search_store().await).await;
-        {
-            let mut progress = self.state().search_crawl.lock();
-            progress.restore(stored.rooms);
-            progress.metrics.started_ms.get_or_insert_with(now_ms);
-        }
+        self.state()
+            .search_crawl
+            .lock()
+            .metrics
+            .started_ms
+            .get_or_insert_with(now_ms);
 
         self.report_coverage(&mut reported).await;
         if self.discovering_peers() {
@@ -498,6 +561,10 @@ impl SignedIn {
                 };
                 progress.enter(phase);
             }
+            let scan = self.state().history_scan.lock().await;
+            if self.state().search_crawl.lock().skips(&room_id) {
+                continue;
+            }
             let pause = match self.crawl_once(&room_id).await {
                 Ok(CrawlOutcome::Paused) => continue,
                 Ok(CrawlOutcome::Unwritten) => CRAWL_IDLE,
@@ -521,6 +588,7 @@ impl SignedIn {
                             .search_crawl
                             .lock()
                             .enter(SearchCrawlPhase::BackingOff);
+                        drop(scan);
                         matrix_sdk::sleep::sleep(delay).await;
                         continue;
                     }
@@ -528,6 +596,7 @@ impl SignedIn {
                 }
             };
 
+            drop(scan);
             let pause = self.state().search_crawl.lock().paced(pause);
             matrix_sdk::sleep::sleep(pause).await;
         }
@@ -612,13 +681,19 @@ impl SignedIn {
     }
 
     pub(super) async fn save_changed_checkpoints(&self) {
+        let _write = self.state().search_checkpoints.lock().await;
+        let store = self.search_store().await;
+        let _ = self.save_changed_checkpoints_to(&store).await;
+    }
+
+    pub(super) async fn save_changed_checkpoints_to(&self, store: &super::store::Store) -> bool {
         let Some(checkpoints) = self.state().search_crawl.lock().changed_checkpoints() else {
-            return;
+            return true;
         };
         if checkpoints == self.state().search_crawl.lock().saved {
-            return;
+            return true;
         }
-        if persist::save_crawl(&self.search_store().await, checkpoints.clone()).await {
+        if persist::save_crawl(store, checkpoints.clone()).await {
             let mut progress = self.state().search_crawl.lock();
             progress.saved = checkpoints;
             progress.checkpointed = Some(web_time::Instant::now());
@@ -626,9 +701,10 @@ impl SignedIn {
             {
                 progress.checkpoint_writes += 1;
             }
-        } else {
-            self.state().search_crawl.lock().changed = true;
+            return true;
         }
+        self.state().search_crawl.lock().changed = true;
+        false
     }
 
     async fn report_coverage(
@@ -817,6 +893,10 @@ impl SignedIn {
         self.fill_hole(event_cache, &room, hole).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the crawl handoff, ingestion and cursor update together"
+    )]
     async fn crawl_back(&self, room_id: &OwnedRoomId) -> matrix_sdk::Result<CrawlOutcome> {
         let client = self.client();
         let event_cache = client
@@ -826,18 +906,51 @@ impl SignedIn {
             return Ok(CrawlOutcome::gone());
         };
 
-        let (from, batch, stop) = {
+        let (from, batch, stop, fresh_scan, frontier) = {
             let progress = self.state().search_crawl.lock();
             (
                 progress.token_or(room_id, room.last_prev_batch()),
                 progress.tuning.batch,
                 progress.stop_at(room_id),
+                !progress.has_token(room_id),
+                progress.frontiers.get(room_id).copied(),
             )
         };
 
+        let store = self.search_store().await;
+        let before = frontier.or_else(|| room.latest_event().timestamp().map(|ts| u64::from(ts.0)));
+        let mut cached_from = None;
+        if let Ok(history) = store.load_history_progress(room_id).await
+            && let Ok(floor) = store.floor(room_id).await
+            && let Some((covered_until, frontier, token, readable)) =
+                history.crawl_boundary(before, floor)
+        {
+            if token.is_none() {
+                let mut progress = self.state().search_crawl.lock();
+                progress
+                    .frontier_limits
+                    .entry(room_id.clone())
+                    .or_insert(covered_until);
+                if !readable {
+                    progress.gapped.insert(room_id.clone());
+                }
+                return Ok(CrawlOutcome::Batch(CrawlBatch {
+                    reached_start: true,
+                    exhausted: true,
+                    undecryptable: 0,
+                    readable,
+                }));
+            }
+            cached_from = token.map(|token| (covered_until, frontier, token));
+        }
+
         let mut request =
             get_message_events::v3::Request::new(room_id.clone(), Direction::Backward);
-        request.from = from;
+        let from_latest = from.is_none();
+        request.from = cached_from
+            .as_ref()
+            .map(|(_, _, token)| token.clone())
+            .or(from);
         request.limit = UInt::from(batch);
         request.filter.not_types = vec!["m.reaction".to_owned()];
         let requested = now_ms();
@@ -849,6 +962,22 @@ impl SignedIn {
         else {
             return Ok(CrawlOutcome::Paused);
         };
+        if let (Some((_, frontier, _)), Err(error)) = (&cached_from, &messages)
+            && error
+                .as_client_api_error()
+                .is_some_and(|error| error.status_code.as_u16() == 400)
+        {
+            let mut history = store
+                .load_history_progress(room_id)
+                .await
+                .map_err(|error| matrix_sdk::Error::UnknownError(error.to_string().into()))?;
+            history.scans.retain(|scan| scan.frontier != *frontier);
+            store
+                .save_history_progress(room_id, &history)
+                .await
+                .map_err(|error| matrix_sdk::Error::UnknownError(error.to_string().into()))?;
+            return Ok(CrawlOutcome::Unwritten);
+        }
         let messages = messages?;
 
         {
@@ -890,6 +1019,25 @@ impl SignedIn {
                 .iter()
                 .filter_map(|event| event.timestamp_raw().map(|ts| u64::from(ts.get())))
                 .min();
+            let frontier_until = (fresh_scan && !gap)
+                .then(|| {
+                    if let Some((covered_until, _, _)) = cached_from {
+                        return Some(covered_until);
+                    }
+                    messages
+                        .chunk
+                        .iter()
+                        .filter_map(|event| event.timestamp_raw().map(|ts| u64::from(ts.get())))
+                        .max()
+                        .map(|ts| {
+                            if from_latest {
+                                ts
+                            } else {
+                                ts.saturating_sub(1)
+                            }
+                        })
+                })
+                .flatten();
             let bans = super::ban::bans_in(&messages.chunk);
             let mut events = messages.chunk;
             events.reverse();
@@ -901,6 +1049,12 @@ impl SignedIn {
             {
                 let mut progress = self.state().search_crawl.lock();
                 progress.advance(room_id, messages.end);
+                if let Some(until) = frontier_until {
+                    progress
+                        .frontier_limits
+                        .entry(room_id.clone())
+                        .or_insert(until);
+                }
                 if gap {
                     progress.gapped.insert(room_id.clone());
                 }
@@ -2352,6 +2506,7 @@ mod tests {
             StoredCrawlRoom {
                 shared_resume: true,
                 frontier: Some(10),
+                frontier_until: None,
                 gapped: false,
                 token: Some("expired".into()),
                 reached_start: false,

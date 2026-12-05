@@ -27,6 +27,8 @@
     historyReachesStart: boolean;
     historyReachesLatest: boolean;
     onReadHistoryPage: RoomHistoryExportContext['readPage'];
+    onReadHistoryCache: RoomHistoryExportContext['readCache'];
+    onClearHistoryCache: RoomHistoryExportContext['clearCache'];
     onJumpToHistoryMessage: (eventId: string) => void;
     autoOpenWidgetId?: string | null;
     onActiveWidgetChange?: (widgetId: string | null) => void;
@@ -50,6 +52,8 @@
     historyReachesStart,
     historyReachesLatest,
     onReadHistoryPage,
+    onReadHistoryCache,
+    onClearHistoryCache,
     onJumpToHistoryMessage,
     autoOpenWidgetId = null,
     onActiveWidgetChange,
@@ -71,6 +75,8 @@
     reachesLatest: () => historyReachesLatest,
     members: () => memberLoader.members,
     readPage: (params) => onReadHistoryPage(params),
+    readCache: (params) => onReadHistoryCache(params),
+    clearCache: (params) => onClearHistoryCache(params),
     jumpToMessage: (eventId: string) => onJumpToHistoryMessage(eventId),
   } satisfies RoomHistoryExportContext);
 </script>

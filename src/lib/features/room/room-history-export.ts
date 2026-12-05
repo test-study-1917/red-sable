@@ -4,6 +4,7 @@
  */
 export interface ExportedMessage {
   eventId: string;
+  room?: { id: string; name: string };
   timestamp: number | null;
   senderId: string;
   senderName: string;
@@ -58,6 +59,11 @@ function senderIdOf(item: Record<string, unknown>): string {
 }
 
 function categoryOf(content: Record<string, unknown>): ExportedMessage['category'] {
+  if (content.kind === 'gallery' && Array.isArray(content.items)) {
+    if (content.items.some((item) => record(item).kind === 'image')) return 'image';
+    if (content.items.some((item) => record(item).kind === 'video')) return 'video';
+    return 'file';
+  }
   const embedded = record(content.message);
   const media = record(content.media);
   const nested = record(embedded.content);
@@ -149,6 +155,8 @@ function historyChange(
     timestamp: timestamp(timestampValue),
     senderId,
     senderName:
+      string(record(item.per_message_profile).display_name) ??
+      // eslint-disable-next-line no-restricted-properties -- this input also accepts historical record shapes
       string(item.sender_name) ??
       string(item.display_name) ??
       string(record(item.sender).display_name) ??
@@ -334,26 +342,26 @@ export function dateTime(time: number | null): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-export function createHistoryText(
-  roomName: string,
-  roomId: string,
-  entries: readonly ExportedMessage[],
-  scope: string
-): string {
-  const out: string[] = [
+function textHeader(roomName: string, roomId: string, count: number, scope: string): string {
+  return [
     '消息记录（由 Sable 导出；此文件包含明文聊天内容，请妥善保存）',
     '============================================================',
     `消息分组：Matrix`,
     `消息对象：${roomName}`,
-    `房间 ID：${roomId}`,
+    ...(roomId ? [`房间 ID：${roomId}`] : []),
     `导出时间：${dateTime(Date.now())}`,
     `记录范围：${scope}`,
-    `消息数量：${entries.length}`,
+    `消息数量：${count}`,
     '============================================================',
     '',
-  ];
+  ].join('\r\n');
+}
+
+function textEntries(roomId: string, entries: readonly ExportedMessage[]): string {
+  const out: string[] = [];
   for (const entry of entries) {
     out.push(`${dateTime(entry.timestamp)}  ${entry.senderName} (${entry.senderId})`);
+    if (entry.room) out.push(`房间：${entry.room.name} (${entry.room.id})`);
     const kindLabel =
       entry.category === 'image'
         ? '[图片] '
@@ -363,8 +371,10 @@ export function createHistoryText(
             ? '[文件] '
             : '';
     out.push(kindLabel + entry.body);
-    if (entry.category !== 'message')
-      out.push(`\u5a92\u4f53\u6d88\u606f: ${historyPermalink(roomId, entry.eventId)}`);
+    if (entry.room || entry.category !== 'message')
+      out.push(
+        `${entry.room ? '查看原消息' : '媒体消息'}: ${historyPermalink(entry.room?.id ?? roomId, entry.eventId)}`
+      );
     out.push('');
   }
   return out.join('\r\n');
@@ -415,23 +425,22 @@ function markdownHeading(value: string): string {
     .replace(/\r?\n/g, ' ');
 }
 
-export function createHistoryMarkdown(
-  roomName: string,
-  roomId: string,
-  entries: readonly ExportedMessage[],
-  scope: string
-): string {
-  const lines = [
+function markdownHeader(roomName: string, roomId: string, count: number, scope: string): string {
+  return [
     `# ${markdownHeading(roomName)} - \u804a\u5929\u8bb0\u5f55`,
     '',
-    `- Matrix \u623f\u95f4: \`${roomId.replace(/`/g, '')}\``,
+    ...(roomId ? [`- Matrix \u623f\u95f4: \`${roomId.replace(/`/g, '')}\``] : []),
     `- \u5bfc\u51fa\u65f6\u95f4: ${dateTime(Date.now())}`,
     `- \u8bb0\u5f55\u8303\u56f4: ${markdownHeading(scope)}`,
-    `- \u8bb0\u5f55\u6570\u91cf: ${entries.length}`,
+    `- \u8bb0\u5f55\u6570\u91cf: ${count}`,
     '',
     '---',
     '',
-  ];
+  ].join('\n');
+}
+
+function markdownEntries(roomId: string, entries: readonly ExportedMessage[]): string {
+  const lines: string[] = [];
   for (const entry of entries) {
     const label =
       entry.category === 'image'
@@ -443,15 +452,20 @@ export function createHistoryMarkdown(
             : '';
     lines.push(`### ${dateTime(entry.timestamp)} - ${markdownHeading(entry.senderName)}`, '');
     lines.push(`\`${entry.senderId.replace(/`/g, '')}\``, '');
+    if (entry.room)
+      lines.push(
+        `房间：${markdownHeading(entry.room.name)} (\`${entry.room.id.replace(/`/g, '')}\`)`,
+        ''
+      );
     const body = label + entry.body;
     const fence = markdownFence(body);
     lines.push(fence, body, fence, '');
     for (const link of entry.links) {
       lines.push(`- \u94fe\u63a5: <${link.replace(/>/g, '%3E')}>`);
     }
-    if (entry.category !== 'message') {
+    if (entry.room || entry.category !== 'message') {
       lines.push(
-        `- [\u67e5\u770b\u5a92\u4f53\u539f\u6d88\u606f](${historyPermalink(roomId, entry.eventId)})`
+        `- [${entry.room ? '查看原消息' : '\u67e5\u770b\u5a92\u4f53\u539f\u6d88\u606f'}](${historyPermalink(entry.room?.id ?? roomId, entry.eventId)})`
       );
     }
     lines.push('');
@@ -459,13 +473,8 @@ export function createHistoryMarkdown(
   return lines.join('\n');
 }
 
-export function createHistoryHtml(
-  roomName: string,
-  roomId: string,
-  entries: readonly ExportedMessage[],
-  scope: string
-): string {
-  const records = entries
+function htmlEntries(roomId: string, entries: readonly ExportedMessage[]): string {
+  return entries
     .map((entry) => {
       const kind =
         entry.category === 'image'
@@ -475,18 +484,25 @@ export function createHistoryHtml(
             : entry.category === 'file'
               ? '\u6587\u4ef6'
               : '';
-      const media = kind
-        ? `<a href="${escapeHtml(historyPermalink(roomId, entry.eventId))}" target="_blank" rel="noopener noreferrer">[${kind}] \u67e5\u770b\u539f\u6d88\u606f</a>`
-        : '';
+      const media =
+        kind || entry.room
+          ? `<a href="${escapeHtml(historyPermalink(entry.room?.id ?? roomId, entry.eventId))}" target="_blank" rel="noopener noreferrer">${kind ? `[${kind}] ` : ''}\u67e5\u770b\u539f\u6d88\u606f</a>`
+          : '';
       const links = entry.links
         .map(
           (link) =>
             `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link)}</a>`
         )
         .join(' ');
-      return `<article class="msg"><div class="meta"><strong>${escapeHtml(entry.senderName)}</strong> <small>${escapeHtml(entry.senderId)} \u00b7 ${escapeHtml(dateTime(entry.timestamp))}</small></div><p>${escapeHtml(entry.body)}</p><div class="refs">${media} ${links}</div></article>`;
+      const room = entry.room
+        ? `<div class="room">${escapeHtml(entry.room.name)} <small>${escapeHtml(entry.room.id)}</small></div>`
+        : '';
+      return `<article class="msg"><div class="meta"><strong>${escapeHtml(entry.senderName)}</strong> <small>${escapeHtml(entry.senderId)} \u00b7 ${escapeHtml(dateTime(entry.timestamp))}</small></div>${room}<p>${escapeHtml(entry.body)}</p><div class="refs">${media} ${links}</div></article>`;
     })
     .join('\n');
+}
+
+function htmlHeader(roomName: string, roomId: string, count: number, scope: string): string {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -495,20 +511,94 @@ export function createHistoryHtml(
 <style>body{margin:2rem auto;padding:0 1rem;max-width:60rem;font:16px/1.6 system-ui,sans-serif;background:#f7f7fa;color:#24242c}h1{font-size:1.5rem}.notice{background:#fff5df;border:1px solid #e6d5aa;padding:1rem}.msg{background:white;border:1px solid #ddd;border-radius:8px;margin:1rem 0;padding:1rem}.meta{display:flex;gap:.7rem;flex-wrap:wrap;align-items:baseline}.meta small{opacity:.7}.msg p{white-space:pre-wrap;overflow-wrap:anywhere}.refs{display:flex;gap:1rem;flex-wrap:wrap}a{color:#3156be;overflow-wrap:anywhere}</style></head>
 <body><h1>${escapeHtml(roomName)} - \u804a\u5929\u8bb0\u5f55</h1>
 <p class="notice">\u6587\u4ef6\u542b\u660e\u6587\u804a\u5929\u8bb0\u5f55\uff0c\u8bf7\u59a5\u5584\u4fdd\u7ba1\u3002\u5a92\u4f53\u9700\u5728 Matrix \u5ba2\u6237\u7aef\u5185\u67e5\u770b\u3002</p>
-<p>Matrix: ${escapeHtml(roomId)}<br>\u8bb0\u5f55\u8303\u56f4: ${escapeHtml(scope)}<br>\u6570\u91cf: ${entries.length}<br>\u5bfc\u51fa\u65f6\u95f4: ${escapeHtml(dateTime(Date.now()))}</p>
-${records}</body></html>`;
+<p>${roomId ? `Matrix: ${escapeHtml(roomId)}<br>` : ''}\u8bb0\u5f55\u8303\u56f4: ${escapeHtml(scope)}<br>\u6570\u91cf: ${count}<br>\u5bfc\u51fa\u65f6\u95f4: ${escapeHtml(dateTime(Date.now()))}</p>
+`;
+}
+
+export function createHistoryText(
+  roomName: string,
+  roomId: string,
+  entries: readonly ExportedMessage[],
+  scope: string
+): string {
+  return `${textHeader(roomName, roomId, entries.length, scope)}\r\n${textEntries(roomId, entries)}`;
+}
+
+export function createHistoryMarkdown(
+  roomName: string,
+  roomId: string,
+  entries: readonly ExportedMessage[],
+  scope: string
+): string {
+  return `${markdownHeader(roomName, roomId, entries.length, scope)}\n${markdownEntries(roomId, entries)}`;
+}
+
+export function createHistoryHtml(
+  roomName: string,
+  roomId: string,
+  entries: readonly ExportedMessage[],
+  scope: string
+): string {
+  return (
+    htmlHeader(roomName, roomId, entries.length, scope) +
+    htmlEntries(roomId, entries) +
+    '</body></html>'
+  );
+}
+
+/** Store encoded pages, not a second unbounded collection of message objects. */
+export class LocalHistoryFile {
+  readonly #format: HistoryExportFormat;
+  readonly #pages: Blob[] = [];
+  count = 0;
+
+  constructor(format: HistoryExportFormat) {
+    this.#format = format;
+  }
+
+  addNewestFirstPage(entries: readonly ExportedMessage[]): void {
+    if (!entries.length) return;
+    const ordered = [...entries].reverse();
+    const part =
+      this.#format === 'html'
+        ? htmlEntries('', ordered) + '\n'
+        : this.#format === 'md'
+          ? markdownEntries('', ordered) + '\n'
+          : textEntries('', ordered) + '\r\n';
+    this.#pages.push(new Blob([part]));
+    this.count += ordered.length;
+  }
+
+  save(scope: string): void {
+    const title = '全部房间';
+    const format = this.#format;
+    const head =
+      format === 'html'
+        ? htmlHeader(title, '', this.count, scope)
+        : format === 'md'
+          ? markdownHeader(title, '', this.count, scope) + '\n'
+          : textHeader(title, '', this.count, scope) + '\r\n';
+    saveHistoryFile(title, format, [
+      head,
+      ...this.#pages.slice().reverse(),
+      format === 'html' ? '</body></html>' : '',
+    ]);
+  }
 }
 
 export function saveHistoryFile(
   roomName: string,
   format: HistoryExportFormat,
-  contents: string
+  contents: string | BlobPart[]
 ): void {
   const filename = `${roomName.replace(/[\\/:*?"<>|\p{Cc}]/gu, '_').slice(0, 70) || 'matrix-room'}-\u804a\u5929\u8bb0\u5f55-${new Date().toISOString().slice(0, 10)}.${format}`;
   const mime = format === 'html' ? 'text/html' : format === 'md' ? 'text/markdown' : 'text/plain';
-  const blob = new Blob([format === 'html' ? '' : '\ufeff', contents], {
-    type: `${mime};charset=utf-8`,
-  });
+  const blob = new Blob(
+    [format === 'html' ? '' : '\ufeff', ...(typeof contents === 'string' ? [contents] : contents)],
+    {
+      type: `${mime};charset=utf-8`,
+    }
+  );
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

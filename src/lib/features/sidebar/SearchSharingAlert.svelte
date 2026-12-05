@@ -129,6 +129,11 @@
   function openMeteredSetting(event: MouseEvent): void {
     followSettingsLink(event, 'search', settingFocusId('searchUnmeteredOnly'), true);
   }
+
+  function retryFromSettings(event: MouseEvent): void {
+    followSettingsLink(event, 'search', 'search-sharing-find', true);
+    retry();
+  }
 </script>
 
 <AlertBanner icon={priority.icon} tone={priority.level === 'warning' ? 'warning' : 'neutral'}>
@@ -189,7 +194,7 @@
         {i18n.t('nav.settings')}
       </Button>
     {:else if sharing.state === 'idle' && sharing.outcome === 'failed' && !pause}
-      <Button variant="secondary" size="small" onclick={retry}>
+      <Button variant="secondary" size="small" onclick={retryFromSettings}>
         {i18n.t('common.retry')}
       </Button>
     {/if}

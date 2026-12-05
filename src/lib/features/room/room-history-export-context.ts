@@ -10,5 +10,7 @@ export interface RoomHistoryExportContext {
   reachesLatest: () => boolean;
   members: () => readonly unknown[];
   readPage: Rpc['timeline']['historyPage'];
+  readCache: Rpc['timeline']['historyCache'];
+  clearCache: Rpc['timeline']['historyClear'];
   jumpToMessage: (eventId: string) => void;
 }

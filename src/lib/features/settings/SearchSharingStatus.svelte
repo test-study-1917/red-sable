@@ -21,6 +21,8 @@
   const core = useCoreClient();
   let sharing = $state<SearchSharingView | null>(null);
   let finding = $state(false);
+  let copying = $state<string | null>(null);
+  let copyError = $state(false);
   let resetting = $state(false);
   let connections = $state<SearchPeerConnection[]>([]);
 
@@ -72,7 +74,7 @@
     return true;
   });
   let device = $derived(sharing?.peer ? (sharing.peer.name ?? sharing.peer.device_id) : '');
-  let busy = $derived(sharing !== null && sharing.state !== 'idle' && sharing.state !== 'off');
+  let busy = $derived(sharing !== null && !['idle', 'off', 'choosing'].includes(sharing.state));
 
   let badge = $derived.by(() => {
     if (!preferences.searchSharing) return i18n.t('settings.searchPeerStateOff');
@@ -81,6 +83,8 @@
     switch (sharing?.state) {
       case 'discovering':
         return i18n.t('settings.searchPeerStateDiscovering');
+      case 'choosing':
+        return i18n.t('settings.searchPeerStateChoosing');
       case 'waiting':
         return i18n.t('settings.searchPeerStateWaiting');
       case 'connecting':
@@ -100,6 +104,10 @@
     if (!supported) return i18n.t('settings.searchPeerUnsupported');
     if (sharing.pause) return i18n.t(searchPeerPauseKey(sharing.pause));
     if (sharing.state === 'discovering') return i18n.t('settings.searchPeerDiscovering');
+    if (sharing.state === 'choosing')
+      return i18n.t(
+        copyError ? 'settings.searchPeerChoiceUnavailable' : 'settings.searchPeerChoose'
+      );
     if (sharing.state === 'waiting') return i18n.t('settings.searchPeerWaiting', { device });
     if (sharing.state === 'connecting') return i18n.t('settings.searchPeerConnecting', { device });
     if (sharing.state === 'receiving')
@@ -116,11 +124,21 @@
   });
 
   async function find(): Promise<void> {
+    copyError = false;
     finding = true;
     await core.rpc.search.peerFind({}).catch((error: unknown) => {
       console.warn('[sable search] looking for the other device failed', error);
     });
     finding = false;
+  }
+
+  async function copy(deviceId: string): Promise<void> {
+    copyError = false;
+    copying = deviceId;
+    await core.rpc.search.peerCopy({ device_id: deviceId }).catch(() => {
+      copyError = true;
+    });
+    copying = null;
   }
 
   async function reset(): Promise<void> {
@@ -161,12 +179,37 @@
         <Button
           size="small"
           loading={finding}
-          disabled={busy || sharing.pause !== null}
+          disabled={busy || copying !== null || sharing.pause !== null}
           onclick={find}
         >
           {i18n.t('settings.searchPeerFindAction')}
         </Button>
       </SettingsRow>
+    {/if}
+    {#if supported && sharing.state === 'choosing'}
+      {#each sharing.candidates as candidate (candidate.device_id)}
+        <SettingsRow
+          title={candidate.name ?? candidate.device_id}
+          description={i18n.t('settings.searchPeerChoiceDetails', {
+            id: candidate.device_id,
+            count: candidate.documents,
+          })}
+        >
+          <Button
+            size="small"
+            loading={copying === candidate.device_id}
+            disabled={copying !== null ||
+              sharing.pause !== null ||
+              candidate.documents === 0 ||
+              candidate.status !== 'waiting'}
+            onclick={() => copy(candidate.device_id)}
+          >
+            {i18n.t(
+              candidate.status === 'busy' ? 'settings.searchPeerCandidateBusy' : 'common.copy'
+            )}
+          </Button>
+        </SettingsRow>
+      {/each}
     {/if}
     <SettingsRow
       id="search-sharing-reset"
@@ -184,7 +227,7 @@
       <SettingsRow id="search-sharing-outcome" title={i18n.t('settings.searchPeerDebugOutcome')}>
         <code>{sharing.outcome ?? '-'}</code>
       </SettingsRow>
-      {#each sharing.candidates as candidate (candidate.device_id)}
+      {#each sharing.state === 'choosing' ? [] : sharing.candidates as candidate (candidate.device_id)}
         <SettingsRow
           title={candidate.name ?? candidate.device_id}
           description={candidate.device_id}

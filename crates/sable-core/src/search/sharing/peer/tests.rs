@@ -11,7 +11,7 @@ use crate::search::tests::document;
 
 fn state_with(devices: &[(&str, u64, u64, bool)]) -> State {
     let mut state = State::default();
-    state.begin("query".into(), Instant::now());
+    state.begin("query".into(), Instant::now(), false);
     state.asked = devices
         .iter()
         .map(|(device, ..)| ((*device).into(), Some(format!("{device} name"))))
@@ -98,6 +98,49 @@ fn deep_history_is_tried_first_and_failures_move_to_the_next_device() {
 }
 
 #[test]
+fn manual_discovery_supersedes_an_automatic_search_for_a_device() {
+    let mut state = state_with(&[("AUTOMATIC", 20, 1, false)]);
+    let now = Instant::now();
+    assert!(state.begin("manual".to_owned(), now, true));
+    assert!(state.manual);
+    assert_eq!(state.candidates, []);
+    assert!(matches!(
+        state.phase,
+        Phase::Discovering { query, .. } if query == "manual"
+    ));
+}
+
+#[test]
+fn manual_copy_offers_responders_and_never_switches_to_another_device() {
+    let mut state = state_with(&[
+        ("FIRST", 20, 1, false),
+        ("SECOND", 10, 1, false),
+        ("BUSY", 90, 1, true),
+    ]);
+    state.manual = true;
+    state.own = (100, 1);
+    let now = Instant::now();
+    assert!(matches!(
+        state.next(None, "ignored".into(), now),
+        Next::Ignore
+    ));
+    assert!(matches!(state.phase, Phase::Choosing { .. }));
+    assert_eq!(state.offered(<&DeviceId>::from("UNKNOWN")), None);
+    assert_eq!(state.offered(<&DeviceId>::from("BUSY")), None);
+    assert_eq!(state.offered(<&DeviceId>::from("SECOND")), Some("query"));
+
+    state.connect("SECOND".into(), "picked".into(), now);
+    assert_eq!(state.phase.session().unwrap().device.as_str(), "SECOND");
+    assert!(state.reply(<&DeviceId>::from("SECOND"), "picked", 10, 1, true));
+    assert!(matches!(
+        state.next(Some("picked"), "fallback".into(), now),
+        Next::Finished(SearchPeerOutcome::Failed)
+    ));
+    assert!(matches!(state.phase, Phase::Idle));
+    assert_eq!(state.overdue(now + BUSY_RETRY), None);
+}
+
+#[test]
 fn devices_ranked_below_this_one_are_not_copied_from() {
     let mut state = state_with(&[
         ("BUSY_SMALL", 40, 9, true),
@@ -154,7 +197,7 @@ fn a_busy_best_device_is_waited_for_instead_of_a_worse_one() {
     assert!(matches!(state.next(None, "s1".into(), started), Next::Wait));
     assert_eq!(state.overdue(started + BUSY_RETRY / 2), None);
     assert_eq!(state.overdue(started + BUSY_RETRY), Some(Overdue::Retry));
-    assert!(state.begin("again".into(), started));
+    assert!(state.begin("again".into(), started, false));
     assert_eq!(state.candidates.len(), 0);
 }
 
@@ -330,7 +373,7 @@ async fn sharing_changes_are_pushed_as_events() {
         crate::test_support::signed_in_core(&server, server.client_builder().build().await).await;
     let session = core.signed_in().unwrap();
     core.settings.search_sharing.store(true, Ordering::Relaxed);
-    session.update_sharing(|state| state.begin("query".into(), Instant::now()));
+    session.update_sharing(|state| state.begin("query".into(), Instant::now(), false));
     session.update_sharing(|state| state.available = true);
     let states: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
@@ -658,6 +701,13 @@ async fn verified_devices_copy_history_and_changes() {
             for client in [&source, &reader] {
                 client
                     .sync_once(SyncSettings::default().timeout(Duration::from_millis(100)))
+                    .await
+                    .unwrap();
+            }
+            let sharing = target_session.search_sharing_view();
+            if sharing.state == SearchPeerState::Choosing {
+                target_session
+                    .copy_search_peer(source.device_id().unwrap().to_owned())
                     .await
                     .unwrap();
             }

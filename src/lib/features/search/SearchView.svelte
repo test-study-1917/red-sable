@@ -90,7 +90,7 @@
   });
 
   $effect(() => {
-    if (!pageMeta?.mobileHeader || !historyRoomId) return;
+    if (panel || !pageMeta?.mobileHeader) return;
     pageMeta.mobileActions = historyAction;
     return () => {
       if (pageMeta.mobileActions === historyAction) pageMeta.mobileActions = undefined;
@@ -519,18 +519,16 @@
   <AppPageShell
     title={i18n.t('common.searchMessages')}
     density="compact"
-    actions={historyRoomId && !pageMeta?.mobileHeader ? historyAction : undefined}
+    actions={!pageMeta?.mobileHeader ? historyAction : undefined}
   >
     {@render content()}
   </AppPageShell>
 {/if}
 
 {#snippet historyAction()}
-  {#if historyRoomId}
-    {#key historyRoomId}
-      <SearchRoomHistory roomId={historyRoomId} />
-    {/key}
-  {/if}
+  {#key historyRoomId}
+    <SearchRoomHistory initialRoomId={historyRoomId} />
+  {/key}
 {/snippet}
 
 {#snippet content()}

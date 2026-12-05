@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { render } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import { flushSync, tick } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -19,11 +19,12 @@ import { preferences } from '#lib/settings/preferences.svelte.js';
 
 const searchMetrics = vi.fn<() => Promise<SearchMetricsView>>();
 const peerFind = vi.fn(() => Promise.resolve(null));
+const peerCopy = vi.fn((_params: { device_id: string }) => Promise.resolve(null));
 const peerReset = vi.fn(() => Promise.resolve(null));
 const unsubscribe = vi.fn();
 let listener: ((event: CoreEvent) => void) | undefined;
 const core = Object.assign(baseCore, {
-  rpc: { search: { metrics: searchMetrics, peerFind, peerReset } },
+  rpc: { search: { metrics: searchMetrics, peerFind, peerCopy, peerReset } },
   subscribeEvents(callback: (event: CoreEvent) => void) {
     listener = callback;
     return unsubscribe;
@@ -86,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   searchMetrics.mockReset();
   peerFind.mockClear();
+  peerCopy.mockClear();
   peerReset.mockClear();
   unsubscribe.mockClear();
   listener = undefined;
@@ -130,6 +132,43 @@ test('the reset button forgets what this device received', async () => {
   document.querySelector<HTMLButtonElement>('#search-sharing-reset button')?.click();
   await settle();
   expect(peerReset).toHaveBeenCalledOnce();
+});
+
+test('finds devices before copying from the explicitly selected device', async () => {
+  searchMetrics.mockResolvedValue(metrics);
+  render(SearchSharingStatus);
+  await settle();
+
+  screen.getByRole('button', { name: 'Find devices' }).click();
+  await settle();
+  expect(peerFind).toHaveBeenCalledOnce();
+  expect(peerCopy).not.toHaveBeenCalled();
+  listener?.({
+    type: 'search_sharing',
+    sharing: idle({
+      state: 'choosing',
+      candidates: [
+        {
+          name: 'Desktop',
+          device_id: 'DESKTOP',
+          documents: 500,
+          complete_rooms: 5,
+          status: 'waiting',
+        },
+        { name: 'Phone', device_id: 'PHONE', documents: 10, complete_rooms: 1, status: 'waiting' },
+        { name: 'Tablet', device_id: 'TABLET', documents: 20, complete_rooms: 2, status: 'busy' },
+      ],
+    }),
+  });
+  await settle();
+  expect(screen.getByText('Choose a device to copy from.')).toBeInTheDocument();
+  expect(screen.getByText('PHONE · 10 indexed messages')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Busy' })).toBeDisabled();
+  const phone = screen.getByText('Phone').closest('li');
+  if (!phone) throw new Error('The phone row is missing');
+  within(phone).getByRole('button', { name: 'Copy' }).click();
+  await settle();
+  expect(peerCopy).toHaveBeenCalledExactlyOnceWith({ device_id: 'PHONE' });
 });
 
 test('the pause reason replaces the waiting state', async () => {

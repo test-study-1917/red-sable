@@ -157,6 +157,8 @@ test('the preview and all downloads use the same reconciled messages', async () 
     reachesLatest: () => true,
     members: () => [],
     readPage: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
+    readCache: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
+    clearCache: () => Promise.resolve(null),
     jumpToMessage: () => {},
   };
   const download = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:history');

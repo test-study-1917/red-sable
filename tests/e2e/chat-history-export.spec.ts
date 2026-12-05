@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import type { Rpc, RpcResult } from '../../src/generated/protocol';
 import en from '../../src/locales/en.json' with { type: 'json' };
 import { expect, test, SIGNED_OUT } from './fixtures/test';
 import { timelineImage, timelineItem } from './fixtures/timeline-items';
@@ -108,7 +109,7 @@ test('date query reads its own pages and applies message type to preview and dow
     [
       {
         items: [{ ...timelineImage('dated-image'), timestamp: yesterday.end }],
-        cursor: { from: 'older', stop_at: '$previous:example.test' },
+        cursor: { from: 'older', stop_at: '$previous:example.test', through: null },
         has_undecryptable_events: true,
       },
       {
@@ -272,7 +273,9 @@ test.describe('phone room search', () => {
     await page.screenshot({ path: testInfo.outputPath('phone-room-search-header.png') });
     await history.click();
     const dialog = page.getByRole('dialog', { name: '聊天记录', exact: true });
-    await expect(dialog.getByText('General', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('combobox', { name: '房间', exact: true })).toHaveValue(
+      '!room:example.test'
+    );
     await expect(dialog.getByText('Cached room message')).toBeVisible();
     expect(await core.commands()).not.toContain('timeline.history_page');
     const summary = dialog.getByRole('button', { name: /^日期与筛选：/ });
@@ -493,7 +496,12 @@ test.describe('phone room search', () => {
         .slice(1)
         .map((call) => call.params)
     ).toEqual(
-      quickBounds.map((range) => ({ room_id: '!room:example.test', ...range, cursor: null }))
+      quickBounds.map((range) => ({
+        room_id: '!room:example.test',
+        ...range,
+        cursor: null,
+        use_cache: true,
+      }))
     );
     await summary.tap();
     await expect(presets).toHaveCount(1);
@@ -507,9 +515,124 @@ test.describe('phone room search', () => {
     await expect(search).toHaveValue('Keep me');
     await expect(history).toBeVisible();
     await page.getByRole('button', { name: 'Remove in:General' }).click();
-    await expect(history).toHaveCount(0);
+    await expect(history).toBeVisible();
+    await history.click();
+    await expect(dialog.getByLabel('房间', { exact: true })).toHaveValue('');
+    await page.goBack();
+    await expect(dialog).not.toBeVisible();
     await expect(search).toHaveValue('Keep me');
     await page.goBack();
     await expect(page).toHaveURL(/\/rooms\//);
   });
+});
+
+test('touch and desktop: global search opens all-room local history and exports and jumps to matches beyond the preview', async ({
+  page,
+  core,
+  timeline,
+  installRoomCore,
+}, testInfo) => {
+  await installRoomCore('ready');
+  if (testInfo.project.name === 'chromium') {
+    await page.addInitScript(() => {
+      localStorage.setItem('sable-preferences', JSON.stringify({ showSearch: true }));
+    });
+    await page.goto('/rooms');
+    await page.getByRole('treeitem', { name: en.common.searchMessages, exact: true }).click();
+  } else {
+    await page.goto('/search');
+  }
+  const targetEvent = '$random-4:example.test';
+  const localPages: RpcResult<Rpc['timeline']['historyLocal']>[] = [
+    {
+      items: [
+        {
+          room_id: '!room:example.test',
+          event_id: '$local-latest:example.test',
+          body: 'Budget latest',
+          timestamp: 1700000100000,
+          kind: 'message',
+          sender: '@alice:example.test',
+          sender_name: 'Alice',
+          links: [],
+        },
+      ],
+      cursor: { timestamp: 1700000100000, id: 2 },
+      session_only: false,
+    },
+    {
+      items: [
+        {
+          room_id: '!second:example.test',
+          event_id: targetEvent,
+          body: 'Budget older',
+          timestamp: 1700000000000,
+          kind: 'message',
+          sender: '@alice:example.test',
+          sender_name: 'Alice',
+          links: [],
+        },
+        {
+          room_id: '!second:example.test',
+          event_id: '$local-other:example.test',
+          body: 'Unrelated message',
+          timestamp: 1699000000000,
+          kind: 'message',
+          sender: '@alice:example.test',
+          sender_name: 'Alice',
+          links: [],
+        },
+      ],
+      cursor: null,
+      session_only: false,
+    },
+  ];
+  await page.evaluate((pages) => {
+    window.__e2eLocalHistoryPages = pages;
+  }, localPages);
+  await page.getByRole('button', { name: '查看及导出聊天记录', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '聊天记录', exact: true });
+  await expect(dialog.getByLabel('房间', { exact: true })).toHaveValue('');
+  await expect(dialog.getByText('Budget latest')).toBeVisible();
+  await expect(dialog.getByText('Budget older')).not.toBeVisible();
+  await dialog.getByLabel('关键词').fill('budget');
+  await dialog.getByRole('button', { name: '查找', exact: true }).click();
+  await expect(dialog.getByText('Budget latest')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('all-room-history.png') });
+  for (const format of ['txt', 'md', 'html']) {
+    await dialog.getByLabel('导出格式').selectOption(format);
+    const downloaded = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '导出全部匹配记录' }).click();
+    const content = await readFile(await (await downloaded).path(), 'utf8');
+    expect(content).toContain('Random');
+    expect(content).toContain('!second:example.test');
+    expect(content).toContain('!room:example.test');
+    expect(content).toContain('Budget older');
+    expect(content).not.toContain('Unrelated message');
+    expect(content.indexOf('Budget older')).toBeLessThan(content.indexOf('Budget latest'));
+    expect(content).toContain(
+      `${encodeURIComponent('!second:example.test')}/${encodeURIComponent(targetEvent)}`
+    );
+  }
+  expect(await core.commands()).not.toContain('timeline.history_page');
+  await dialog.getByLabel('房间', { exact: true }).selectOption('!second:example.test');
+  const details = dialog.getByRole('button', { name: /^日期与筛选：/ });
+  if (await details.isVisible()) await details.click();
+  await expect(dialog.getByRole('button', { name: '读取全部历史' })).toBeVisible();
+  await expect(dialog.getByText('Budget latest')).not.toBeVisible();
+  expect(await core.commands()).toContain('timeline.history_cache');
+  expect(await core.commands()).not.toContain('timeline.history_page');
+
+  await dialog.getByLabel('房间', { exact: true }).selectOption('');
+  await dialog.getByRole('button', { name: '下一页', exact: true }).click();
+  const result = dialog.getByRole('article').filter({ hasText: 'Budget older' });
+  await expect(result.getByText('Random', { exact: true })).toBeVisible();
+  await result.getByRole('button', { name: '跳转到消息', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page).toHaveURL((url) => url.searchParams.get('event') === targetEvent);
+  await expect(timeline.itemByEventId(targetEvent)).toBeInViewport();
+  await expect(timeline.itemByEventId(targetEvent)).toContainText('Random message 4');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/search(?:[?#].*)?$/);
+  await expect(dialog).not.toBeVisible();
 });

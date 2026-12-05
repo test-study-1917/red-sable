@@ -46,8 +46,18 @@ pub(super) struct Document {
     pub(super) encrypted: Option<bool>,
     #[serde(default)]
     pub(super) media: Vec<(Option<u32>, RoomAttachmentContentView)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sticker: Option<Sticker>,
     #[serde(default)]
     pub(super) state: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Sticker {
+    pub(super) source: String,
+    pub(super) mime: Option<String>,
+    pub(super) width: Option<u64>,
+    pub(super) height: Option<u64>,
 }
 
 impl Document {
@@ -62,6 +72,7 @@ impl Document {
             && self.edit_id == other.edit_id
             && self.encrypted == other.encrypted
             && self.media == other.media
+            && self.sticker == other.sticker
             && self.state == other.state
     }
 
@@ -399,6 +410,7 @@ pub(super) fn document_of(
         edit_id: None,
         encrypted: Some(encrypted),
         media: attachment_contents(&message.content.msgtype, content),
+        sticker: None,
         state: false,
     }
 }
@@ -446,7 +458,13 @@ pub(super) fn sticker_document(sticker: &OriginalSyncStickerEvent) -> Document {
         sticker.origin_server_ts.get().into(),
         std::iter::once(sticker.content.body.as_str()),
     );
-    document.attachments = Vec::new();
+    document.attachments.clear();
+    document.sticker = Some(Sticker {
+        source: crate::view::media_source(&sticker.content.source.clone().into()),
+        mime: sticker.content.info.mimetype.clone(),
+        width: sticker.content.info.width.map(u64::from),
+        height: sticker.content.info.height.map(u64::from),
+    });
     document
 }
 
@@ -474,6 +492,7 @@ fn poll_document<'text>(
         edit_id: None,
         encrypted: None,
         media: Vec::new(),
+        sticker: None,
         state: false,
     }
 }
@@ -539,6 +558,7 @@ fn plain_document(raw: &serde_json::Value, body: String) -> Option<Document> {
         edit_id: None,
         encrypted: None,
         media: Vec::new(),
+        sticker: None,
         state: false,
     })
 }
@@ -578,6 +598,7 @@ pub(super) fn state_document(
         edit_id: None,
         encrypted: None,
         media: Vec::new(),
+        sticker: None,
         state: true,
     }
 }

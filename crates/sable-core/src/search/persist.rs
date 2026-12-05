@@ -1,5 +1,10 @@
-//! What the crawler and the ignored-user watcher keep next to the index, and
-//! the removal of what older versions stored in the SDK state store instead.
+//! What the crawler and the ignored-user watcher keep next to the index.
+
+mod legacy;
+
+pub(super) use legacy::migrate_legacy;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use legacy::{LEGACY_ROOM_CATALOG, legacy_document_room};
 
 use std::collections::BTreeMap;
 
@@ -8,12 +13,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::store::Store;
-use crate::store::StoreError;
 
 const CRAWL_SCHEMA: u32 = 5;
 const CRAWL_KEY: &str = "crawl";
 const IGNORED_KEY: &str = "ignored";
-const LEGACY_PURGED_KEY: &str = "legacy-purged";
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct StoredCrawl {
@@ -27,6 +30,8 @@ pub(super) struct StoredCrawlRoom {
     pub(super) shared_resume: bool,
     #[serde(default)]
     pub(super) frontier: Option<u64>,
+    #[serde(default)]
+    pub(super) frontier_until: Option<u64>,
     #[serde(default = "default_gapped")]
     pub(super) gapped: bool,
     pub(super) token: Option<String>,
@@ -85,7 +90,7 @@ pub(super) async fn load_crawl(store: &Store) -> StoredCrawl {
         return StoredCrawl::default();
     };
     match serde_json::from_slice::<StoredCrawl>(&bytes) {
-        Ok(stored) if stored.version == CRAWL_SCHEMA => stored,
+        Ok(stored) if (2..=CRAWL_SCHEMA).contains(&stored.version) => stored,
         Ok(stored) => {
             info!(
                 found = stored.version,
@@ -148,94 +153,6 @@ pub(super) async fn save_ignored(store: &Store, ignored: &[OwnedUserId]) {
     }
 }
 
-/// Removes what versions before the SQLite index kept in the SDK state store,
-/// once. The crawler rebuilds the index, so none of it is converted.
-pub(super) async fn purge_legacy(store: &Store, client: &matrix_sdk::Client, store_id: &str) {
-    if read(store, LEGACY_PURGED_KEY).await.is_some() {
-        return;
-    }
-    #[cfg(target_family = "wasm")]
-    remove_search_database(store_id).await;
-    #[cfg(not(target_family = "wasm"))]
-    let _ = store_id;
-    match purge_state_store(client).await {
-        Ok(()) => {
-            write(store, LEGACY_PURGED_KEY, vec![1]).await;
-        }
-        Err(error) => warn!("removing the old search index failed: {error}"),
-    }
-}
-
-fn legacy_key(room_id: &OwnedRoomId) -> Vec<u8> {
-    format!("sable.search.documents.{room_id}").into_bytes()
-}
-
-fn manifest_key(room_id: &OwnedRoomId) -> Vec<u8> {
-    format!("sable.search.room.{room_id}").into_bytes()
-}
-
-fn chunk_key(room_id: &OwnedRoomId, chunk: u64) -> Vec<u8> {
-    format!("sable.search.chunk.{room_id}.{chunk}").into_bytes()
-}
-
-const ROOMS_KEY: &[u8] = b"sable.search.rooms";
-const OLD_CRAWL_KEY: &[u8] = b"sable.search.crawl";
-const OLD_IGNORED_KEY: &[u8] = b"sable.search.ignored";
-const ZLIB_HEADER: u8 = 0x78;
-
-fn inflated(bytes: &[u8]) -> Vec<u8> {
-    if bytes.first() == Some(&ZLIB_HEADER) {
-        miniz_oxide::inflate::decompress_to_vec_zlib(bytes).unwrap_or_default()
-    } else {
-        bytes.to_vec()
-    }
-}
-
-async fn purge_state_store(client: &matrix_sdk::Client) -> Result<(), StoreError> {
-    let state = client.state_store();
-    let mut rooms: Vec<OwnedRoomId> = state
-        .get_custom_value(ROOMS_KEY)
-        .await
-        .map_err(StoreError::backend)?
-        .map_or_else(Vec::new, |bytes| {
-            serde_json::from_slice(&inflated(&bytes)).unwrap_or_default()
-        });
-    for room in client.joined_rooms() {
-        if !rooms.iter().any(|listed| listed == room.room_id()) {
-            rooms.push(room.room_id().to_owned());
-        }
-    }
-
-    for room_id in &rooms {
-        let chunks = state
-            .remove_custom_value(&manifest_key(room_id))
-            .await
-            .map_err(StoreError::backend)?
-            .and_then(|manifest| {
-                serde_json::from_slice::<serde_json::Value>(&inflated(&manifest)).ok()
-            })
-            .and_then(|manifest| manifest.get("next_chunk")?.as_u64())
-            .unwrap_or(0);
-        for chunk in 0..chunks {
-            state
-                .remove_custom_value(&chunk_key(room_id, chunk))
-                .await
-                .map_err(StoreError::backend)?;
-        }
-        state
-            .remove_custom_value(&legacy_key(room_id))
-            .await
-            .map_err(StoreError::backend)?;
-    }
-    for key in [ROOMS_KEY, OLD_CRAWL_KEY, OLD_IGNORED_KEY] {
-        state
-            .remove_custom_value(key)
-            .await
-            .map_err(StoreError::backend)?;
-    }
-    Ok(())
-}
-
 #[cfg(not(target_family = "wasm"))]
 pub(super) async fn remove_dictionary(base_store: &str) {
     let directory = std::path::Path::new(base_store).join("search-dictionaries");
@@ -249,12 +166,6 @@ pub(super) async fn remove_dictionary(base_store: &str) {
 #[cfg(target_family = "wasm")]
 pub(super) async fn remove_dictionary() {
     remove_indexed_database("sable-search-dictionary").await;
-}
-
-/// Older versions kept the index in an `IndexedDB` database of its own.
-#[cfg(target_family = "wasm")]
-async fn remove_search_database(store_id: &str) {
-    remove_indexed_database(&format!("{store_id}::sable-search")).await;
 }
 
 #[cfg(target_family = "wasm")]

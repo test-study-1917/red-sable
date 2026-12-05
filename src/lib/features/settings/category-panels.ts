@@ -41,6 +41,7 @@ import DeveloperNotifications from '#lib/features/settings/DeveloperNotification
 import DeveloperPushHistory from '#lib/features/settings/DeveloperPushHistory.svelte';
 import DeveloperSearchMetrics from '#lib/features/settings/DeveloperSearchMetrics.svelte';
 import SearchSharingStatus from '#lib/features/settings/SearchSharingStatus.svelte';
+import SearchBackupSettings from '#lib/features/settings/SearchBackupSettings.svelte';
 import DeveloperSentry from '#lib/features/settings/DeveloperSentry.svelte';
 import PresenceSharingSettings from '#lib/features/settings/PresenceSharingSettings.svelte';
 import SoundVolumeSettings from '../call/SoundVolumeSettings.svelte';
@@ -61,6 +62,7 @@ export const panelComponents: Partial<Record<string, Component>> = {
   'matrix-link-handler': MatrixLinkHandler,
   'developer-search-metrics': DeveloperSearchMetrics,
   'search-sharing-status': SearchSharingStatus,
+  'search-backup': SearchBackupSettings,
   'notification-permission': NotificationPermission,
   'notification-defaults': NotificationDefaults,
   'mention-notifications': MentionNotifications,

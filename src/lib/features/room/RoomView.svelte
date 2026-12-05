@@ -1179,6 +1179,8 @@
     historyReachesStart={timeline.backwardPagination === 'end'}
     historyReachesLatest={timeline.reachesLatest}
     onReadHistoryPage={core.rpc.timeline.historyPage}
+    onReadHistoryCache={core.rpc.timeline.historyCache}
+    onClearHistoryCache={core.rpc.timeline.historyClear}
     onJumpToHistoryMessage={jumpToEvent}
     {desktop}
     {threads}

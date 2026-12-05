@@ -78,6 +78,7 @@ domains! {
     rooms,
     rtc,
     search,
+    search_backup,
     session,
     spaces,
     timeline,

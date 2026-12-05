@@ -13,7 +13,7 @@ use sable_sql::{Rows, Statement, Value, statement};
 pub(super) use self::lifecycle::Removal;
 pub(super) use self::query::PageStep;
 pub(crate) use self::query::expands;
-pub(super) use self::tx::RoomTx;
+pub(super) use self::tx::{RoomTx, decode};
 use super::document::Document;
 use super::exec::Exec;
 pub(super) use super::exec::{Result, SqlError};
@@ -40,6 +40,18 @@ pub(crate) fn search_key(store_key: &crate::secrets::Key) -> Option<crate::secre
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn cipher_key(key: &crate::secrets::Key) -> zeroize::Zeroizing<String> {
+    use std::fmt::Write as _;
+
+    let mut hex = zeroize::Zeroizing::new(String::from("x'"));
+    for byte in key.iter() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex.push('\'');
+    hex
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) enum Location {
     Memory,
     File(std::path::PathBuf),
@@ -52,18 +64,14 @@ pub(super) fn open_connection(
     location: &Location,
     key: Option<&crate::secrets::Key>,
 ) -> std::result::Result<rusqlite::Connection, sable_sql::OpenError> {
-    use std::fmt::Write as _;
-
     let connection = match location {
         Location::Memory => rusqlite::Connection::open_in_memory()?,
         Location::File(path) => rusqlite::Connection::open(path)?,
     };
     if let Some(key) = key {
-        let mut pragma = zeroize::Zeroizing::new(String::from("PRAGMA key = \"x'"));
-        for byte in key.iter() {
-            let _ = write!(pragma, "{byte:02x}");
-        }
-        pragma.push_str("'\";");
+        let mut pragma = zeroize::Zeroizing::new(String::from("PRAGMA key = \""));
+        pragma.push_str(cipher_key(key).as_str());
+        pragma.push_str("\";");
         connection.execute_batch(&pragma)?;
     }
     sable_sql::prepare(&connection, matches!(location, Location::File(_)))?;
@@ -71,26 +79,110 @@ pub(super) fn open_connection(
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn open_or_start_over(
-    directory: &std::path::Path,
+fn open_account_connection(
+    location: &Location,
     key: Option<&crate::secrets::Key>,
-) -> std::result::Result<rusqlite::Connection, sable_sql::OpenError> {
-    let location = Location::File(directory.join(DATABASE));
-    open_connection(&location, key).or_else(|error| {
-        if !error.starts_over() {
-            return Err(error);
+) -> std::result::Result<rusqlite::Connection, crate::store::StoreError> {
+    use std::io::Read as _;
+
+    let error = match open_connection(location, key) {
+        Ok(connection) => return Ok(connection),
+        Err(error) => error,
+    };
+    if let (Location::File(path), Some(key), sable_sql::OpenError::Sqlite(sqlite)) =
+        (location, key, &error)
+        && sqlite.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+    {
+        let mut header = [0; 16];
+        std::fs::File::open(path)?.read_exact(&mut header)?;
+        if &header == b"SQLite format 3\0" {
+            encrypt_plaintext(path, key)?;
+            return open_connection(location, Some(key)).map_err(crate::store::StoreError::backend);
         }
-        tracing::warn!("the search database cannot be used, starting it over: {error}");
-        remove_files(directory);
-        open_connection(&location, key)
-    })
+    }
+    Err(crate::store::StoreError::backend(error))
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn remove_files(directory: &std::path::Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(directory.join(format!("{DATABASE}{suffix}")));
+fn encrypt_plaintext(
+    path: &std::path::Path,
+    key: &crate::secrets::Key,
+) -> std::result::Result<(), crate::store::StoreError> {
+    use crate::store::StoreError;
+
+    let directory = path
+        .parent()
+        .ok_or(StoreError::Invalid("no search database directory"))?;
+    let temporary = tempfile::NamedTempFile::new_in(directory)?.into_temp_path();
+    let temporary_name = temporary
+        .to_str()
+        .ok_or(StoreError::Invalid("the search database path is not text"))?;
+    let source = rusqlite::Connection::open(path).map_err(StoreError::backend)?;
+    let copy = || -> rusqlite::Result<()> {
+        source.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &source,
+            rusqlite::TransactionBehavior::Exclusive,
+        )?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        transaction.execute(
+            "ATTACH DATABASE ?1 AS encrypted KEY ?2",
+            (temporary_name, cipher_key(key).as_str()),
+        )?;
+        transaction.execute_batch("PRAGMA encrypted.auto_vacuum = INCREMENTAL;")?;
+        transaction.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
+        transaction.execute_batch(&format!("PRAGMA encrypted.user_version = {version};"))?;
+        for table in [
+            "room",
+            "doc",
+            "classified",
+            "edit",
+            "redacted",
+            "pending_edit",
+            "meta",
+        ] {
+            let differs: bool = transaction.query_row(
+                &format!("SELECT EXISTS (SELECT * FROM main.{table} EXCEPT SELECT * FROM encrypted.{table})
+                    OR EXISTS (SELECT * FROM encrypted.{table} EXCEPT SELECT * FROM main.{table})"),
+                [],
+                |row| row.get(0),
+            )?;
+            if differs {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        transaction.commit()?;
+        source.execute_batch("DETACH DATABASE encrypted;")
+    };
+    copy().map_err(StoreError::backend)?;
+    let encrypted = Location::File(temporary.to_path_buf());
+    let verified = open_connection(&encrypted, Some(key)).map_err(StoreError::backend)?;
+    sable_sql::verify_index(&verified).map_err(StoreError::backend)?;
+    verified
+        .pragma_update(None, "journal_mode", "DELETE")
+        .map_err(StoreError::backend)?;
+    drop(verified);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&temporary)?
+        .sync_all()?;
+    // Checkpoint the original before publishing so its WAL cannot follow the replacement.
+    let journal: String = source
+        .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+        .map_err(StoreError::backend)?;
+    if journal != "delete" {
+        return Err(StoreError::Invalid(
+            "the plaintext search database is still in use",
+        ));
     }
+    // Windows requires closed handles for replacement. The app's session lock covers the swap.
+    #[cfg(windows)]
+    drop(source);
+    temporary.persist(path).map_err(|error| error.error)?;
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
 }
 
 #[derive(Default)]
@@ -119,6 +211,10 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    pub(super) fn same_backup_store(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.exec, &other.exec)
+    }
+
     pub(super) fn from_exec(exec: Exec) -> Self {
         Self {
             exec: Arc::new(exec),
@@ -152,15 +248,16 @@ impl Store {
         let key = match crate::store_encryption::saved_key(store_id) {
             Ok(key) => key.as_ref().and_then(search_key),
             Err(error) => {
-                tracing::warn!("the search index keeps to memory without its key: {error}");
-                return Self::memory();
+                tracing::warn!("the search database key could not be read: {error}");
+                return Self::from_exec(Exec::Unavailable);
             }
         };
         let directory = std::path::Path::new(store_id).join(DIRECTORY);
         let file = Arc::new((Location::File(directory.join(DATABASE)), key.clone()));
+        let location = file.clone();
         let opened = tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&directory)?;
-            open_or_start_over(&directory, key.as_ref()).map_err(std::io::Error::other)
+            open_account_connection(&location.0, key.as_ref())
         })
         .await;
         match opened {
@@ -171,8 +268,8 @@ impl Store {
                 file: Some(file),
             },
             Ok(Err(error)) => {
-                tracing::warn!("the search index keeps to memory: {error}");
-                Self::memory()
+                tracing::warn!("the search database could not be opened: {error}");
+                Self::from_exec(Exec::Unavailable)
             }
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
@@ -215,13 +312,51 @@ impl Store {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(crate) fn open_account(store_id: &str) -> std::future::Ready<Self> {
-        std::future::ready(super::store_web::open_account(store_id))
+    pub(crate) async fn open_account(store_id: &str) -> Self {
+        let store = super::store_web::open_account(store_id);
+        if let Err(error) = store.run(Vec::new()).await {
+            tracing::warn!("the search database could not be opened: {error}");
+        }
+        store
     }
 
     /// Whether statements can run now. On the web a worker has to be attached first.
     pub(crate) fn ready(&self) -> bool {
         self.exec.ready()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn durable(&self) -> bool {
+        self.file.is_some()
+            && matches!(&*self.exec, Exec::Native(connection) if connection.lock().is_some())
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn durable(&self) -> bool {
+        matches!(&*self.exec, Exec::Web(Some(database))
+            if super::store_web::database_durability(database) == Some(true))
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn session_only(&self) -> bool {
+        matches!(&*self.exec, Exec::Web(Some(database))
+            if super::store_web::database_durability(database) == Some(false))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn ensure_durable(&self) -> std::future::Ready<Result<bool>> {
+        std::future::ready(Ok(self.durable()))
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) async fn ensure_durable(&self) -> Result<bool> {
+        if let Exec::Web(Some(database)) = &*self.exec
+            && super::store_web::attached()
+            && super::store_web::database_durability(database).is_none()
+        {
+            self.run(Vec::new()).await?;
+        }
+        Ok(self.durable())
     }
 
     pub(super) async fn run(&self, statements: Vec<Statement>) -> Result<Vec<Rows>> {
@@ -348,6 +483,14 @@ impl Store {
     }
 
     pub(super) async fn forget_room(&self, room_id: &RoomId) -> Result<()> {
+        self.delete_room_history(room_id, None).await
+    }
+
+    pub(super) async fn clear_room_history(&self, room_id: &RoomId, cleared_at: u64) -> Result<()> {
+        self.delete_room_history(room_id, Some(cleared_at)).await
+    }
+
+    async fn delete_room_history(&self, room_id: &RoomId, cleared_at: Option<u64>) -> Result<()> {
         let room = room_id.as_str();
         let statements = [
             "doc",
@@ -358,7 +501,25 @@ impl Store {
             "room",
         ]
         .map(|table| statement!(format!("DELETE FROM {table} WHERE room_id = ?1"), room));
-        self.run(statements.into()).await.map(drop)
+        let mut statements = Vec::from(statements);
+        statements.push(statement!(
+            "DELETE FROM meta WHERE key = ?1",
+            super::history::history_key(room_id)
+        ));
+        let key = super::history::cleared_history_key(room_id);
+        if let Some(cleared_at) = cleared_at {
+            statements.push(statement!(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                key, cleared_at.to_string().into_bytes()
+            ));
+            statements.push(statement!(
+                "INSERT INTO room (room_id, floor) VALUES (?1, 0)",
+                room
+            ));
+        } else {
+            statements.push(statement!("DELETE FROM meta WHERE key = ?1", key));
+        }
+        self.run(statements).await.map(drop)
     }
 
     /// The bytes the database holds, not counting pages waiting for reuse.
@@ -475,7 +636,6 @@ impl Store {
         })
     }
 
-    #[cfg(test)]
     pub(super) async fn set_floor(&self, room_id: &RoomId, floor: u64) -> Result<()> {
         self.rows(statement!(
             "INSERT INTO room (room_id, floor) VALUES (?1, ?2)

@@ -76,6 +76,7 @@ base64 = "0.23"
 sha2 = "0.11"
 getrandom = "0.4"
 aes = { version = "0.9.3", default-features = false }
+aes-gcm = "0.11"
 ctr = { version = "0.10.1", default-features = false }
 hkdf = "0.13"
 hmac = "0.13"
@@ -83,7 +84,6 @@ zeroize = "1.9.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sable-sql = { path = "../sable-sql", version = "0.1.0", features = ["engine"] }
-aes-gcm = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdh"] }
 reqwest = { version = "0.13", default-features = false, features = ["socks", "gzip"] }
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "automatic-room-key-forwarding"] }
@@ -122,7 +122,7 @@ secret-service = { version = "5.2.0", features = ["rt-async-io-crypto-rust"] }
 webpki-roots = "1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-matrix_indexed_db_futures = { version = "0.7", features = ["typed-arrays", "version-change"] }
+matrix_indexed_db_futures = { version = "0.7", features = ["list-databases", "typed-arrays", "version-change"] }
 matrix-sdk = { workspace = true, features = ["indexeddb", "js", "automatic-room-key-forwarding"] }
 matrix-sdk-indexeddb = { workspace = true, features = [
   "e2e-encryption",

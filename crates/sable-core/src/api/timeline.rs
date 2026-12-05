@@ -1,16 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use matrix_sdk::deserialized_responses::TimelineEvent;
-use matrix_sdk::room::{ListThreadsOptions, MessagesOptions, Receipts};
+use matrix_sdk::room::{ListThreadsOptions, Receipts};
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp;
 use matrix_sdk::ruma::api::client::threads::get_threads::v1::IncludeThreads;
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::fully_read::FullyReadEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType as StoredReceiptType};
-use matrix_sdk::ruma::events::{AnySyncTimelineEvent, fully_read::FullyReadEventContent};
-use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UInt, UserId,
 };
@@ -41,6 +39,9 @@ domain! {
     events,
     timestamp_to_event,
     history_page,
+    history_cache,
+    history_local,
+    history_clear,
     list_threads,
     thread_replies,
     event_source,
@@ -354,14 +355,6 @@ impl SessionHandler for TimestampToEventParams {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "typegen", derive(specta::Type))]
-pub struct HistoryPageCursor {
-    from: String,
-    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
-    stop_at: Option<OwnedEventId>,
-}
-
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
 pub struct HistoryPageParams {
@@ -371,179 +364,87 @@ pub struct HistoryPageParams {
     after: Option<u64>,
     #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
     before: Option<u64>,
-    cursor: Option<HistoryPageCursor>,
-}
-
-#[derive(Debug, Default, Serialize)]
-#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
-pub struct HistoryPageOk {
-    items: Vec<TimelineItemView>,
-    cursor: Option<HistoryPageCursor>,
-    /// At least one unredacted event in the requested range could not be decrypted.
-    has_undecryptable_events: bool,
-}
-
-struct HistoryPageStart {
-    from: Option<String>,
-    stop_at: Option<OwnedEventId>,
-}
-
-impl HistoryPageParams {
-    async fn page_start(
-        &self,
-        session: &SignedIn,
-        room: &matrix_sdk::Room,
-    ) -> Result<Option<HistoryPageStart>, RpcError> {
-        if let Some(cursor) = &self.cursor {
-            return Ok(Some(HistoryPageStart {
-                from: Some(cursor.from.clone()),
-                stop_at: cursor.stop_at.clone(),
-            }));
-        }
-
-        // Use the first event after the interval so all events at the
-        // inclusive end time are reachable by backward pagination.
-        let upper_anchor = match self.before {
-            Some(before) => {
-                history_anchor(
-                    session,
-                    &self.room_id,
-                    before.saturating_add(1),
-                    Direction::Forward,
-                )
-                .await?
-            }
-            None => None,
-        };
-        let from = match upper_anchor {
-            Some(anchor) => {
-                let context = room
-                    .event_with_context(&anchor, false, UInt::from(0u8), None)
-                    .await
-                    .or_failed(session.core(), "history_context")?;
-                let Some(from) = context.prev_batch_token else {
-                    return Ok(None);
-                };
-                Some(from)
-            }
-            None => None,
-        };
-        let stop_at = match self.after {
-            Some(after) => {
-                history_anchor(
-                    session,
-                    &self.room_id,
-                    after.saturating_sub(1),
-                    Direction::Backward,
-                )
-                .await?
-            }
-            None => None,
-        };
-        Ok(Some(HistoryPageStart { from, stop_at }))
-    }
+    cursor: Option<crate::search::history::HistoryPageCursor>,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    use_cache: bool,
 }
 
 impl SessionHandler for HistoryPageParams {
-    type Ok = HistoryPageOk;
+    type Ok = crate::search::history::HistoryPageOk;
 
-    async fn run(self, session: &SignedIn) -> Result<HistoryPageOk, RpcError> {
-        let room = session.room(&self.room_id)?;
-        let Some(start) = self.page_start(session, &room).await? else {
-            return Ok(HistoryPageOk::default());
-        };
-        let mut options = MessagesOptions::backward().from(start.from.as_deref());
-        options.limit = UInt::from(100u8);
-        let messages = room
-            .messages(options)
-            .await
-            .or_failed(session.core(), "history_page")?;
-        let reached_start = start.stop_at.as_deref().is_some_and(|stop_at| {
-            messages
-                .chunk
-                .iter()
-                .any(|event| event.event_id() == Some(stop_at))
-        });
-        let cursor = messages
-            .end
-            .filter(|_| !reached_start)
-            .map(|from| HistoryPageCursor {
-                from,
-                stop_at: start.stop_at,
-            });
-
-        let push = room.push_context().await.ok().flatten();
-        let mut has_undecryptable_events = false;
-        let candidates = messages.chunk.into_iter().filter(|event| {
-            let Some(timestamp) = event.timestamp() else {
-                return false;
-            };
-            let timestamp = u64::from(timestamp.0);
-            if self.after.is_some_and(|after| timestamp < after)
-                || self.before.is_some_and(|before| timestamp > before)
-            {
-                return false;
-            }
-            let raw = event.raw();
-            match raw.get_field::<String>("type").ok().flatten().as_deref() {
-                Some("m.room.message" | "m.sticker") => {
-                    crate::messages::replaced_event(event).is_none()
-                }
-                Some("m.room.encrypted") => {
-                    // Room::messages has already tried to decrypt the event.
-                    let redacted = raw
-                        .get_field::<serde_json::Value>("unsigned")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
-                    has_undecryptable_events |= !redacted;
-                    false
-                }
-                _ => false,
-            }
-        });
-        let items = futures_util::future::join_all(candidates.map(|event| {
-            let room = &room;
-            let push = push.as_ref();
-            async move {
-                let latest = async {
-                    let unsigned = event
-                        .raw()
-                        .get_field::<Raw<serde_json::Value>>("unsigned")
-                        .ok()??;
-                    let relations = unsigned
-                        .get_field::<Raw<serde_json::Value>>("m.relations")
-                        .ok()??;
-                    let edit = relations
-                        .get_field::<Raw<AnySyncTimelineEvent>>("m.replace")
-                        .ok()??;
-                    let edit = match edit.get_field::<String>("type").ok()??.as_str() {
-                        "m.room.encrypted" => room
-                            .decrypt_event(&edit.cast_unchecked(), push)
-                            .await
-                            .ok()?,
-                        _ => TimelineEvent::from_plaintext(edit),
-                    };
-                    crate::messages::latest_valid_replacement(&event, std::slice::from_ref(&edit))
-                        .cloned()
-                }
+    async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        if !self.use_cache {
+            return session
+                .read_server_history(&self.room_id, self.after, self.before, self.cursor)
                 .await;
-                view::standalone_item(session, room, event, latest, push).await
-            }
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-        Ok(HistoryPageOk {
-            items,
-            cursor,
-            has_undecryptable_events,
-        })
+        }
+        session
+            .extend_cached_history(&self.room_id, self.after, self.before, self.cursor)
+            .await
     }
 }
 
-async fn history_anchor(
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct HistoryCacheParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    room_id: OwnedRoomId,
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    after: Option<u64>,
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    before: Option<u64>,
+    cursor: Option<crate::search::history::HistoryCacheCursor>,
+}
+
+impl SessionHandler for HistoryCacheParams {
+    type Ok = crate::search::history::HistoryCacheOk;
+
+    async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        session
+            .cached_history(&self.room_id, self.after, self.before, self.cursor)
+            .await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct HistoryLocalParams {
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    after: Option<u64>,
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    before: Option<u64>,
+    cursor: Option<crate::search::history::local::LocalHistoryCursor>,
+    filter: crate::search::history::local::LocalHistoryFilter,
+}
+
+impl SessionHandler for HistoryLocalParams {
+    type Ok = crate::search::history::local::LocalHistoryOk;
+    const ENDS_WITH_SESSION: bool = true;
+
+    async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        session
+            .local_history(self.after, self.before, self.cursor, &self.filter)
+            .await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct HistoryClearParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    room_id: OwnedRoomId,
+}
+
+impl SessionHandler for HistoryClearParams {
+    type Ok = ();
+
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.clear_cached_history(&self.room_id).await
+    }
+}
+
+pub(crate) async fn history_anchor(
     session: &SignedIn,
     room_id: &RoomId,
     ts: u64,

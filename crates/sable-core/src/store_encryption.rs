@@ -579,6 +579,7 @@ async fn copy_state(source_dir: &Path, target_dir: &Path, key: &Key) -> Result<(
     let target = SqliteStateStore::open_with_config(&config(target_dir, Some(key)))
         .await
         .map_err(StoreError::backend)?;
+    let mut legacy_rooms = Vec::new();
     for name in &names {
         let Some(name) = name.strip_prefix(b"custom:") else {
             continue;
@@ -591,11 +592,23 @@ async fn copy_state(source_dir: &Path, target_dir: &Path, key: &Key) -> Result<(
             .await
             .map_err(StoreError::backend)?
         {
+            legacy_rooms.extend(crate::search::legacy_document_room(name));
             target
                 .set_custom_value_no_read(name, value)
                 .await
                 .map_err(StoreError::backend)?;
         }
+    }
+    // Early search indexes kept their per-room keys without a room catalogue, and the
+    // encrypted state store hashes those keys without preserving the cached room list.
+    if !legacy_rooms.is_empty() {
+        target
+            .set_custom_value_no_read(
+                crate::search::LEGACY_ROOM_CATALOG.as_bytes(),
+                serde_json::to_vec(&legacy_rooms)?,
+            )
+            .await
+            .map_err(StoreError::backend)?;
     }
     target.close().await.map_err(StoreError::backend)?;
     source.close().await.map_err(StoreError::backend)
@@ -871,6 +884,38 @@ mod tests {
         let raw =
             std::fs::read(store_dir(store_id).join(matrix_sdk::STATE_STORE_DATABASE_NAME)).unwrap();
         assert!(!raw.windows(16).any(|window| window == b"reaction history"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_search_room_can_be_found_without_a_room_catalogue_after_encryption() {
+        let directory = tempfile::tempdir().unwrap();
+        let store_id = directory.path().to_str().unwrap();
+        let source = store_dir(store_id);
+        std::fs::create_dir_all(&source).unwrap();
+        let state = SqliteStateStore::open(&source, None).await.unwrap();
+        let room = room_id!("!legacy:example.org");
+        let name = format!("sable.search.documents.{room}");
+        state
+            .set_custom_value_no_read(name.as_bytes(), b"legacy slab".to_vec())
+            .await
+            .unwrap();
+        state.close().await.unwrap();
+
+        let key = super::account_key(store_id).await.unwrap().unwrap();
+        let state = SqliteStateStore::open_with_config(&config(source, Some(&key)))
+            .await
+            .unwrap();
+        let catalogue = state
+            .get_custom_value(crate::search::LEGACY_ROOM_CATALOG.as_bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        let rooms: Vec<ruma::OwnedRoomId> = serde_json::from_slice(&catalogue).unwrap();
+        assert_eq!(rooms, [room.to_owned()]);
+        assert_eq!(
+            state.get_custom_value(name.as_bytes()).await.unwrap(),
+            Some(b"legacy slab".to_vec())
+        );
     }
 
     #[tokio::test]

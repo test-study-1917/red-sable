@@ -2129,7 +2129,7 @@ version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54e3a499943fd5180aeffcb708164ffb22125ceeccb05491b5297981d37d6249"
 dependencies = [
- "impartial-ord",
+ "impartial-ord 2.0.0",
  "itoa",
  "macroific 3.1.0",
  "proc-macro2",
@@ -4077,6 +4077,17 @@ checksum = "2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6"
 
 [[package]]
 name = "impartial-ord"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ab604ee7085efba6efc65e4ebca0e9533e3aff6cb501d7d77b211e3a781c6d5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "impartial-ord"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc680e03d1a08bdc1c01b60e0c39723430ced63d8cabd93cee0449b6ba916a25"
@@ -5273,6 +5284,7 @@ dependencies = [
  "derive_more 2.1.1",
  "fancy_constructor",
  "futures-core",
+ "impartial-ord 1.0.6",
  "js-sys",
  "matrix_indexed_db_futures_macros_internal",
  "sealed 0.6.0",
@@ -8248,7 +8260,9 @@ version = "0.1.0"
 dependencies = [
  "rmp-serde",
  "rusqlite",
+ "sable-search",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
