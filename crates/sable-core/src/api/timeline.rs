@@ -365,12 +365,20 @@ pub struct HistoryPageParams {
     #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
     before: Option<u64>,
     cursor: Option<crate::search::history::HistoryPageCursor>,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    use_cache: bool,
 }
 
 impl SessionHandler for HistoryPageParams {
     type Ok = crate::search::history::HistoryPageOk;
 
     async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        if !self.use_cache {
+            return session
+                .read_server_history(&self.room_id, self.after, self.before, self.cursor)
+                .await;
+        }
         session
             .extend_cached_history(&self.room_id, self.after, self.before, self.cursor)
             .await

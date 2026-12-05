@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::room::{MessagesOptions, PushContext};
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk::ruma::room_version_rules::RedactionRules;
@@ -489,22 +489,8 @@ impl SignedIn {
             if relevant {
                 affected.insert(event_id.to_owned());
             }
-            let bundled = event
-                .raw()
-                .get_field::<Value>("unsigned")
-                .ok()
-                .flatten()
-                .and_then(|unsigned| unsigned.pointer("/m.relations/m.replace").cloned())
-                .and_then(|replace| Raw::new(&replace).ok());
-            if let Some(edit) = bundled
-                && edit.get_field::<String>("type").ok().flatten().as_deref()
-                    == Some("m.room.encrypted")
-                && let Ok(edit) = room
-                    .decrypt_event(&edit.cast_unchecked(), push.as_ref())
-                    .await
-                && crate::messages::latest_valid_replacement(event, std::slice::from_ref(&edit))
-                    .is_some()
-            {
+            // The index already reads plaintext bundled edits.
+            if let Some(edit) = bundled_history_edit(room, event, push.as_ref(), true).await {
                 replacements.push(edit);
             }
         }
@@ -563,6 +549,29 @@ impl SignedIn {
             unreadable,
         ))
     }
+}
+
+async fn bundled_history_edit(
+    room: &matrix_sdk::Room,
+    event: &TimelineEvent,
+    push: Option<&PushContext>,
+    encrypted_only: bool,
+) -> Option<TimelineEvent> {
+    let unsigned = event.raw().get_field::<Raw<Value>>("unsigned").ok()??;
+    let relations = unsigned.get_field::<Raw<Value>>("m.relations").ok()??;
+    let edit = relations
+        .get_field::<Raw<AnySyncTimelineEvent>>("m.replace")
+        .ok()??;
+    let edit = match edit.get_field::<String>("type").ok()??.as_str() {
+        "m.room.encrypted" => room
+            .decrypt_event(&edit.cast_unchecked(), push)
+            .await
+            .ok()?,
+        _ if encrypted_only => return None,
+        _ => TimelineEvent::from_plaintext(edit),
+    };
+    crate::messages::latest_valid_replacement(event, std::slice::from_ref(&edit))?;
+    Some(edit)
 }
 
 fn redaction_target(event: &TimelineEvent, rules: &RedactionRules) -> Option<OwnedEventId> {
@@ -849,11 +858,119 @@ pub struct HistoryPageOk {
     #[cfg_attr(feature = "typegen", specta(optional, type = Vec<String>))]
     removed: Vec<OwnedEventId>,
     has_undecryptable_events: bool,
-    #[cfg_attr(feature = "typegen", specta(optional))]
-    remaining_undecryptable_events: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional, type = bool))]
+    remaining_undecryptable_events: Option<bool>,
 }
 
 impl SignedIn {
+    pub(crate) async fn read_server_history(
+        &self,
+        room_id: &OwnedRoomId,
+        after: Option<u64>,
+        before: Option<u64>,
+        cursor: Option<HistoryPageCursor>,
+    ) -> std::result::Result<HistoryPageOk, RpcError> {
+        let room = self.room(room_id)?;
+        let now = crate::now_ms();
+        let span = Span {
+            after: after.unwrap_or(0),
+            before: cursor
+                .as_ref()
+                .and_then(|cursor| cursor.through)
+                .or(before)
+                .unwrap_or(now)
+                .min(now),
+        };
+        if span.after > span.before {
+            return Ok(HistoryPageOk::default());
+        }
+        let (from, stop_at) = match cursor {
+            Some(cursor) => (Some(cursor.from), cursor.stop_at),
+            None => {
+                let Some(start) = self
+                    .history_page_start(&room, span, span.before == now)
+                    .await?
+                else {
+                    return Ok(HistoryPageOk::default());
+                };
+                start
+            }
+        };
+        let mut options = MessagesOptions::backward().from(from.as_deref());
+        options.limit = UInt::from(HISTORY_BATCH);
+        let messages = room
+            .messages(options)
+            .await
+            .or_failed(self.core(), "history_page")?;
+        let reached_start = stop_at.as_deref().is_some_and(|stop_at| {
+            messages
+                .chunk
+                .iter()
+                .any(|event| event.event_id() == Some(stop_at))
+        });
+        let cursor = messages
+            .end
+            .filter(|_| !reached_start)
+            .map(|from| HistoryPageCursor {
+                from,
+                stop_at,
+                through: Some(span.before),
+            });
+
+        let rules = room.clone_info().room_version_rules_or_default().redaction;
+        let removed: BTreeSet<_> = messages
+            .chunk
+            .iter()
+            .filter_map(|event| {
+                if is_redacted(event) {
+                    return event.event_id().map(ToOwned::to_owned);
+                }
+                redaction_target(event, &rules)
+            })
+            .collect();
+        let push = room.push_context().await.ok().flatten();
+        let mut has_undecryptable_events = false;
+        let candidates = messages.chunk.into_iter().filter(|event| {
+            if !event
+                .timestamp()
+                .is_some_and(|ts| in_span(u64::from(ts.0), span))
+                || event.event_id().is_some_and(|id| removed.contains(id))
+            {
+                return false;
+            }
+            if event.kind.is_utd() {
+                has_undecryptable_events = true;
+                return false;
+            }
+            matches!(
+                event
+                    .raw()
+                    .get_field::<String>("type")
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+                Some("m.room.message" | "m.sticker")
+            ) && crate::messages::replaced_event(event).is_none()
+        });
+        let (room, push) = (&room, push.as_ref());
+        let items = futures_util::future::join_all(candidates.map(|event| async move {
+            let latest = bundled_history_edit(room, &event, push, false).await;
+            crate::view::standalone_item(self, room, event, latest, push).await
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+        Ok(HistoryPageOk {
+            items,
+            cursor,
+            removed: removed.into_iter().collect(),
+            has_undecryptable_events,
+            ..HistoryPageOk::default()
+        })
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "keeps a single locked read, fetch and checkpoint sequence together"
@@ -951,7 +1068,7 @@ impl SignedIn {
                 items: recovered,
                 removed,
                 has_undecryptable_events: progress.unreadable_in(requested),
-                remaining_undecryptable_events: progress.unreadable_in(requested),
+                remaining_undecryptable_events: Some(progress.unreadable_in(requested)),
                 cursor: None,
             });
         };
@@ -997,7 +1114,7 @@ impl SignedIn {
                 cursor: next_gap(&missing, through),
                 items: recovered,
                 removed,
-                remaining_undecryptable_events: progress.unreadable_in(requested),
+                remaining_undecryptable_events: Some(progress.unreadable_in(requested)),
                 ..HistoryPageOk::default()
             });
         };
@@ -1031,7 +1148,7 @@ impl SignedIn {
                 cursor: Some(gap_cursor(span, through)),
                 items: recovered,
                 removed,
-                remaining_undecryptable_events: progress.unreadable_in(requested),
+                remaining_undecryptable_events: Some(progress.unreadable_in(requested)),
                 ..HistoryPageOk::default()
             });
         }
@@ -1107,7 +1224,7 @@ impl SignedIn {
             cursor,
             removed,
             has_undecryptable_events: unreadable,
-            remaining_undecryptable_events: progress.unreadable_in(requested),
+            remaining_undecryptable_events: Some(progress.unreadable_in(requested)),
         })
     }
 

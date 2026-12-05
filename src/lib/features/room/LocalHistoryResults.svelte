@@ -106,7 +106,8 @@
     status = '正在查找本机记录…';
     let cursor = starts.at(-1) ?? null;
     try {
-      do {
+      for (;;) {
+        if (serial !== generation) return;
         const page = await read(query, cursor, serial);
         if (!page) return;
         cursor = page.cursor;
@@ -129,7 +130,7 @@
         }
         // Yield between cache pages so a long search remains interruptible.
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-      } while (serial === generation);
+      }
     } catch (error) {
       if (serial === generation) {
         console.warn('[sable history] Could not search local records', error);
@@ -180,13 +181,14 @@
     let cursor: LocalHistoryCursor | null = null;
     try {
       do {
+        if (serial !== generation) return;
         const page = await read(query, cursor, serial);
         if (!page) return;
         output.addNewestFirstPage(page.entries);
         cursor = page.cursor;
         status = `正在导出 · 已整理 ${output.count} 条`;
         if (cursor) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-      } while (cursor && serial === generation);
+      } while (cursor);
       if (serial !== generation) return;
       if (output.count) {
         const { after, before, query: term, category } = query.filters;

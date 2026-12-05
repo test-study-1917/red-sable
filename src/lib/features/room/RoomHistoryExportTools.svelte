@@ -78,6 +78,7 @@
   let hasUndecryptableEvents = $state(false);
   let feedback = $state('');
   let requestId = 0;
+  let queryUsesCache = false;
   let flushQuery: (() => void) | undefined;
   let visibleCount = $state(100);
   let dialog = $state<HTMLDialogElement | undefined>(undefined);
@@ -258,25 +259,28 @@
       if (serial === requestId && messageArea) messageArea.scrollTop = messageArea.scrollHeight;
       return;
     }
+    if (!queryUsesCache) return;
     cachedQueryReading = true;
     const cache = new HistoryExportCache();
-    queryPreviews.clear();
+    let refreshedRecords: readonly ExportedMessage[] = [];
+    const previews = new SvelteMap<string, TimelineItemView>();
+    let hasUnreadable = false;
     try {
-      await readCachedPages(
+      const refreshed = await readCachedPages(
         filters.after ? parseHistoryBoundary(filters.after, false) : null,
         filters.before ? parseHistoryBoundary(filters.before, true) : null,
         serial,
         (items, unreadable) => {
-          queryRecords = cache.collect(items, nameMap(source.members()));
-          collectPreviews(queryPreviews, items);
-          hasUndecryptableEvents = unreadable;
+          refreshedRecords = cache.collect(items, nameMap(source.members()));
+          collectPreviews(previews, items);
+          hasUnreadable = unreadable;
         }
       );
-    } catch (error) {
-      if (serial === requestId) {
-        console.warn('[sable history] Could not read cached history', error);
-        result = 'partial';
-      }
+      if (!refreshed || serial !== requestId) return;
+      queryRecords = refreshedRecords;
+      queryPreviews.clear();
+      for (const [id, preview] of previews) queryPreviews.set(id, preview);
+      hasUndecryptableEvents = hasUnreadable;
     } finally {
       if (serial === requestId) cachedQueryReading = false;
     }
@@ -352,16 +356,22 @@
     before: number | null,
     serial: number,
     append: (items: readonly TimelineItemView[], unreadable: boolean) => void
-  ): Promise<void> {
-    if (!source) return;
+  ): Promise<boolean> {
+    if (!source) return false;
     let cursor: HistoryCacheCursor | null = null;
     let unreadable = false;
     let step = 1;
     let pages = 0;
     let pending: TimelineItemView[] = [];
     do {
-      const response = await source.readCache({ room_id: source.roomId(), after, before, cursor });
-      if (serial !== requestId) return;
+      const response: Awaited<ReturnType<Rpc['timeline']['historyCache']>> | null = await source
+        .readCache({ room_id: source.roomId(), after, before, cursor })
+        .catch((error: unknown) => {
+          if (serial === requestId)
+            console.warn('[sable history] Could not read cached history', error);
+          return null;
+        });
+      if (!response || serial !== requestId) return false;
       sessionOnlyCache = response.session_only === true;
       unreadable ||= response.has_undecryptable_events;
       pending.push(...response.items);
@@ -374,6 +384,7 @@
         step *= 2;
       }
     } while (cursor);
+    return true;
   }
 
   async function clearHistory(): Promise<void> {
@@ -553,10 +564,7 @@
     const cache = new HistoryExportCache();
     const names = nameMap(source.members());
     const pending: (TimelineItemView | { event_id: string; content: { kind: 'redacted' } })[] = [];
-    flushQuery = () => {
-      queryRecords = cache.collect(pending, names);
-      pending.length = 0;
-    };
+    flushQuery = undefined;
     let batchSize = 1;
     let pages = 0;
     let cursor: HistoryPageCursor | null = null;
@@ -565,28 +573,43 @@
     hasUndecryptableEvents = false;
     loadedCacheReading = false;
     cachedQueryReading = false;
+    queryUsesCache = false;
     result = 'reading';
     visibleCount = 100;
     feedback = '';
     formatMenuOpen = false;
 
     try {
-      await readCachedPages(lower, upper, serial, (items, unreadable) => {
+      const useCache = await readCachedPages(lower, upper, serial, (items, unreadable) => {
         queryRecords = cache.collect(items, names);
         collectPreviews(queryPreviews, items);
         hasUndecryptableEvents = unreadable;
       });
       if (serial !== requestId) return;
+      queryUsesCache = useCache;
+      const results = useCache ? cache : new HistoryExportCache();
+      flushQuery = () => {
+        if (!pending.length) return;
+        queryRecords = results.collect(pending, names);
+        pending.length = 0;
+      };
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- cursor tracking is local to this request
       const seen = new Set<string>();
-      while (serial === requestId) {
+      for (;;) {
+        if (serial !== requestId) return;
         const response = await source.readPage({
           room_id: roomId,
           after: lower,
           before: upper,
           cursor,
+          use_cache: useCache,
         });
         if (serial !== requestId) return;
+        if (!useCache && cursor === null) {
+          queryRecords = [];
+          queryPreviews.clear();
+          hasUndecryptableEvents = false;
+        }
         hasUndecryptableEvents =
           response.remaining_undecryptable_events ??
           (hasUndecryptableEvents || response.has_undecryptable_events);

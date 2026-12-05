@@ -4054,6 +4054,7 @@ export type Rpc = {
 	after: number | null,
 	before: number | null,
 	cursor: HistoryPageCursor | null,
+	use_cache?: boolean,
 }) => Promise<{
 	items: TimelineItemView[],
 	cursor: HistoryPageCursor | null,

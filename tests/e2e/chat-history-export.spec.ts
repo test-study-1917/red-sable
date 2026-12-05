@@ -496,7 +496,12 @@ test.describe('phone room search', () => {
         .slice(1)
         .map((call) => call.params)
     ).toEqual(
-      quickBounds.map((range) => ({ room_id: '!room:example.test', ...range, cursor: null }))
+      quickBounds.map((range) => ({
+        room_id: '!room:example.test',
+        ...range,
+        cursor: null,
+        use_cache: true,
+      }))
     );
     await summary.tap();
     await expect(presets).toHaveCount(1);
@@ -529,9 +534,9 @@ test('touch and desktop: global search opens all-room local history and exports 
 }, testInfo) => {
   await installRoomCore('ready');
   if (testInfo.project.name === 'chromium') {
-    await page.addInitScript(() =>
-      localStorage.setItem('sable-preferences', JSON.stringify({ showSearch: true }))
-    );
+    await page.addInitScript(() => {
+      localStorage.setItem('sable-preferences', JSON.stringify({ showSearch: true }));
+    });
     await page.goto('/rooms');
     await page.getByRole('treeitem', { name: en.common.searchMessages, exact: true }).click();
   } else {

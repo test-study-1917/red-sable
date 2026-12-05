@@ -21,7 +21,11 @@
     },
     {
       "identifier": "fs:allow-remove",
-      "allow": [{ "path": "$TEMP/**/*" }, { "path": "$APPCACHE/**/*" }]
+      "allow": [
+        { "path": "$TEMP/**/*" },
+        { "path": "$APPCACHE/**/*" },
+        { "path": "$DOCUMENT/sable-search-*.sable-search-backup" }
+      ]
     }
   ]
 }

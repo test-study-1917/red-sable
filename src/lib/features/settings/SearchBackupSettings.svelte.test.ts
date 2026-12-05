@@ -112,29 +112,34 @@ test('writes encrypted backup chunks with backpressure and then shows the recove
   expect(close).toHaveBeenCalledOnce();
 });
 
-test('iOS opens the save dialog only for a complete staged file and cleans up after cancellation', async () => {
-  native.isTauri = true;
-  native.save.mockResolvedValue(null);
+test.each([
+  { destination: null, key: null },
+  { destination: '/selected/sable-search.sable-search-backup', key: 'SABLE-generated' },
+])(
+  'iOS cleans up the completed staged file after the save dialog ($destination)',
+  async ({ destination, key }) => {
+    native.isTauri = true;
+    native.save.mockResolvedValue(destination);
 
-  await expect(saveSearchBackup(rpc, new AbortController().signal)).resolves.toBeNull();
+    await expect(saveSearchBackup(rpc, new AbortController().signal)).resolves.toBe(key);
 
-  const names = native.writeFile.mock.calls.map(([name]) => name);
-  expect(names).toHaveLength(3);
-  expect(names[0]).toMatch(/^sable-search-.+\.sable-search-backup$/);
-  expect(new Set(names).size).toBe(1);
-  expect(native.writeFile.mock.calls.map(([, bytes]) => new TextDecoder().decode(bytes))).toEqual([
-    'header\n',
-    'first\n',
-    'final\n',
-  ]);
-  expect(native.writeFile.mock.invocationCallOrder[2]).toBeLessThan(
-    native.save.mock.invocationCallOrder[0]
-  );
-  expect(native.remove.mock.invocationCallOrder[0]).toBeGreaterThan(
-    native.save.mock.invocationCallOrder[0]
-  );
-  expect(native.remove).toHaveBeenCalledExactlyOnceWith(names[0], { baseDir: 6 });
-});
+    const names = native.writeFile.mock.calls.map(([name]) => name);
+    expect(names).toHaveLength(3);
+    expect(names[0]).toMatch(/^sable-search-.+\.sable-search-backup$/);
+    expect(new Set(names).size).toBe(1);
+    expect(native.writeFile.mock.calls.map(([, bytes]) => new TextDecoder().decode(bytes))).toEqual(
+      ['header\n', 'first\n', 'final\n']
+    );
+    expect(native.writeFile.mock.invocationCallOrder[2]).toBeLessThan(
+      native.save.mock.invocationCallOrder[0]
+    );
+    expect(native.save).toHaveBeenCalledExactlyOnceWith({ defaultPath: names[0] });
+    expect(native.remove.mock.invocationCallOrder[0]).toBeGreaterThan(
+      native.save.mock.invocationCallOrder[0]
+    );
+    expect(native.remove).toHaveBeenCalledExactlyOnceWith(names[0], { baseDir: 6 });
+  }
+);
 
 test('validates the whole file before a recovery key restore merges any rows', async () => {
   render(SearchBackupSettings);

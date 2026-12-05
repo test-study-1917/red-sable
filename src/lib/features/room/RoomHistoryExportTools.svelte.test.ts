@@ -95,6 +95,7 @@ test('opening history allows immediate export of the current window without fetc
     after: null,
     before: null,
     cursor: null,
+    use_cache: true,
   });
 });
 
@@ -161,6 +162,7 @@ test('the selected date range governs the same preview and export', async () => 
     after: start.getTime(),
     before: end.getTime(),
     cursor: null,
+    use_cache: true,
   });
   expect(dialog.getByText('Last message')).toBeVisible();
   expect(dialog.getByRole('button', { name: /导出/ })).toBeDisabled();
@@ -192,6 +194,86 @@ test('the selected date range governs the same preview and export', async () => 
   }
   expect(readPage).toHaveBeenCalledTimes(2);
 });
+
+test.each([
+  { failedPage: 0, label: '导出 2 条 ▾' },
+  { failedPage: 1, label: '仅导出已读取结果 ▾' },
+  { failedPage: 2, label: '仅导出已读取结果 ▾' },
+])(
+  'a failed history cache still allows dated export (failed server page: $failedPage)',
+  async ({ failedPage, label }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+    const cursor = { from: 'older', stop_at: '$stop', through: end.getTime() };
+    const readPage = vi.fn<RoomHistoryExportContext['readPage']>();
+    if (failedPage === 1) readPage.mockRejectedValueOnce(new Error('server offline'));
+    readPage.mockResolvedValueOnce({
+      items: [timelineItem('last', 'Last server message', { timestamp: end.getTime() })],
+      cursor,
+      has_undecryptable_events: true,
+    });
+    if (failedPage === 2) readPage.mockRejectedValueOnce(new Error('server offline'));
+    if (failedPage === 0) {
+      readPage.mockResolvedValueOnce({
+        items: [timelineItem('first', 'First server message', { timestamp: start.getTime() })],
+        cursor: null,
+        has_undecryptable_events: false,
+      });
+    }
+    const cachedCursor = { timestamp: end.getTime(), event_id: '$cached' };
+    const readCache = vi
+      .fn<RoomHistoryExportContext['readCache']>()
+      .mockImplementation(({ after, cursor }) => {
+        if (cursor) return Promise.reject(new Error('cache unavailable'));
+        return Promise.resolve({
+          items:
+            after === null
+              ? []
+              : [
+                  timelineItem('cached', 'Unconfirmed cached message', {
+                    timestamp: end.getTime(),
+                  }),
+                ],
+          cursor: after === null ? null : cachedCursor,
+          has_undecryptable_events: false,
+        });
+      });
+    const { panel, download } = openRoomHistory(readPage, { readCache });
+    const launch = panel.getByRole('button', { name: '查看及导出聊天记录' });
+    await fireEvent.click(launch);
+    const dialog = within(panel.getByRole('dialog'));
+    await fireEvent.click(dialog.getByRole('button', { name: '昨天' }));
+    await fireEvent.click(dialog.getByRole('button', { name: '查询' }));
+    await dialog.findByRole('button', { name: label });
+
+    const params = {
+      room_id: '!room:example.org',
+      after: start.getTime(),
+      before: end.getTime(),
+      use_cache: false,
+    };
+    const requested = [[{ ...params, cursor: null }], [{ ...params, cursor }]];
+    expect(readPage.mock.calls).toEqual(failedPage === 1 ? requested.slice(0, 1) : requested);
+    expect(Boolean(dialog.queryByText('Unconfirmed cached message'))).toBe(failedPage === 1);
+    const cacheCalls = readCache.mock.calls.length;
+    await fireEvent.click(dialog.getByRole('button', { name: '关闭聊天记录' }));
+    await fireEvent.click(launch);
+    expect(readCache).toHaveBeenCalledTimes(cacheCalls);
+    const readable = failedPage === 1 ? 'Unconfirmed cached message' : 'Last server message';
+    expect(dialog.getByText(readable)).toBeVisible();
+    await fireEvent.click(dialog.getByRole('button', { name: label }));
+    await fireEvent.click(dialog.getByRole('button', { name: 'TXT (.txt)' }));
+    const file = download.mock.lastCall?.[0];
+    assert(file instanceof Blob);
+    const text = await file.text();
+    expect(text).toContain(readable);
+    expect(text.includes('有加密事件无法解密，未纳入结果')).toBe(failedPage !== 1);
+    expect(text.includes('First server message')).toBe(failedPage === 0);
+    expect(text.includes('所选时段未读完')).toBe(failedPage !== 0);
+  }
+);
 
 test('cancelled and stale results cannot complete or expand a partial export', async () => {
   const now = new Date();

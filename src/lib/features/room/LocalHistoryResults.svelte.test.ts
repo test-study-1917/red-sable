@@ -32,7 +32,7 @@ afterEach(() => vi.restoreAllMocks());
 
 function preview(readPage: ReadPage) {
   const jump = vi.fn();
-  const view = render(LocalHistoryResults, { readPage, roomName: (id) => id, jump });
+  const view = render(LocalHistoryResults, { readPage, roomName: (id: string) => id, jump });
   return { view, jump };
 }
 
@@ -69,10 +69,14 @@ test.each(['stop', 'close'] as const)(
     const { view } = preview(read);
     await view.findByText('预算');
     await fireEvent.click(view.getByRole('button', { name: '导出全部匹配记录' }));
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => {
+      expect(read).toHaveBeenCalledTimes(3);
+    });
     if (action === 'stop') await fireEvent.click(view.getByRole('button', { name: '停止导出' }));
-    else view.unmount();
-    await act(() => pending.resolve(last));
+    if (action === 'close') view.unmount();
+    await act(() => {
+      pending.resolve(last);
+    });
     expect(download).not.toHaveBeenCalled();
   }
 );
