@@ -19,7 +19,7 @@ export type TimelineMode =
   | { kind: 'unread'; eventId: string }
   | { kind: 'focused'; eventId: string }
   | { kind: 'thread'; rootEventId: string };
-type TimelineSnapshot = Pick<RoomTimeline, 'items' | 'aggregations' | 'readMarkerEventId'>;
+type TimelineSnapshot = Pick<RoomTimeline, 'items' | 'aggregations'>;
 
 const RPC_TIMEOUT_MS = 30_000;
 
@@ -141,6 +141,7 @@ export class RoomTimeline {
   private target: { roomId: string; mode: TimelineMode; hiddenEvents: boolean } | null = null;
   private unsubscribeEvents: (() => void) | null = null;
   private startPromise: Promise<void> | null = null;
+  private openingUnread: AbortController | null = null;
   private session = 0;
   private paginationGeneration = 0;
   private resumePromise: Promise<void> | null = null;
@@ -189,6 +190,12 @@ export class RoomTimeline {
     return this.open(roomId, { kind: 'unread', eventId }, hiddenEvents);
   }
 
+  keepLiveOnOpen(): void {
+    const opening = this.openingUnread;
+    this.openingUnread = null;
+    opening?.abort();
+  }
+
   resumeLive(): Promise<void> {
     if (this.resumePromise) return this.resumePromise;
     if (!this.canResumeLive) return Promise.resolve();
@@ -224,8 +231,8 @@ export class RoomTimeline {
       (sameMode(this.target.mode, mode) || sameMode(this.mode, mode)) &&
       this.target.hiddenEvents === hiddenEvents
     ) {
-      if (this.subscription !== null) return;
       if (this.startPromise) return this.startPromise.catch(() => {});
+      if (this.subscription !== null) return;
     }
 
     if (this.target !== null || this.resumingLive) void this.stopCurrent(force);
@@ -234,12 +241,7 @@ export class RoomTimeline {
     const snapshot =
       !force && mode.kind === 'live' && landing === null ? this.snapshots?.get(key) : undefined;
     this.snapshots?.delete(key);
-    if (
-      snapshot &&
-      (!unread ||
-        (snapshot.readMarkerEventId !== null &&
-          snapshot.readMarkerEventId === snapshot.items.at(-1)?.event_id))
-    ) {
+    if (snapshot) {
       Object.assign(this, snapshot);
       this.hasSnapshot = true;
     }
@@ -331,25 +333,23 @@ export class RoomTimeline {
     this.hasSnapshot = false;
   }
 
+  private rememberLiveSnapshot(roomId: string, hiddenEvents: boolean): void {
+    if (!this.snapshots) return;
+    const key = `${roomId}/${hiddenEvents}`;
+    this.snapshots.delete(key);
+    this.snapshots.set(key, {
+      items: this.items.slice(-80),
+      aggregations: this.aggregations.slice(-80),
+    });
+    const oldest = this.snapshots.keys().next().value;
+    if (this.snapshots.size > 8 && oldest !== undefined) this.snapshots.delete(oldest);
+  }
+
   private async stopCurrent(keepContent = false): Promise<void> {
-    if (
-      this.snapshots &&
-      this.target &&
-      this.mode.kind === 'live' &&
-      this.hasSnapshot &&
-      !this.resumingLive
-    ) {
-      const key = `${this.target.roomId}/${this.target.hiddenEvents}`;
-      this.snapshots.delete(key);
-      this.snapshots.set(key, {
-        items: this.items.slice(-80),
-        aggregations: this.aggregations.slice(-80),
-        readMarkerEventId: this.readMarkerEventId,
-      });
-      const oldest = this.snapshots.keys().next().value;
-      if (this.snapshots.size > 8 && oldest !== undefined) this.snapshots.delete(oldest);
-    }
+    if (this.target && this.mode.kind === 'live' && this.hasSnapshot && !this.resumingLive)
+      this.rememberLiveSnapshot(this.target.roomId, this.target.hiddenEvents);
     this.session += 1;
+    this.keepLiveOnOpen();
     this.startPromise = null;
     if (!keepContent) this.clearContent();
     this.readMarkerEventId = null;
@@ -366,11 +366,7 @@ export class RoomTimeline {
     const subscription = this.subscription;
     this.subscription = null;
     this.target = null;
-    if (subscription !== null) {
-      await this.core.rpc.timeline.unsubscribe({ subscription }).catch((error: unknown) => {
-        console.debug('[sable timeline] timeline not unsubscribed', error);
-      });
-    }
+    if (subscription !== null) await this.unsubscribeTimeline(subscription);
   }
 
   private async startSubscription(
@@ -381,6 +377,10 @@ export class RoomTimeline {
     landing: string | null = null
   ): Promise<void> {
     const session = this.session;
+    const openingUnread =
+      unread && mode.kind === 'live' && landing === null ? new AbortController() : null;
+    this.openingUnread = openingUnread;
+    let awaitingSnapshot = true;
     const pending: Extract<CoreEvent, { type: 'timeline_diff' }>[] = [];
     const stopEvents = this.core.subscribeEvents((event) => {
       if (
@@ -392,7 +392,8 @@ export class RoomTimeline {
       if (
         event.type === 'timeline_diff' &&
         session === this.session &&
-        this.subscription === null
+        event.subscription !== this.subscription &&
+        awaitingSnapshot
       ) {
         pending.push(event);
         return;
@@ -426,6 +427,20 @@ export class RoomTimeline {
       }
     });
 
+    const activate = (response: RpcResult<Rpc['timeline']['subscribe']>) => {
+      awaitingSnapshot = false;
+      this.subscription = response.subscription;
+      this.items = applyDiffs(
+        response.items,
+        pending
+          .filter((event) => event.subscription === response.subscription)
+          .flatMap((event) => event.diffs)
+      );
+      pending.length = 0;
+      this.aggregations = response.aggregations;
+      this.hasSnapshot = true;
+      this.unsubscribeEvents = stopEvents;
+    };
     let response;
     try {
       response =
@@ -436,29 +451,61 @@ export class RoomTimeline {
               focus: focusFor(mode),
               hidden_events: hiddenEvents,
             });
-      const snapshot = response.items;
-      const loaded = (eventId: string) => snapshot.some((item) => item.event_id === eventId);
-      let eventId: string | null = null;
-      if (mode.kind === 'live' && landing !== null) {
-        eventId = loaded(landing) ? null : landing;
-      } else if (
-        unread &&
-        mode.kind === 'live' &&
-        session === this.session &&
-        !snapshot.some((item) => item.content.kind === 'read_marker')
-      ) {
+      if (openingUnread && session === this.session) {
+        activate(response);
+        const { signal } = openingUnread;
+        if (this.items.some((item) => item.content.kind === 'read_marker')) return;
         const marker = await this.readMarker(roomId);
-        if (session === this.session) this.readMarkerEventId = marker;
-        eventId = marker !== null && !loaded(marker) ? marker : null;
+        if (session !== this.session) return;
+        this.readMarkerEventId = marker;
+        if (
+          this.openingUnread !== openingUnread ||
+          marker === null ||
+          this.items.some((item) => item.event_id === marker)
+        )
+          return;
+
+        const abandoned = Promise.withResolvers<null>();
+        signal.addEventListener(
+          'abort',
+          () => {
+            abandoned.resolve(null);
+          },
+          { once: true }
+        );
+        awaitingSnapshot = true;
+        const context = this.subscribe({
+          room_id: roomId,
+          focus: { kind: 'event', event_id: marker },
+          hidden_events: hiddenEvents,
+        }).catch(() => null);
+        const focused = await Promise.race([context, abandoned.promise]);
+        if (this.openingUnread !== openingUnread) {
+          void context.then((late) => late && this.unsubscribeTimeline(late.subscription));
+          return;
+        }
+        if (focused) {
+          this.rememberLiveSnapshot(roomId, hiddenEvents);
+          this.mode = { kind: 'unread', eventId: marker };
+          this.backwardPagination = 'idle';
+          activate(focused);
+          void this.unsubscribeTimeline(response.subscription);
+        }
+        return;
       }
-      if (session === this.session && eventId !== null) {
+      if (
+        session === this.session &&
+        mode.kind === 'live' &&
+        landing !== null &&
+        !response.items.some((item) => item.event_id === landing)
+      ) {
         const live = response;
-        this.mode = { kind: 'unread', eventId };
-        this.readMarkerEventId = eventId;
+        this.mode = { kind: 'unread', eventId: landing };
+        this.readMarkerEventId = landing;
         try {
           response = await this.subscribeUnreadContext(
             roomId,
-            eventId,
+            landing,
             hiddenEvents,
             session,
             pending,
@@ -477,6 +524,14 @@ export class RoomTimeline {
     } catch (error) {
       stopEvents();
       throw error;
+    } finally {
+      if (openingUnread) {
+        if (this.openingUnread === openingUnread) this.openingUnread = null;
+        if (this.unsubscribeEvents === stopEvents) {
+          awaitingSnapshot = false;
+          pending.length = 0;
+        }
+      }
     }
 
     if (session !== this.session) {
@@ -489,16 +544,13 @@ export class RoomTimeline {
       return;
     }
 
-    this.subscription = response.subscription;
-    this.items = applyDiffs(
-      response.items,
-      pending
-        .filter((event) => event.subscription === response.subscription)
-        .flatMap((event) => event.diffs)
-    );
-    this.aggregations = response.aggregations;
-    this.hasSnapshot = true;
-    this.unsubscribeEvents = stopEvents;
+    activate(response);
+  }
+
+  private async unsubscribeTimeline(subscription: SubscriptionId): Promise<void> {
+    await this.core.rpc.timeline.unsubscribe({ subscription }).catch((error: unknown) => {
+      console.debug('[sable timeline] timeline not unsubscribed', error);
+    });
   }
 
   private readMarker(roomId: string): Promise<string | null> {

@@ -27,6 +27,13 @@ test('personal pins and recent participated threads open directly from the room 
     .getByRole('button', { name: /^Threads/ })
     .click();
   const archived = page.getByRole('listitem').filter({ hasText: 'Archived discussion' });
+  const filters = page.getByRole('group', { name: en.timeline.threadsFilterLabel });
+  await expect(archived).toBeVisible();
+  await filters.getByRole('button', { name: en.timeline.threadsFilterUnread }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Release follow-up' })).toBeVisible();
+  await expect(archived).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('unread-threads.png') });
+  await filters.getByRole('button', { name: en.timeline.threadsFilterAll }).click();
   await archived.getByRole('button', { name: en.timeline.threadPin }).click();
   const pinned = nav.getByRole('treeitem', { name: 'Archived discussion' });
   await expect(pinned).toBeVisible();

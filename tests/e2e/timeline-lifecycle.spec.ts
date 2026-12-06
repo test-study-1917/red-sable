@@ -17,6 +17,46 @@ test('shows cached messages while the timeline loads', async ({
   await expect(timeline.skeleton).toHaveCount(0);
 });
 
+test.describe('with a mouse', () => {
+  test.use({ hasTouch: false });
+
+  test('the edited label opens the message version history', async ({
+    app,
+    core,
+    page,
+    timeline,
+    installRoomCore,
+  }, testInfo) => {
+    await installRoomCore('ready');
+    await app.openRoom('!room:example.test');
+    await expect(timeline.message('General message 19')).toBeInViewport();
+    const item = timelineItem('edited-message', 'Updated message');
+    if (item.content.kind !== 'message') throw new Error('expected a text message fixture');
+    await page.evaluate(
+      ({ id, timestamp }) => {
+        window.__e2eEditVersions = [
+          { event_id: id, timestamp, body: 'Original message', html: 'Original message' },
+          {
+            event_id: '$edit:example.test',
+            timestamp: timestamp + 1000,
+            body: 'Updated message',
+            html: 'Updated message',
+          },
+        ];
+      },
+      { id: '$edited-message:example.test', timestamp: item.timestamp }
+    );
+    await core.emitTimelineDiff(await core.subscription(), [
+      { op: 'push_back', value: { ...item, content: { ...item.content, edited: true } } },
+    ]);
+    await timeline.itemById(item.id).getByRole('button', { name: 'Version history' }).click();
+    const history = page.getByRole('dialog', { name: 'Message version history' });
+    await expect(history.getByText('Original message', { exact: true })).toBeVisible();
+    await expect(history.getByText('Updated message', { exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('version-history.png') });
+  });
+});
+
 test('backgrounding an interrupted touch settles queued history without moving the reader', async ({
   app,
   timeline,

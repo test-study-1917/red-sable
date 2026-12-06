@@ -25,13 +25,16 @@ const context = Symbol('thread sidebar');
 type ThreadEntry = { id: string; title: string; timestamp: number };
 export type SidebarThread = ThreadEntry & { pinned: boolean; unread: boolean };
 
+const titles = new WeakMap<TimelineItemView, string>();
+
 function threadEntry(item: TimelineItemView): ThreadEntry | null {
   if (!item.event_id) return null;
-  return {
-    id: item.event_id,
-    title: (item.forum_title ?? replyPreviewBody(item.content)).replace(/\s+/g, ' ').trim(),
-    timestamp: threadActivity(item),
-  };
+  let title = titles.get(item);
+  if (title === undefined) {
+    title = (item.forum_title ?? replyPreviewBody(item.content)).replace(/\s+/g, ' ').trim();
+    titles.set(item, title);
+  }
+  return { id: item.event_id, title, timestamp: threadActivity(item) };
 }
 
 function hasThreadRef(list: readonly ThreadRefView[], roomId: string, rootId: string): boolean {

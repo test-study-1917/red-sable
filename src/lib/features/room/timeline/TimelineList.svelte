@@ -268,6 +268,7 @@
   let viewport = $state<HTMLDivElement | null>(null);
   let revealed = $state(false);
   let preview = $state(false);
+  let keepOpeningPosition = false;
   let jumpToLatestVisible = $state(false);
   let opening = false;
   let filling = $state(false);
@@ -476,7 +477,7 @@
   }
   function readerScrolled(delta: number): void {
     historyController.clearUserScrollPending();
-    if (!revealed) return;
+    if (!revealed || (!opened && keepOpeningPosition)) return;
     if (delta < 0) holdAtLatest = false;
     if (delta > 0 && atLatest && windowActivity.active && !holdAtLatest) unread.reachLatest();
     if (delta > 0 && live && windowState.pinned) onReturnedToLatest?.();
@@ -495,18 +496,18 @@
     const content = node.querySelector<HTMLElement>('.window-rows');
     if (!canvas || !content) throw new Error('Timeline window elements are missing');
     let column: HTMLElement | null = null;
-    const widths = new ResizeObserver(() => {
-      measureMediaColumn();
-    });
     function measureMediaColumn(): void {
-      const main = node.querySelector<HTMLElement>('.message-main');
-      if (main !== column) {
-        if (column) widths.unobserve(column);
-        column = main;
-        if (column) widths.observe(column);
-      }
-      mediaColumn = mediaColumnPx(main?.clientWidth ?? estimatedColumnPx(node.clientWidth));
+      mediaColumn = mediaColumnPx(column?.clientWidth ?? estimatedColumnPx(node.clientWidth));
     }
+    const widths = new ResizeObserver(measureMediaColumn);
+    function trackMediaColumn(): void {
+      const main = node.querySelector<HTMLElement>('.message-main');
+      if (main === column) return;
+      if (column) widths.unobserve(column);
+      column = main;
+      if (column) widths.observe(column);
+    }
+    trackMediaColumn();
     measureMediaColumn();
     widths.observe(node);
     const engine = new TimelineWindow<RowValue>({
@@ -516,11 +517,16 @@
       render: async (next) => {
         rows = next;
         await flushed();
-        if (!disposed) measureMediaColumn();
+        if (!disposed) trackMediaColumn();
       },
       onChange: windowChanged,
       onScroll: readerScrolled,
       onInteraction: () => {
+        if (preview && !opened && focusEventId === null && landingEventId === null) {
+          keepOpeningPosition = true;
+          if (hasUnread) holdAtLatest = true;
+          timeline.keepLiveOnOpen();
+        }
         focus.cancel();
         unreadNavigation?.abort();
         if (
@@ -559,7 +565,7 @@
     if (!engine) return;
     void engine.update(next).then(() => {
       if (disposed) return;
-      if (cached) preview = true;
+      if (cached && rows.length > 0) preview = true;
       if (!loading && (!preview || error === null)) void openTimeline(engine);
     });
   });
@@ -630,7 +636,9 @@
     if (!resumeView && !unreadEntry && !landingEntry() && !landingPending) revealed = true;
     filling = true;
     try {
+      if (keepOpeningPosition) return;
       if (resumeView && !disposed && (await engine.resume(resumeView))) return;
+      if (keepOpeningPosition) return;
       const notified = landingEntry();
       const landing = notified ?? (landingPending || holdAtLatest ? undefined : unreadEntry);
       if (landing && !disposed && engine.state.pinned) {
