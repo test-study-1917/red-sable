@@ -1,12 +1,16 @@
 # Red Sable
 
-### Sable 自定义修改版
+Red Sable 是独立维护的 [Sable](https://git.sable.moe/SableClient/sable-next) 分支。它保留 Sable 的 Matrix 聊天与通话功能，并提供选区引用、专注收件箱、聊天记录导出等定制功能。
 
-Red Sable 是基于开源 Matrix 客户端 Sable（SableClient/sable-next）开发的自定义修改版本。
+## 本次更新：同步 Sable 26.12.3
 
-本项目保留 Sable 原有的主要功能，并针对消息交互、通知管理、书签、视频通话、界面布局和中文本地化等方面进行修改。
+`11-1206upgrade` 已合入 Sable 26.12.3 及其后的更新，至上游提交 `70aaeff99`。
 
-本项目是独立维护的修改版本，并非 Sable 官方发行版。
+- **更快看到群消息。** 打开有未读消息的群时，如果需要加载更早的消息才能找到未读位置，先显示最新消息。等待期间可以继续浏览；想回到第一条未读消息时，点击「跳到未读」。
+- **切换通话前先确认。** 正在通话时加入另一场通话，默认会询问是否离开当前通话。也可以从房间列表双击语音房入会，或在通话中关闭和恢复声音。
+- **房间与消息操作。** 同步了上游的房间详情、空间排序和可自定义的消息滑动、双击动作。普通通知会区分主会话和消息线程的已读状态，读完主会话不会顺带清除线程里的未读提醒。
+
+想试一下首屏加载？[启动本地开发服务](#getting-started-with-development)，打开一个积累了较多未读消息的群，试着滚动，再点「跳到未读」。
 
 ## 一、主要修改内容
 
@@ -43,13 +47,7 @@ Red Sable 是基于开源 Matrix 客户端 Sable（SableClient/sable-next）开�
 
 ### 4. 视频及语音通话
 
-针对 Matrix 房间的通话功能进行了修改。
-
-目前主要采用 **Element Call** 作为视频及语音通话方案。
-
-相关修改涉及房间通话入口、通话按钮及挂件界面。
-
-此前曾开发和测试 Jitsi 通话方案，后续修改方向为保留 Element Call，减少重复的通话功能。
+Red Sable 保留与 **Element Call** 兼容的语音及视频通话。聊天和通话可左右并排或上下排列，查看消息时不用离开通话。通话还保留「结束所有人的通话」和折叠参与者面板的功能。
 
 ### 5. 消息媒体显示
 
@@ -95,15 +93,18 @@ Red Sable 是基于开源 Matrix 客户端 Sable（SableClient/sable-next）开�
 
 | 分支 | 说明 |
 |---|---|
-| `main` | Red Sable 主分支，基于 Sable 26.11.3 合并自定义功能 |
+| `main` | Red Sable 主分支 |
+| `11-1206upgrade` | Sable 26.12.3 及后续更新的同步分支 |
 | `sable-custom` | 早期自定义修改版快照 |
 | `sable-custom-upgrade-review` | 基于 Sable 2.3.9 的本地修改版快照 |
 
 后续开发通过功能分支合并到 `main`；历史快照分支保留用于对照。
 
-# <img src="src/lib/assets/res/svg/logo.svg" alt="Sable" width="32" height="32"> Sable
+# <img src="src/lib/assets/res/svg/logo.svg" alt="Sable" width="32" height="32"> Sable 上游参考
 
-[English](README.md) | [简体中文](README_zh.md)
+[上游英文说明](https://git.sable.moe/SableClient/sable-next/src/branch/main/README.md) | [上游简体中文说明](README_zh.md)
+
+下方的官网、应用商店和下载链接均指向 Sable 官方版本。要体验 Red Sable 的定制功能，请使用本仓库的[开发服务](#getting-started-with-development)。
 
 An almost stable Matrix client, written from scratch in Rust and Svelte.  
 Trying to be feature-complete while enhancing the user experience with quality-of-life features, cosmetics, utilities and sheer usability.
@@ -318,20 +319,14 @@ If your platform is not listed or you would like to download packages directly, 
 
 > You can read more about getting started [on the developer wiki](https://git.sable.moe/SableClient/sable-next/wiki/Getting-started).
 
-Clone the repository  
-`git clone https://git.sable.moe/SableClient/sable-next.git`
-
-Node, pnpm, Rust, and other tooling are managed by [mise](https://mise.jdx.dev). After [installing it on your system](https://mise.jdx.dev/installing-mise.html), enter the directory and run the following commands to set up the project:
+安装 [mise](https://mise.jdx.dev/installing-mise.html) 后，在 Red Sable 仓库目录运行：
 
 ```bash
-mise install
-mise run setup    # pnpm install + git hooks
-mise run dev      # SvelteKit on http://localhost:3000
+mise run setup    # 安装工具、项目依赖和 Git hooks
+mise run dev      # 构建开发版 WASM 并启动服务
 ```
 
-`mise run dev` builds the development WASM bundle first. While editing Rust in
-another terminal, run `mise run wasm:watch`; Vite reloads after each regenerated
-bundle. Production builds generate the optimised WASM bundle automatically.
+在浏览器打开 [http://localhost:3001/](http://localhost:3001/)。修改 Rust 时可在另一个终端运行 `mise run wasm:watch`，自动重建开发版 WASM。运行 `pnpm build` 会先生成优化后的 WASM，再打包前端。
 
 `pnpm test:e2e` generates its WASM bundle in `src/generated/wasm-e2e/`, so it
 can run while the development server is using `src/generated/wasm/`.
