@@ -182,8 +182,8 @@ for (const theme of ['light', 'dark'] as const) {
       'color',
       'rgb(171, 205, 239)'
     );
-    await app.composer.fill('Later');
-    await page.locator('.composer-send').click({ button: 'right' });
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Jump to time' }).click();
     await expect
       .soft(page.locator('.date-time-field-input'))
       .toHaveCSS('color', 'rgb(221, 221, 221)');

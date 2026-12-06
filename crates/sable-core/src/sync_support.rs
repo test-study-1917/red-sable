@@ -8,14 +8,55 @@ use matrix_sdk::{Client, config::RequestConfig};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 
 use crate::SignedIn;
+use crate::delayed_events::DelayedEventsSupport;
+use crate::protocol::ServerSupportView;
 use crate::{Core, ResultExt, RpcError, protocol::RpcCode};
 
 pub(crate) const SYNC_STALL: Duration = Duration::from_secs(90);
 /// The SDK waits for its sync tasks without a limit, and a lifecycle job must not.
 const SYNC_STOP_WAIT: Duration = Duration::from_secs(10);
 
-pub(crate) async fn stop(sync_service: &SyncService) -> bool {
-    let stopped = matrix_sdk::timeout::timeout(Box::pin(sync_service.stop()), SYNC_STOP_WAIT)
+struct DetachOnDrop(Option<matrix_sdk_common::BoxFuture<'static, ()>>);
+
+impl Future for DetachOnDrop {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let Some(future) = self.0.as_mut() else {
+            return std::task::Poll::Ready(());
+        };
+        std::task::ready!(future.as_mut().poll(context));
+        self.0 = None;
+        std::task::Poll::Ready(())
+    }
+}
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        if let Some(future) = self.0.take() {
+            drop(spawn(future));
+        }
+    }
+}
+
+pub(crate) async fn start(sync_service: &Arc<SyncService>) {
+    let sync_service = sync_service.clone();
+    let starting = DetachOnDrop(Some(Box::pin(async move { sync_service.start().await })));
+    if matrix_sdk::timeout::timeout(starting, SYNC_STOP_WAIT)
+        .await
+        .is_err()
+    {
+        tracing::warn!(reported = true, "the sync did not start in time");
+    }
+}
+
+pub(crate) async fn stop(sync_service: &Arc<SyncService>) -> bool {
+    let sync_service = sync_service.clone();
+    let stopping = DetachOnDrop(Some(Box::pin(async move { sync_service.stop().await })));
+    let stopped = matrix_sdk::timeout::timeout(stopping, SYNC_STOP_WAIT)
         .await
         .is_ok();
     if !stopped {
@@ -71,7 +112,7 @@ impl SignedIn {
                                         "no sync response for {stall:?}, restarting sync"
                                     );
                                     if stop(&stalled).await {
-                                        stalled.start().await;
+                                        start(&stalled).await;
                                     }
                                 }
                             })
@@ -139,18 +180,41 @@ impl SignedIn {
             .map(|feature| feature.as_str().to_owned())
             .collect())
     }
+
+    pub(crate) async fn server_support(&self) -> Result<ServerSupportView, RpcError> {
+        let client = self.client();
+        let features = client
+            .unstable_features()
+            .await
+            .or_failed(self.core(), "server_support")?;
+        Ok(ServerSupportView {
+            sliding_sync: self.core().sliding_sync_supported(client).await?,
+            delayed_events: DelayedEventsSupport::from_features(&features).any(),
+            sticky_events: crate::calls::sticky::supported(&features),
+            profile_propagation: crate::api::account::profile_propagation_supported(&features),
+            unredacted_events: crate::messages::unredacted_events_supported(&features),
+        })
+    }
 }
 
 /// Synapse only advertises per-user Sliding Sync on an authenticated `/versions`.
-async fn sliding_sync_endpoint_exists(client: &Client) -> bool {
-    let Ok(url) = client
+async fn sliding_sync_endpoint_serves(client: &Client) -> bool {
+    let Ok(mut url) = client
         .homeserver()
         .join("_matrix/client/unstable/org.matrix.simplified_msc3575/sync")
     else {
         return false;
     };
-    let request = client.http_client().raw().post(url).body("{}").send();
-    match matrix_sdk::timeout::timeout(request, Duration::from_secs(15)).await {
+    let token = client.access_token();
+    if token.is_some() {
+        url.set_query(Some("timeout=0"));
+    }
+    let mut request = client.http_client().raw().post(url).body("{}");
+    if let Some(token) = &token {
+        request = request.bearer_auth(token);
+    }
+    match matrix_sdk::timeout::timeout(request.send(), Duration::from_secs(15)).await {
+        Ok(Ok(response)) if token.is_some() => response.status().is_success(),
         Ok(Ok(response)) => !matches!(
             response.status(),
             http::StatusCode::NOT_FOUND | http::StatusCode::METHOD_NOT_ALLOWED
@@ -161,6 +225,14 @@ async fn sliding_sync_endpoint_exists(client: &Client) -> bool {
 
 impl Core {
     pub(crate) async fn require_sliding_sync(&self, client: &Client) -> Result<(), RpcError> {
+        if self.sliding_sync_supported(client).await? {
+            Ok(())
+        } else {
+            Err(RpcCode::SlidingSyncUnsupported.into())
+        }
+    }
+
+    async fn sliding_sync_supported(&self, client: &Client) -> Result<bool, RpcError> {
         let versions = client
             .fetch_server_versions(Some(
                 RequestConfig::new()
@@ -169,16 +241,11 @@ impl Core {
             ))
             .await
             .or_failed(self, "sliding_sync_support")?;
-        if versions
+        Ok(versions
             .unstable_features
             .get("org.matrix.simplified_msc3575")
             == Some(&true)
-            || (client.access_token().is_none() && sliding_sync_endpoint_exists(client).await)
-        {
-            Ok(())
-        } else {
-            Err(RpcCode::SlidingSyncUnsupported.into())
-        }
+            || sliding_sync_endpoint_serves(client).await)
     }
 }
 
@@ -190,6 +257,48 @@ mod tests {
         Mock, ResponseTemplate,
         matchers::{method, path},
     };
+
+    #[tokio::test]
+    async fn a_stop_that_runs_late_still_lets_the_sync_start_again() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"pos": "0"}))
+                    .set_delay(std::time::Duration::from_millis(200)),
+            )
+            .mount(server.server())
+            .await;
+        let sync_service = std::sync::Arc::new(
+            matrix_sdk_ui::sync_service::SyncService::builder(client)
+                .build()
+                .await
+                .unwrap(),
+        );
+        sync_service.start().await;
+
+        let restarted = sync_service.clone();
+        tokio::spawn(async move {
+            assert!(futures_util::FutureExt::now_or_never(super::stop(&restarted)).is_none());
+            tokio::spawn(async {}).await.unwrap();
+            restarted.start().await;
+        })
+        .await
+        .unwrap();
+
+        let mut states = sync_service.state();
+        let left_running = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while matches!(states.get(), matrix_sdk_ui::sync_service::State::Running) {
+                states.next().await;
+            }
+        })
+        .await;
+        assert!(left_running.is_err(), "{:?}", sync_service.state().get());
+    }
 
     #[tokio::test]
     async fn support_checks_distinguish_unsupported_servers_from_failures() {
@@ -271,6 +380,39 @@ mod tests {
                     "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
                 ))
                 .respond_with(ResponseTemplate::new(endpoint_status))
+                .mount(server.server())
+                .await;
+            let (core, _events) = crate::Core::new(
+                "sync-support",
+                Box::new(crate::store::MemorySessionStore::default()),
+            );
+            assert_eq!(
+                core.require_sliding_sync(&client).await.is_ok(),
+                supported,
+                "endpoint status {endpoint_status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn after_login_a_serving_endpoint_counts_even_when_unadvertised() {
+        for (endpoint_status, supported) in [(200, true), (404, false), (400, false)] {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().no_server_versions().build().await;
+            Mock::given(method("GET"))
+                .and(path("/_matrix/client/versions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "versions": ["v1.15"],
+                    "unstable_features": {"org.matrix.simplified_msc3575": false},
+                })))
+                .mount(server.server())
+                .await;
+            Mock::given(method("POST"))
+                .and(path(
+                    "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+                ))
+                .and(wiremock::matchers::header_exists("authorization"))
+                .respond_with(ResponseTemplate::new(endpoint_status).set_body_json(json!({})))
                 .mount(server.server())
                 .await;
             let (core, _events) = crate::Core::new(

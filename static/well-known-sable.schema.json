@@ -560,18 +560,139 @@
           ],
           "default": "mention"
         },
-        "doubleTapReact": {
-          "title": "Double tap to react",
-          "type": "boolean",
-          "default": true
+        "doubleTapAction": {
+          "title": "Double tap a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete"
+          ],
+          "default": "react"
         },
         "messageSwipeAction": {
           "title": "Swipe left on a message to",
           "enum": [
+            "none",
+            "react",
             "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
             "members"
           ],
           "default": "reply"
+        },
+        "messageLongSwipeAction": {
+          "title": "Long swipe left on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "edit"
+        },
+        "messageSwipeEndAction": {
+          "title": "Swipe right on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "none"
+        },
+        "messageLongSwipeEndAction": {
+          "title": "Long swipe right on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "none"
         },
         "showSingleReactionCount": {
           "title": "Show the count on single reactions",
@@ -638,6 +759,16 @@
             "name-desc"
           ],
           "default": "recent"
+        },
+        "spaceSort": {
+          "enum": [
+            "canonical",
+            "recent",
+            "unread-first",
+            "name-asc",
+            "name-desc"
+          ],
+          "default": "canonical"
         },
         "groupMembersByPresence": {
           "title": "Group members by presence",
@@ -706,6 +837,11 @@
           "title": "Edit your last message with s/old/new",
           "type": "boolean",
           "default": false
+        },
+        "botCommands": {
+          "title": "Bot commands",
+          "type": "boolean",
+          "default": true
         },
         "linkMscReferences": {
           "title": "Link MSC references",
@@ -961,6 +1097,11 @@
           "type": "boolean",
           "default": true
         },
+        "compactEmbeds": {
+          "title": "Compact embeds",
+          "type": "boolean",
+          "default": false
+        },
         "badgeDefaultDirect": {
           "enum": [
             "all",
@@ -1001,6 +1142,11 @@
           "title": "Show call button in rooms with more than 10 members",
           "type": "boolean",
           "default": false
+        },
+        "confirmCallSwitch": {
+          "title": "Ask before leaving a call to join another",
+          "type": "boolean",
+          "default": true
         },
         "callScreenPreview": {
           "title": "Show a shared screen outside the call",
@@ -1479,18 +1625,139 @@
           ],
           "default": "mention"
         },
-        "doubleTapReact": {
-          "title": "Double tap to react",
-          "type": "boolean",
-          "default": true
+        "doubleTapAction": {
+          "title": "Double tap a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete"
+          ],
+          "default": "react"
         },
         "messageSwipeAction": {
           "title": "Swipe left on a message to",
           "enum": [
+            "none",
+            "react",
             "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
             "members"
           ],
           "default": "reply"
+        },
+        "messageLongSwipeAction": {
+          "title": "Long swipe left on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "edit"
+        },
+        "messageSwipeEndAction": {
+          "title": "Swipe right on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "none"
+        },
+        "messageLongSwipeEndAction": {
+          "title": "Long swipe right on a message to",
+          "enum": [
+            "none",
+            "react",
+            "reply",
+            "thread",
+            "edit",
+            "copy",
+            "matrix-link",
+            "link",
+            "pin",
+            "bookmark",
+            "forward",
+            "download",
+            "select",
+            "mark-unread",
+            "reactions",
+            "receipts",
+            "edit-history",
+            "source",
+            "report",
+            "delete",
+            "members"
+          ],
+          "default": "none"
         },
         "showSingleReactionCount": {
           "title": "Show the count on single reactions",
@@ -1557,6 +1824,16 @@
             "name-desc"
           ],
           "default": "recent"
+        },
+        "spaceSort": {
+          "enum": [
+            "canonical",
+            "recent",
+            "unread-first",
+            "name-asc",
+            "name-desc"
+          ],
+          "default": "canonical"
         },
         "groupMembersByPresence": {
           "title": "Group members by presence",
@@ -1625,6 +1902,11 @@
           "title": "Edit your last message with s/old/new",
           "type": "boolean",
           "default": false
+        },
+        "botCommands": {
+          "title": "Bot commands",
+          "type": "boolean",
+          "default": true
         },
         "linkMscReferences": {
           "title": "Link MSC references",
@@ -1880,6 +2162,11 @@
           "type": "boolean",
           "default": true
         },
+        "compactEmbeds": {
+          "title": "Compact embeds",
+          "type": "boolean",
+          "default": false
+        },
         "badgeDefaultDirect": {
           "enum": [
             "all",
@@ -1920,6 +2207,11 @@
           "title": "Show call button in rooms with more than 10 members",
           "type": "boolean",
           "default": false
+        },
+        "confirmCallSwitch": {
+          "title": "Ask before leaving a call to join another",
+          "type": "boolean",
+          "default": true
         },
         "callScreenPreview": {
           "title": "Show a shared screen outside the call",

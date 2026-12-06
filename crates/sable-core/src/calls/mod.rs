@@ -30,9 +30,9 @@ mod sfu;
 pub(crate) mod sticky;
 
 use crate::api::calls::DeclineParams;
-use crate::api::calls::SetScreenSharingParams;
 use crate::api::calls::SupportParams;
-use std::collections::{HashMap, HashSet};
+use crate::api::calls::{SetDeafenedParams, SetScreenSharingParams};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -40,6 +40,7 @@ use tokio::sync::{oneshot, watch};
 use crate::tasks::JoinHandleExt;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::executor::{JoinHandle, spawn};
+use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction;
 use matrix_sdk::ruma::api::client::rtc::RtcTransport;
 use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
@@ -93,7 +94,13 @@ mod transport_discovery {
     }
 }
 
-async fn stable_transports(client: &Client) -> Vec<String> {
+fn stable_transports_supported(features: &BTreeSet<FeatureFlag>) -> bool {
+    features
+        .iter()
+        .any(|feature| feature.as_str() == "org.matrix.msc4143.stable")
+}
+
+pub(crate) async fn endpoint_transports(client: &Client) -> Vec<RtcTransport> {
     let Ok(response) = client.send(transport_discovery::Request {}).await else {
         return Vec::new();
     };
@@ -102,6 +109,13 @@ async fn stable_transports(client: &Client) -> Vec<String> {
         .iter()
         .chain(&response.rtc_transports)
         .filter_map(|raw| crate::lenient::parse_or_skip(raw, "RTC transport"))
+        .collect()
+}
+
+async fn stable_transports(client: &Client) -> Vec<String> {
+    endpoint_transports(client)
+        .await
+        .into_iter()
         .filter_map(|transport| {
             (transport.transport_type() == "m.livekit")
                 .then(|| {
@@ -260,22 +274,14 @@ fn livekit_foci(transports: Vec<RtcTransport>) -> Vec<String> {
 }
 
 async fn discovered_foci(client: &Client) -> Vec<String> {
-    let mut foci = client
-        .discover_rtc_transports()
-        .await
-        .ok()
-        .flatten()
-        .map(livekit_foci)
-        .unwrap_or_default();
-    if foci.iter().all(|focus| membership::is_sfu_url(focus)) {
-        foci.extend(
-            client
-                .well_known_rtc_transports()
-                .await
-                .map(livekit_foci)
-                .unwrap_or_default(),
-        );
+    let mut foci = livekit_foci(endpoint_transports(client).await);
+    if foci.iter().any(|focus| !membership::is_sfu_url(focus)) {
+        return foci;
     }
+    // Local compatibility clients still need a JWT service when the endpoint only lists SFUs.
+    foci.extend(livekit_foci(
+        client.well_known_rtc_transports().await.unwrap_or_default(),
+    ));
     foci
 }
 
@@ -644,6 +650,7 @@ fn member_views(
             backend_id: None,
             joined_ts: member.joined_ts,
             screen_sharing: member.screen_sharing,
+            deafened: member.deafened,
             unverified_device: member.device_id.as_ref().is_some_and(|device| {
                 unverified.contains(&(member.user_id.clone(), device.clone()))
             }),
@@ -680,15 +687,7 @@ impl SignedIn {
             .unstable_features()
             .await
             .or_failed(self.core(), "call_compatibility")?;
-        let endpoint = (features.contains(&"org.matrix.msc4143.stable".into())
-            && !stable_transports(client).await.is_empty())
-            || client
-                .discover_rtc_transports()
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|transports| !livekit_foci(transports).is_empty());
-        let rtc_transports = if endpoint {
+        let rtc_transports = if !endpoint_transports(client).await.is_empty() {
             RtcTransportSource::Endpoint
         } else if client
             .well_known_rtc_transports()
@@ -700,7 +699,7 @@ impl SignedIn {
             RtcTransportSource::None
         };
         Ok(CallCompatibilityView {
-            sticky_events: features.contains(&"org.matrix.msc4354".into()),
+            sticky_events: sticky::supported(&features),
             delayed_events: DelayedEventsSupport::from_features(&features).any(),
             rtc_transports,
         })
@@ -726,14 +725,13 @@ impl SignedIn {
             .await
             .is_some();
         let features = room.client().unstable_features().await.unwrap_or_default();
-        let stable = features.contains(&"org.matrix.msc4143.stable".into());
+        let stable = stable_transports_supported(&features);
         if !has_focus && stable {
             has_focus = !stable_transports(&room.client()).await.is_empty();
         }
         let levels = room.power_levels_or_default().await;
         let state_allowed = levels.user_can_send_state(&user_id, StateEventType::CallMember);
-        let sticky_available =
-            (!has_focus || !state_allowed) && features.contains(&"org.matrix.msc4354".into());
+        let sticky_available = (!has_focus || !state_allowed) && sticky::supported(&features);
         if !has_focus && sticky_available {
             let encrypted = self.core().room_is_encrypted(&room).await?;
             let mut sync = sticky::StickySync::new(self.core().allocate_subscription().0);
@@ -785,11 +783,8 @@ impl SignedIn {
         pick_focus(&[], &services, configured).or_else(|| sfu_urls.into_iter().next())
     }
 
-    /// The well-known fallback in `discovered_foci` retries a server name that may serve
-    /// nothing, so it is fetched here rather than on the first room header.
     pub(crate) fn prefetch_call_well_known(&self) {
-        let client = self.client();
-        let client = client.clone();
+        let client = self.client().clone();
         self.track_session_task(
             spawn(async move {
                 let _ = client.well_known_rtc_transports().await;
@@ -940,9 +935,7 @@ impl SignedIn {
                     && event["content"]["slot_id"] == own.wire.slot()
                     && matches!(
                         event["type"].as_str(),
-                        Some(
-                            "m.rtc.invite" | "m.rtc.notification" | notify::NOTIFICATION_EVENT_TYPE
-                        )
+                        Some("m.rtc.invite" | notify::NOTIFICATION_EVENT_TYPE)
                     )
             })
             .map(|event| {
@@ -1311,14 +1304,43 @@ impl SignedIn {
         &self,
         SetScreenSharingParams { session, active }: SetScreenSharingParams,
     ) -> Result<(), RpcError> {
+        self.set_call_flag(
+            session,
+            |own| &mut own.screen_sharing,
+            active,
+            "set_call_screen_sharing",
+        )
+        .await
+    }
+
+    pub(crate) async fn set_call_deafened(
+        &self,
+        SetDeafenedParams { session, deafened }: SetDeafenedParams,
+    ) -> Result<(), RpcError> {
+        self.set_call_flag(
+            session,
+            |own| &mut own.deafened,
+            deafened,
+            "set_call_deafened",
+        )
+        .await
+    }
+
+    async fn set_call_flag(
+        &self,
+        session: CallSessionId,
+        flag: membership::MemberFlag,
+        active: bool,
+        operation: &'static str,
+    ) -> Result<(), RpcError> {
         let (room, state, delay) = {
             let calls = self.state().calls.lock().await;
             let call = calls.get(session).ok_or(RpcCode::UnknownCall)?;
             (call.room.clone(), call.state.clone(), call.delay_id.clone())
         };
-        runtime::set_screen_sharing(&room, &state, &delay, active)
+        runtime::set_own_flag(&room, &state, &delay, flag, active)
             .await
-            .or_failed(self.core(), "set_call_screen_sharing")?;
+            .or_failed(self.core(), operation)?;
         Ok(())
     }
 
@@ -1834,6 +1856,7 @@ mod tests {
                 sticky_event_id: None,
                 foci: Vec::new(),
                 screen_sharing: false,
+                deafened: false,
                 wire: super::membership::RtcWire::Deployed,
                 focus_servers: std::collections::HashMap::default(),
             }],

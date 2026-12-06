@@ -141,6 +141,18 @@ test.each([
   expect(screen.getByRole('link', { name: expected })).toHaveAttribute('data-matrix-link', 'user');
 });
 
+test.each([
+  ['@casey:example.org', '@casey:example.org'],
+  ['@mallory:example.org', '@casey'],
+])('keeps a linked bare user ID %s as written', async (label, expected) => {
+  render(FormattedBody, {
+    props: { html: `<a href="matrix:u/casey:example.org" data-bare-user-id="">${label}</a>` },
+  });
+  await tick();
+
+  expect(screen.getByRole('link', { name: expected })).toHaveAttribute('data-matrix-link', 'user');
+});
+
 test('keeps the author text on a user mention when asked to', async () => {
   render(FormattedBody, {
     props: {
@@ -748,6 +760,28 @@ test('leaves out the description when an emoji alt text is just its shortcode', 
 
   expect(document.querySelector('.emote-card-name')?.textContent).toBe(':wave:');
   expect(document.querySelector('.emote-card-description')).toBeNull();
+});
+
+test('a tapped emoji card closes when the timeline scrolls or another spot is touched', async () => {
+  core.fetchMedia.mockResolvedValue(new Uint8Array(new ArrayBuffer(1)));
+  render(FormattedBody, {
+    props: {
+      html: '<img data-mx-emoticon src="mxc://example.org/emoji" alt=":wave:" title=":wave:" height="32">',
+    },
+  });
+  await tick();
+  const emoji = screen.getByRole('img', { name: ':wave:' });
+
+  await user.click(emoji);
+  expect(document.querySelector('.emote-card-name')).toBeInTheDocument();
+  document.body.dispatchEvent(new Event('scroll'));
+  await tick();
+  expect(document.querySelector('.emote-card-name')).toBeNull();
+
+  await user.click(emoji);
+  expect(document.querySelector('.emote-card-name')).toBeInTheDocument();
+  await user.pointer({ keys: '[TouchA]', target: document.body });
+  expect(document.querySelector('.emote-card-name')).toBeNull();
 });
 
 test.each([

@@ -318,7 +318,59 @@ async fn a_message_the_server_redacted_on_ban_reads_as_deleted_by_the_moderator(
         crate::protocol::TimelineItemContentView::Redacted {
             reason: Some(ref reason),
             redacted_by: Some(ref by),
+            pruned: false,
+            ..
         } if reason == "flooding" && by == "@mod:example.org"
+    ));
+}
+
+#[tokio::test]
+async fn a_redacted_redaction_that_lost_its_target_is_not_a_deleted_message() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!scrubbed:example.org");
+    let event_id = event_id!("$redaction");
+    let event = json!({
+        "type": "m.room.redaction",
+        "event_id": event_id,
+        "sender": User::Alice.to_string(),
+        "origin_server_ts": 1_700_000_000_000_u64,
+        "content": {},
+        "unsigned": { "redacted_because": {
+            "type": "m.room.redaction",
+            "event_id": "$scrub",
+            "sender": User::Alice.to_string(),
+            "origin_server_ts": 1_700_000_000_001_u64,
+            "redacts": event_id,
+            "content": {},
+        } },
+    });
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(ruma::serde::Raw::new(&event).unwrap().cast_unchecked()),
+        )
+        .await;
+    let timeline = build_room_timeline(&room, &TimelineFocusView::Live, false)
+        .await
+        .unwrap();
+    let items = timeline.items().await;
+    let item = items
+        .iter()
+        .find(|item| item.as_event().and_then(|event| event.event_id()) == Some(event_id))
+        .unwrap();
+    let view = crate::view::timeline_item(
+        item,
+        client.user_id(),
+        &crate::view::Highlights::default(),
+        &crate::view::LocalContent::default(),
+    );
+
+    assert!(matches!(
+        view.content,
+        crate::protocol::TimelineItemContentView::HiddenEvent { ref event_type, .. }
+            if event_type == "m.room.redaction"
     ));
 }
 
@@ -6122,7 +6174,7 @@ async fn notification_replies_resolve_room_and_account_profiles() {
         let client = server.client_builder().build().await;
         let room_id = room_id!("!profile:example.org");
         server.sync_joined_room(&client, room_id).await;
-        for (event_type, content) in [
+        let documents = [
             (
                 "fyi.cisnt.permessageprofile.roomassociation",
                 json!({"associations": {room_id.as_str(): association}}),
@@ -6138,7 +6190,18 @@ async fn notification_replies_resolve_room_and_account_profiles() {
                     {"id": "account", "displayname": "Account profile"},
                 ]}),
             ),
-        ] {
+        ];
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                for (event_type, content) in &documents {
+                    builder.add_custom_global_account_data(
+                        json!({"type": event_type, "content": content}),
+                    );
+                }
+            })
+            .await;
+        for (event_type, content) in documents {
             Mock::given(method("GET"))
                 .and(path_regex(format!(
                     "/account_data/{}$",
@@ -6151,12 +6214,17 @@ async fn notification_replies_resolve_room_and_account_profiles() {
         let (_, profile) = crate::personas::notification_reply(&client, room_id, "hi")
             .await
             .unwrap();
-        assert_eq!(
-            profile
-                .as_ref()
-                .and_then(|profile| profile.display_name.as_deref()),
-            expected
-        );
+        let stored = crate::personas::stored_reply_profile(&client, room_id)
+            .await
+            .unwrap();
+        for profile in [profile, stored] {
+            assert_eq!(
+                profile
+                    .as_ref()
+                    .and_then(|profile| profile.display_name.as_deref()),
+                expected
+            );
+        }
     }
 }
 
@@ -6525,4 +6593,57 @@ fn room_row(
         &ruma::push::Ruleset::new(),
         &crate::nicknames::Nicknames::default(),
     )
+}
+
+#[tokio::test]
+async fn a_reply_to_a_missing_event_is_fetched_once() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!missing-reply:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server.mock_room_state_encryption().plain().mount().await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("nice")
+                    .reply_to(event_id!("$gone"))
+                    .event_id(event_id!("$reply")),
+            ),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*gone$"))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "gone"})),
+        )
+        .mount(server.server())
+        .await;
+    let core = core_for(&server, client).await;
+    let session = core.signed_in().unwrap();
+
+    for _ in 0..2 {
+        session
+            .fetch_event_details(
+                &room_id.to_owned(),
+                &event_id!("$reply").to_owned(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        session.state().timelines.lock().clear();
+    }
+
+    let fetches = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().ends_with("gone"))
+        .count();
+    assert_eq!(fetches, 1);
 }

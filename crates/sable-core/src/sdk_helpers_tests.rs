@@ -1942,6 +1942,15 @@ async fn scheduled_attachments_keep_the_spoiler_on_the_wire() {
         ))
         .mount(server.server())
         .await;
+    server
+        .mock_get_homeserver_capabilities()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "capabilities": {
+                "org.matrix.msc4140.delayed_events": {"max_delay_ms": 86_400_000, "max_scheduled": 10}
+            }
+        })))
+        .mount()
+        .await;
     server.sync_joined_room(&client, room_id).await;
     server.mock_room_state_encryption().plain().mount().await;
     Mock::given(method("PUT"))
@@ -4214,6 +4223,58 @@ async fn server_features_lists_only_enabled_unstable_features() {
 }
 
 #[tokio::test]
+async fn server_support_follows_the_feature_gates() {
+    for (features, expected) in [
+        (
+            json!({
+                "org.matrix.simplified_msc3575": true,
+                "org.matrix.msc4140.stable": true,
+                "org.matrix.msc4354": true,
+                "computer.gingershaped.msc4466": true,
+                "fi.mau.msc2815": true,
+            }),
+            crate::protocol::ServerSupportView {
+                sliding_sync: true,
+                delayed_events: true,
+                sticky_events: true,
+                profile_propagation: true,
+                unredacted_events: true,
+            },
+        ),
+        (
+            json!({
+                "org.matrix.simplified_msc3575": false,
+                "org.matrix.msc4140": true,
+                "org.matrix.msc4354": false,
+            }),
+            crate::protocol::ServerSupportView {
+                sliding_sync: false,
+                delayed_events: true,
+                sticky_events: false,
+                profile_propagation: false,
+                unredacted_events: false,
+            },
+        ),
+    ] {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().no_server_versions().build().await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/versions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"versions": ["v1.19"], "unstable_features": features})),
+            )
+            .mount(server.server())
+            .await;
+        let core = core(&server, client).await;
+        let Ok(support) = core.run(crate::api::session::ServerSupportParams {}).await else {
+            panic!("server support failed");
+        };
+        assert_eq!(support, expected);
+    }
+}
+
+#[tokio::test]
 async fn qr_grant_needs_a_rendezvous_server() {
     for (features, supported) in [
         (json!({"org.matrix.msc4108": true}), true),
@@ -4645,6 +4706,160 @@ async fn a_live_redaction_shows_its_reason_in_an_open_timeline() {
 }
 
 #[tokio::test]
+async fn redacting_a_redaction_takes_its_reason_off_an_open_timeline() {
+    use matrix_sdk::ruma::event_id;
+    use matrix_sdk_test::{User, event_factory::EventFactory};
+
+    use crate::protocol::TimelineItemContentView;
+    use crate::view::apply_diff;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!scrub:example.org");
+    let target = event_id!("$target");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server.mock_room_state_encryption().plain().mount().await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("hey").event_id(target)),
+        )
+        .await;
+    let (core, mut events) = core_with_events(&server, client.clone()).await;
+    let session = core.signed_in().unwrap();
+    session.watch_redactions();
+    let SubscribeOk {
+        subscription,
+        mut items,
+        ..
+    } = core
+        .run(SubscribeParams {
+            room_id: room_id.to_owned(),
+            focus: TimelineFocusView::Live,
+            hidden_events: false,
+        })
+        .await
+        .unwrap();
+
+    let reason = |items: &[crate::protocol::TimelineItemView]| {
+        items.iter().find_map(|item| match &item.content {
+            TimelineItemContentView::Redacted { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+    };
+    let redactions = [
+        json!({
+            "type": "m.room.redaction",
+            "sender": User::Alice.to_string(),
+            "event_id": "$redaction",
+            "origin_server_ts": 1_000_000,
+            "redacts": target,
+            "content": { "redacts": target, "reason": "rude" },
+        }),
+        json!({
+            "type": "m.room.redaction",
+            "sender": User::Alice.to_string(),
+            "event_id": "$scrub",
+            "origin_server_ts": 1_000_001,
+            "redacts": "$redaction",
+            "content": { "redacts": "$redaction" },
+        }),
+    ];
+    for (redaction, shown) in redactions.iter().zip([Some("rude".to_owned()), None]) {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(Raw::new(redaction).unwrap().cast_unchecked()),
+            )
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while reason(&items) != Some(shown.clone()) {
+                let Some(event) = events.recv().await else {
+                    break;
+                };
+                if let CoreEvent::TimelineDiff {
+                    subscription: from,
+                    diffs,
+                } = event
+                    && from == subscription
+                {
+                    for diff in &diffs {
+                        apply_diff(&mut items, diff);
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reason(&items), Some(shown));
+    }
+}
+
+#[tokio::test]
+async fn a_stored_reason_whose_redaction_was_redacted_is_not_shown() {
+    use matrix_sdk::ruma::event_id;
+    use matrix_sdk_test::{User, event_factory::EventFactory};
+
+    use crate::protocol::TimelineItemContentView;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!stored:example.org");
+    let target = event_id!("$target");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server.mock_room_state_encryption().plain().mount().await;
+    let (core, _events) = core_with_events(&server, client.clone()).await;
+    let redaction = json!({
+        "type": "m.room.redaction",
+        "sender": User::Alice.to_string(),
+        "event_id": "$redaction",
+        "origin_server_ts": 1_000_000,
+        "redacts": target,
+        "content": { "redacts": target, "reason": "rude" },
+    });
+    let scrub = json!({
+        "type": "m.room.redaction",
+        "sender": User::Alice.to_string(),
+        "event_id": "$scrub",
+        "origin_server_ts": 1_000_001,
+        "redacts": "$redaction",
+        "content": { "redacts": "$redaction" },
+    });
+    let message = factory.text_msg("hey").event_id(target).into_raw_sync();
+    for event in [
+        message,
+        Raw::new(&redaction).unwrap().cast_unchecked(),
+        Raw::new(&scrub).unwrap().cast_unchecked(),
+    ] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(event),
+            )
+            .await;
+    }
+    let SubscribeOk { items, .. } = core
+        .run(SubscribeParams {
+            room_id: room_id.to_owned(),
+            focus: TimelineFocusView::Live,
+            hidden_events: false,
+        })
+        .await
+        .unwrap();
+
+    let reasons: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.content {
+            TimelineItemContentView::Redacted { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, vec![None]);
+}
+
+#[tokio::test]
 async fn a_queued_reproxy_reaches_an_open_timeline_before_the_server_echoes_it() {
     use matrix_sdk::ruma::{
         event_id,
@@ -4729,7 +4944,7 @@ async fn a_queued_reproxy_reaches_an_open_timeline_before_the_server_echoes_it()
 }
 
 #[tokio::test]
-async fn a_remote_profile_the_homeserver_rejects_is_unavailable() {
+async fn a_remote_profile_the_homeserver_rejects_is_not_found() {
     use crate::api::account::UserProfileParams;
 
     let server = MatrixMockServer::new().await;
@@ -4753,7 +4968,7 @@ async fn a_remote_profile_the_homeserver_rejects_is_unavailable() {
     assert!(matches!(
         result,
         Err(RpcError {
-            code: RpcCode::Unavailable,
+            code: RpcCode::NotFound,
             ..
         })
     ));

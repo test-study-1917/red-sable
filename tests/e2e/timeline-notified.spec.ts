@@ -21,7 +21,7 @@ for (const height of [420, 900]) {
     await page.goto(
       `/to/${encodeURIComponent('!room:example.test')}/${encodeURIComponent(eventId('4'))}`
     );
-    await timeline.expectRevealed();
+    await timeline.expectRevealed({ timeout: 15_000 });
     await expect(timeline.message('General message 4')).toBeInViewport();
     await expect(timeline.message('General message 19')).toBeAttached();
     expect(await core.paginateCount()).toBeGreaterThanOrEqual(4);

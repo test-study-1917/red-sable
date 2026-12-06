@@ -1,0 +1,25 @@
+diff --git a/src/internal/client/dom/elements/transitions.js b/src/internal/client/dom/elements/transitions.js
+index 49a1457..4b10054 100644
+--- a/src/internal/client/dom/elements/transitions.js
++++ b/src/internal/client/dom/elements/transitions.js
+@@ -467,7 +467,10 @@ function animate(element, options, counterpart, t2, on_begin, on_finish) {
+ 		}
+ 
+ 		animation = element.animate(keyframes, { duration: d, fill: 'forwards' });
+-		animation.onfinish = finish;
++		animation.onfinish = () => {
++			animation.onfinish = null;
++			finish();
++		};
+ 	}
+ 
+ 	if (!duration && !delay) {
+@@ -502,6 +505,8 @@ function animate(element, options, counterpart, t2, on_begin, on_finish) {
+ 			animation = element.animate(keyframes, { duration: delay, fill: 'forwards' });
+ 
+ 			animation.onfinish = () => {
++				// WebKit keeps an animation and its target alive while a handler is set.
++				animation.onfinish = null;
+ 				// remove dummy animation from the stack to prevent conflict with main animation
+ 				animation.cancel();
+ 				start();

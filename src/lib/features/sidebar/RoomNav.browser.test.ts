@@ -134,6 +134,28 @@ test('hovering a collapsed room keeps its avatar inside the row', async () => {
   expect(after.right).toBeLessThanOrEqual(box.right);
 });
 
+test('hovering a live voice room gives its name the space beside the row buttons (#2408)', async () => {
+  roomsFixture.rooms = [
+    room({
+      room_id: '!voice:example.org',
+      name: 'A voice room with a name long enough to be cut',
+      room_kind: 'voice',
+      call_participants: ['@a:example.org', '@b:example.org', '@c:example.org'],
+    }),
+  ];
+  await mountNav();
+  await expect.poll(() => document.querySelector('.voice-live')).not.toBeNull();
+  const wrap = document.querySelector<HTMLElement>('.room-row-wrap');
+  const name = wrap?.querySelector('.room-name');
+  const slot = wrap?.querySelector('.room-options-slot');
+  if (!wrap || !name || !slot) throw new Error('the voice row is not rendered');
+
+  await userEvent.hover(wrap);
+  await expect
+    .poll(() => slot.getBoundingClientRect().left - name.getBoundingClientRect().right)
+    .toBeLessThan(16);
+});
+
 test('the row options button toggles the shared menu and returns focus', async () => {
   roomsFixture.rooms = [room({ room_id: '!a:example.org', name: 'General' })];
   const screen = await mountNav();
@@ -351,4 +373,23 @@ test('navigating to a room far down the list scrolls it into view', async () => 
   const box = active?.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();
   expect(box && box.top >= view.top && box.bottom <= view.bottom).toBe(true);
+});
+
+test('a collapsed sidebar sorts from its header menu', async () => {
+  const { preferences, setPreference } = await import('#lib/settings/preferences.svelte.js');
+  setPreference('roomSort', 'recent');
+  roomsFixture.rooms = [roomView({ room_id: '!a:example.org', name: 'Alpha' })];
+  await mountNav({ collapsed: true, width: 50 });
+  await expect
+    .poll(() => document.querySelector('.room-nav-header.collapsed h2 button'))
+    .not.toBeNull();
+
+  const trigger = document.querySelector<HTMLElement>('.room-nav-header.collapsed h2 button');
+  if (!trigger) throw new Error('the collapsed header menu is not rendered');
+  await userEvent.click(trigger);
+  await userEvent.click(page.getByRole('menuitem', { name: 'Sort rooms' }));
+  await userEvent.click(page.getByText('A to Z'));
+
+  expect(preferences.roomSort).toBe('name-asc');
+  setPreference('roomSort', 'recent');
 });

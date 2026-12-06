@@ -7,14 +7,14 @@
   import { i18n } from '#lib/i18n.js';
   import { roomSectionPath } from '#lib/rooms/permalink.js';
   import { HOME_SECTION } from '#lib/rooms/last-room.js';
-  import { voiceChat } from '#lib/features/room/voice-chat.svelte.js';
+  import type { SortKey } from '#lib/rooms/space-sorts.svelte.js';
+  import { voiceChat, voiceJoin } from '#lib/features/room/voice-chat.svelte.js';
   import {
     findRoomByPathId,
     roomPathParam,
     roomPathParamFromId,
     useRoomList,
   } from '#lib/rooms/room-list.svelte.js';
-  import { SvelteSet } from 'svelte/reactivity';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircleIcon';
   import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
@@ -84,6 +84,7 @@
   import { compareLatestMessage } from '#lib/rooms/room-sort.js';
   import { sortsSpaceByLatestMessage } from '#lib/rooms/space-room-sort.svelte.js';
   import { claimedRoomIds, markRoomsRead } from './nav-rooms.js';
+  import { sectionClosed, toggleSection } from './closed-sections.svelte.js';
   import { roomRow, type RoomNavRow } from './nav-rows.js';
   import { PeerProfiles } from './peer-profiles.svelte.js';
   import { VirtualWindow } from '#lib/ui/virtual-window.svelte.js';
@@ -239,6 +240,7 @@
     if (!(event.currentTarget instanceof HTMLElement)) return;
     participantTarget = { userId, roomId, anchor: event.currentTarget };
     participantOpen = true;
+    peerProfiles.refresh(userId);
   }
   const roomList = useRoomList();
   const threadSidebar = useThreadSidebar();
@@ -338,11 +340,10 @@
 
   type RoomNavItem = SpaceTreeSpace | RoomNavRow;
 
-  const closedCategories = new SvelteSet<string>();
   const roomListId = $props.id();
   const favouritesListId = `${roomListId}-favourites`;
-  let roomsClosed = $state(false);
-  let favouritesClosed = $state(false);
+  let roomsClosed = $derived(sectionClosed('rooms'));
+  let favouritesClosed = $derived(sectionClosed('favourites'));
 
   const SECTION_ICONS: Record<NavSectionKind, Component> = {
     direct: ChatsIcon,
@@ -371,7 +372,9 @@
   );
   let TitleIcon = $derived(SECTION_ICONS[section]);
   let spacedRoomIds = $derived(claimedRoomIds(roomList.rooms));
-  let sortKey = $derived<'directSort' | 'roomSort'>(directSection ? 'directSort' : 'roomSort');
+  let sortKey = $derived<SortKey>(
+    activeSpace ? 'spaceSort' : directSection ? 'directSort' : 'roomSort'
+  );
   let favouriteView = $derived(activeSpaceId ?? section);
   let navSection = $derived(roomList.section(favouriteView));
   let sortByLatestMessage = $derived(
@@ -425,7 +428,7 @@
   );
   let visibleSubspaces = $derived<RoomNavItem[]>(
     flattenSpaceTree(subspaces, {
-      closed: (key) => closedCategories.has(key),
+      closed: sectionClosed,
       keep: stillShownRow,
     })
   );
@@ -510,11 +513,6 @@
     return resolve('/(app)/home/[roomId]', { roomId: routeId });
   }
 
-  function toggleCategory(key: string) {
-    if (closedCategories.has(key)) closedCategories.delete(key);
-    else closedCategories.add(key);
-  }
-
   function isRoom(item: RoomNavItem): item is RoomNavRow {
     return item.kind === 'room';
   }
@@ -557,7 +555,7 @@
     {onNavigate}
     titleIcon={TitleIcon}
     {collapsed}
-    actions={activeSpace ? undefined : roomSortControl}
+    actions={roomSortControl}
     menuItems={listMenuItems}
   />
 
@@ -565,6 +563,7 @@
     <RoomListMenuItems
       {activeSpace}
       {favouriteView}
+      sortKey={collapsed ? sortKey : undefined}
       markReadDisabled={!sectionUnread}
       onMarkRead={markSectionRead}
       onInvite={(room) => {
@@ -576,7 +575,7 @@
   {/snippet}
 
   {#snippet roomSortControl()}
-    <RoomListSortButton {sortKey} />
+    <RoomListSortButton {sortKey} spaceId={activeSpace?.room_id ?? null} />
   {/snippet}
 
   {#snippet optionsButton(room: RoomListItemView, parentSpaceId: string | null)}
@@ -653,6 +652,11 @@
           {href}
           style:--room-depth={collapsed ? 0 : item.depth}
           onclick={() => onNavigate?.(href)}
+          ondblclick={room?.room_kind === 'voice'
+            ? () => {
+                voiceJoin.roomId = room.room_id;
+              }
+            : undefined}
           aria-label={collapsed
             ? countLabel
               ? `${roomLabel}, ${countLabel}`
@@ -971,7 +975,7 @@
             closed={favouritesClosed}
             controls={favouritesListId}
             onToggle={() => {
-              favouritesClosed = !favouritesClosed;
+              toggleSection('favourites');
             }}
           />
         {/if}
@@ -988,7 +992,7 @@
           closed={roomsClosed}
           controls={roomListId}
           onToggle={() => {
-            roomsClosed = !roomsClosed;
+            toggleSection('rooms');
           }}
         />
       {/if}
@@ -1020,7 +1024,7 @@
             {#each visibleSubspaces as item (item.key)}
               {#if item.kind === 'category'}
                 {@const name = item.room.display_name}
-                {@const isClosed = closedCategories.has(item.key)}
+                {@const isClosed = sectionClosed(item.key)}
                 <div class="room-row-wrap">
                   <RoomThreadLines threads={item.threads} {collapsed} />
                   {#snippet categoryTrigger({ props }: { props: Record<string, unknown> })}
@@ -1042,7 +1046,7 @@
                       aria-label={collapsed ? `${name} (${i18n.t('nav.space')})` : undefined}
                       aria-expanded={!isClosed}
                       onclick={() => {
-                        toggleCategory(item.key);
+                        toggleSection(item.key);
                       }}
                     >
                       {#if !collapsed}<span class="category-name"><bdi>{name}</bdi></span>{/if}
@@ -1269,6 +1273,26 @@
       ):has(:global(.room-options-trigger[data-state='open']))
       .room-row {
       padding-inline-end: calc(var(--space-100) + var(--space-600));
+    }
+
+    .room-list:not(.collapsed)
+      .room-row-wrap:has(.room-options-slot > :global(:nth-child(2))):is(
+        :hover,
+        :focus-within,
+        :has(:global(.room-options-trigger[data-state='open']))
+      )
+      .room-row {
+      padding-inline-end: calc(var(--space-100) + 2 * var(--space-600));
+    }
+
+    .room-list:not(.collapsed)
+      .room-row-wrap:has(.room-options-slot > :global(:nth-child(2))):is(
+        :hover,
+        :focus-within,
+        :has(:global(.room-options-trigger[data-state='open']))
+      )
+      :is(:global(.room-status), :global(.voice-live)) {
+      display: none;
     }
 
     .room-options-slot {

@@ -75,6 +75,7 @@
           return Promise.resolve();
         },
         setScreenSharing: () => Promise.resolve(),
+        setDeafened: () => Promise.resolve(),
         endForEveryone: () => {
           probe.sends += 1;
           if (probe.fail) return Promise.reject(new Error('send failed'));
@@ -215,6 +216,7 @@
             member_id: null,
             joined_ts: Date.now(),
             screen_sharing: false,
+            deafened: false,
             unverified_device: false,
           },
           {
@@ -225,6 +227,7 @@
             member_id: null,
             joined_ts: Date.now(),
             screen_sharing: false,
+            deafened: false,
             unverified_device: false,
           },
         ],

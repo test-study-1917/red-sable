@@ -1,7 +1,6 @@
 import type { PerMessageProfileView, SelectedQuote } from '#src/generated/protocol';
 
 export interface ScheduledTarget {
-  source: 'server' | 'queue';
   dueTs: number | null;
 }
 

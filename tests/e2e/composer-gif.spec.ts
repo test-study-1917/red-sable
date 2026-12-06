@@ -65,6 +65,17 @@ test.describe('mobile picker', () => {
           );
         });
       }
+      await page.route('**/config.json', (route) =>
+        route.fulfill({
+          json: {
+            gifs: { provider: 'tenor', tenorApiKey: 'test', proxyUrl: 'gifs.example.test' },
+            embeds: { serviceUrl: 'https://embeds.example.test' },
+          },
+        })
+      );
+      await page.route(/tenor|gifs\.sable\.moe|giphy|klipy|embeds\.example\.test/, (route) =>
+        route.fulfill({ json: { results: [], data: [] } })
+      );
       await installRoomCore('ready');
       await app.openRoom('!room:example.test');
       await page.evaluate(() => {

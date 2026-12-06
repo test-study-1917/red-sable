@@ -40,6 +40,8 @@ export class PersonaStore {
   private inFlight: Promise<void> | null = null;
   private refreshAfterFlight = false;
   private revision: number | null = null;
+  private writes = 0;
+  private refreshAfterWrites = false;
 
   constructor(private readonly core: CoreClient) {
     this.core.subscribeEvents((event: CoreEvent) => {
@@ -49,6 +51,10 @@ export class PersonaStore {
       }
       if (event.type !== 'personas_changed') return;
 
+      if (this.writes > 0) {
+        this.refreshAfterWrites = true;
+        return;
+      }
       if (this.inFlight !== null) {
         this.refreshAfterFlight = true;
         return;
@@ -154,13 +160,7 @@ export class PersonaStore {
   }
 
   async useAccount(roomId: string): Promise<void> {
-    await this.core.rpc.personas.accountRoom({ room_id: roomId });
-    this.catalog = {
-      ...this.catalog,
-      rooms: Object.fromEntries(Object.entries(this.rooms).filter(([key]) => key !== roomId)),
-      account_rooms: [...this.accountRooms.filter((key) => key !== roomId), roomId],
-      disabled_rooms: this.disabledRooms.filter((key) => key !== roomId),
-    };
+    await this.write([this.stageAccount(roomId)]);
   }
 
   async select(
@@ -169,12 +169,25 @@ export class PersonaStore {
     validUntil: number | null = null,
     alternateAvatarId: string | null = null
   ): Promise<void> {
-    await this.core.rpc.personas.setSelection({
-      room_id: roomId,
-      persona_id: personaId,
-      valid_until: validUntil,
-      alternate_avatar_id: alternateAvatarId,
-    });
+    await this.write([this.stageSelection(roomId, personaId, validUntil, alternateAvatarId)]);
+  }
+
+  private stageAccount(roomId: string): () => Promise<unknown> {
+    this.catalog = {
+      ...this.catalog,
+      rooms: Object.fromEntries(Object.entries(this.rooms).filter(([key]) => key !== roomId)),
+      account_rooms: [...this.accountRooms.filter((key) => key !== roomId), roomId],
+      disabled_rooms: this.disabledRooms.filter((key) => key !== roomId),
+    };
+    return () => this.core.rpc.personas.accountRoom({ room_id: roomId });
+  }
+
+  private stageSelection(
+    roomId: string | null,
+    personaId: string | null,
+    validUntil: number | null,
+    alternateAvatarId: string | null
+  ): () => Promise<unknown> {
     const selection =
       personaId === null
         ? null
@@ -186,15 +199,39 @@ export class PersonaStore {
 
     if (roomId === null) {
       this.catalog = { ...this.catalog, account: selection };
-      return;
+    } else {
+      const rest = Object.fromEntries(Object.entries(this.rooms).filter(([key]) => key !== roomId));
+      this.catalog = {
+        ...this.catalog,
+        account_rooms: this.accountRooms.filter((key) => key !== roomId),
+        disabled_rooms: this.disabledRooms.filter((key) => key !== roomId),
+        rooms: selection === null ? rest : { ...rest, [roomId]: selection },
+      };
     }
-    const rest = Object.fromEntries(Object.entries(this.rooms).filter(([key]) => key !== roomId));
-    this.catalog = {
-      ...this.catalog,
-      account_rooms: this.accountRooms.filter((key) => key !== roomId),
-      disabled_rooms: this.disabledRooms.filter((key) => key !== roomId),
-      rooms: selection === null ? rest : { ...rest, [roomId]: selection },
-    };
+    return () =>
+      this.core.rpc.personas.setSelection({
+        room_id: roomId,
+        persona_id: personaId,
+        valid_until: validUntil,
+        alternate_avatar_id: alternateAvatarId,
+      });
+  }
+
+  private async write(requests: (() => Promise<unknown>)[]): Promise<void> {
+    this.writes++;
+    try {
+      for (const request of requests) await request();
+    } catch (cause) {
+      this.refreshAfterWrites = true;
+      throw cause;
+    } finally {
+      this.writes--;
+      if (this.writes === 0 && this.refreshAfterWrites) {
+        this.refreshAfterWrites = false;
+        if (this.inFlight !== null) this.refreshAfterFlight = true;
+        else void this.load(true);
+      }
+    }
   }
 
   scopeFor(mode: PersonaSelectionScope, roomId: string, spaces: PersonaSpaces): SelectionScope {
@@ -224,11 +261,17 @@ export class PersonaStore {
           ? [roomId, ...spaces.order]
           : [roomId, ...spaces.order.slice(0, spaces.order.indexOf(target))];
 
-    if (target !== null && personaId === null) await this.useAccount(target);
-    else await this.select(target, personaId, null, alternateAvatarId);
+    const requests = [
+      target !== null && personaId === null
+        ? this.stageAccount(target)
+        : this.stageSelection(target, personaId, null, alternateAvatarId),
+    ];
     for (const id of overriding) {
-      if (this.associationFor(id) !== undefined) await this.select(id, null);
+      if (this.associationFor(id) !== undefined) {
+        requests.push(this.stageSelection(id, null, null, null));
+      }
     }
+    await this.write(requests);
   }
 
   private repoint(from: string, to: string | null): void {

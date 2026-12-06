@@ -4,10 +4,11 @@
     reason = "every export rejects with the JSON `RpcError` as its message"
 )]
 
-#[cfg(windows)]
-mod screen_audio;
-
 mod call_shortcuts;
+#[cfg(target_os = "macos")]
+mod system_time_format;
+#[cfg(target_os = "macos")]
+pub use system_time_format::{SystemTimeFormat, system_time_format};
 #[cfg(target_os = "linux")]
 mod flatpak_updates;
 #[cfg(target_os = "linux")]

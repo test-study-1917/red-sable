@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*", "plugins/*", "src-tauri"]
-exclude = ["vendor/wry", "vendor/sable-matrix-sdk"]
+exclude = ["vendor/wry", "vendor/tauri-plugin-sentry", "vendor/sable-matrix-sdk"]
 # sable-wasm only compiles for wasm32 - its session store holds JS functions,
 # which are not Send. Build it with `-p sable-wasm --target wasm32-unknown-unknown`.
 default-members = ["crates/sable-core", "src-tauri"]
@@ -8,6 +8,7 @@ resolver = "3"
 
 [patch.crates-io]
 wry = { path = "vendor/wry" }
+tauri-plugin-sentry = { path = "vendor/tauri-plugin-sentry" }
 
 [patch."https://git.sable.moe/SableClient/matrix-rust-sdk"]
 matrix-sdk = { path = "vendor/sable-matrix-sdk/crates/matrix-sdk" }
@@ -76,7 +77,7 @@ percent-encoding = "2.3"
 time = { version = "0.3", default-features = false }
 html-escape = "0.3"
 html5ever = "0.39"
-linkify = "0.11"
+linkify = "0.12"
 tempfile = "3"
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"

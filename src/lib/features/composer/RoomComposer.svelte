@@ -36,9 +36,10 @@
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { outgoingPersona } from '#lib/personas/outgoing-persona.js';
   import { personaSpaces } from './persona-spaces.js';
-  import { useRoomList } from '#lib/rooms/room-list.svelte.js';
+  import { findRoomByPathId, useRoomList } from '#lib/rooms/room-list.svelte.js';
+  import { pendingReport } from '#lib/features/feedback/report-problem.svelte.js';
   import { matrixLinkHost } from '#lib/rooms/matrix-link.js';
-  import { enterInsertsNewline } from '#lib/settings/enter-key.svelte.js';
+  import { enterInsertsNewline, touchEnterSends } from '#lib/settings/enter-key.svelte.js';
   import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
   import { SETTINGS_DEVICES_SECTION } from '#lib/settings/registry.js';
   import { showSettingsOver } from '#lib/features/settings/settings-navigation.js';
@@ -54,7 +55,8 @@
   import ComposerOffer, { type OfferChoice } from './ComposerOffer.svelte';
   import { OFFER_RULES } from './editor/offer-rules';
   import type { ComposerOffer as Offer } from './editor/offers';
-  import type { GifResult } from '#lib/gif/providers.js';
+  import { gifSearchAvailable, type GifResult } from '#lib/gif/providers.js';
+  import { runtimeConfig, type RuntimeConfig } from '#lib/config/runtime-config.js';
   import ComposerBoard from './ComposerBoard.svelte';
   import ComposerContextBanner from './ComposerContextBanner.svelte';
   import ComposerLinkPreviews from './ComposerLinkPreviews.svelte';
@@ -62,6 +64,7 @@
   import ComposerDoor from './ComposerDoor.svelte';
   import ComposerDropZone from './ComposerDropZone.svelte';
   import ComposerField from './ComposerField.svelte';
+  import ComposerNewlineButton from './ComposerNewlineButton.svelte';
   import ComposerSendButton from './ComposerSendButton.svelte';
   import PersonaPicker from './PersonaPicker.svelte';
   import PollComposer from './PollComposer.svelte';
@@ -73,11 +76,12 @@
   import ComposerSpoilerDialog from './ComposerSpoilerDialog.svelte';
   import LocationComposer from './LocationComposer.svelte';
   import ScheduleComposer from './ScheduleComposer.svelte';
-  import type { AutocompleteQuery, Suggestion } from './autocomplete';
+  import type { AutocompleteQuery, AutocompleteSigil, Suggestion } from './autocomplete';
   import { formattedForEditing, type ComposerContext } from '#lib/composer/composer-context.js';
   import {
     readBotCommand,
     readDraft,
+    readEdit,
     writeBotCommand,
     writeDraft,
     type BotCommandDraft,
@@ -129,6 +133,7 @@
     draftsFromText,
     matchBotCommand,
     prefillDrafts,
+    type ArgumentDrafts,
     type BotCommand,
     type BotCommandInvocation,
   } from './bot-commands';
@@ -269,12 +274,13 @@
   const draftKey = (): string => (threadRoot === null ? roomId : `${roomId}/${threadRoot}`);
 
   let prefilledFor: string | null = null;
+  let editing: ComposerContext | null = null;
   let nextStagedId = 0;
   let prefilledDoc: ProseMirrorNode | undefined;
   const sources = new ComposerSources(core, {
     roomId: () => roomId,
     roomMembers: () => roomMembers,
-    botCommandsEnabled: () => onSendBotCommand !== undefined,
+    botCommandsEnabled: () => onSendBotCommand !== undefined && preferences.botCommands,
   });
   const typing = new TypingNotifier(
     () => roomId,
@@ -300,6 +306,23 @@
       typeof value.query === 'string'
     );
   }
+
+  let gifConfig = $state.raw<RuntimeConfig | null>(null);
+  $effect(() => {
+    let cancelled = false;
+    void runtimeConfig().then((loaded) => {
+      if (!cancelled) gifConfig = loaded;
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+  let canSearchGifs = $derived(
+    onSendGif !== undefined &&
+      gifConfig !== null &&
+      gifConfig.embeds.serviceUrl !== null &&
+      gifSearchAvailable(gifConfig.gifs, preferences.gifProvider, preferences.reuploadGifs)
+  );
 
   let staged = $state.raw<StagedFile[]>([]);
   let inFlight = $state(0);
@@ -330,6 +353,7 @@
   let activeFormats = $state.raw<FormatAction[]>([]);
   let activeColors = $state.raw<ActiveColors>({ fg: null, bg: null });
   let formattingOpen = $derived(preferences.formattingToolbar);
+  let formattingClosing = $state(false);
   let richText = $derived(preferences.richTextComposer);
   let richSend = $derived(richText && !sourceMode);
   let configuredRich = preferences.richTextComposer;
@@ -392,9 +416,21 @@
       context?.kind !== 'edit' &&
       !editingScheduled
   );
-  let panelOpen = $derived(
-    query !== null && dismissedAt !== query.start && (query.sigil !== '+:' || quickReactEnabled)
+  let adminRoom = $derived(
+    preferences.botCommands ? adminScope(roomId, roomList.rooms, core.session?.user_id) : null
   );
+  let admin = $derived(sources.continuwuity ? adminRoom : null);
+  let sigils = $derived(
+    new Set<AutocompleteSigil>([
+      '@',
+      '#',
+      ':',
+      ...(quickReactEnabled ? (['+:'] as const) : []),
+      ...(admin !== null ? (['!'] as const) : []),
+      ...(context?.kind !== 'edit' && !editingScheduled ? (['/'] as const) : []),
+    ])
+  );
+  let panelOpen = $derived(query !== null && dismissedAt !== query.start);
   const offerKeyOf = (current: Offer) =>
     `${current.rule.id}:${String(current.from)}:${current.text}`;
   let offerOpen = $derived(
@@ -420,9 +456,11 @@
         ]
       : []
   );
-  let admin = $derived(adminScope(roomId, roomList.rooms, core.session?.user_id));
   let botCommandsEnabled = $derived(
-    onSendBotCommand !== undefined && context?.kind !== 'edit' && !editingScheduled
+    onSendBotCommand !== undefined &&
+      preferences.botCommands &&
+      context?.kind !== 'edit' &&
+      !editingScheduled
   );
   let offeredBotCommands = $derived(botCommandsEnabled ? sources.botCommands : []);
   let serverBot = $derived(
@@ -473,6 +511,10 @@
       if (query?.sigil === ':' || query?.sigil === '+:') void sources.loadEmotes();
     })
   );
+
+  $effect(() => {
+    if (adminRoom) void sources.loadServerSoftware();
+  });
 
   $effect(() => {
     if (query?.sigil === '!' && admin && !sources.adminCommands) void sources.loadAdminCatalog();
@@ -545,6 +587,7 @@
         void sources.loadBotCommands();
       }
     },
+    sigils: () => sigils,
     onNavigate: navigate,
     onFiles: stage,
     onLinkRequest: () => {
@@ -556,6 +599,10 @@
     onSourceToggle: (source: boolean) => {
       sourceMode = source;
     },
+  });
+
+  $effect(() => {
+    editor.syncSigils();
   });
 
   $effect(() => {
@@ -606,6 +653,7 @@
   const draft = new DraftSync({
     editor,
     files: () => ({ staged, nextStagedId }),
+    editing: () => editing,
     setFiles: (files) => {
       staged = files.staged;
       nextStagedId = files.nextStagedId;
@@ -642,6 +690,7 @@
   });
 
   $effect(() => {
+    editing = context?.kind === 'edit' || context?.kind === 'schedule' ? context : null;
     if (
       (context?.kind === 'edit' || context?.kind === 'schedule') &&
       prefilledFor !== context.eventId
@@ -653,9 +702,14 @@
       else if (richText) editor.setHtml(formatted);
       else editor.setDoc(plainEditDoc(context.body, formatted));
       prefilledDoc = editor.doc();
+      const saved = untrack(() => readEdit(draftKey(), core.session?.account_id ?? ''));
+      if (saved?.doc && saved.context.eventId === context.eventId) {
+        editor.setDoc(composerSchema.nodeFromJSON(saved.doc));
+      }
     } else if (context === null) {
       const wasEditing = prefilledFor !== null;
       prefilledFor = null;
+      editing = null;
       prefilledDoc = undefined;
       if (draft.preEdit) {
         editor.setDoc(draft.preEdit);
@@ -684,8 +738,13 @@
     writeBotCommand(draftKey(), command, core.session?.account_id ?? '');
   }
 
-  function openBotCommand(command: BotCommand, args: string, prefix: string): void {
-    const drafts = $state(draftsFromText(command, args));
+  function openBotCommand(
+    command: BotCommand,
+    args: string,
+    prefix: string,
+    filled: ArgumentDrafts = {}
+  ): void {
+    const drafts = $state({ ...draftsFromText(command, args), ...filled });
     storeBotCommand({ command, drafts, prefix });
     void prefillDrafts(command, drafts, serverNameOf(core.session?.user_id ?? ''));
     error = null;
@@ -693,6 +752,30 @@
   }
 
   let pickedBotCommand: { key: string; command: BotCommand } | null = null;
+
+  $effect(() => {
+    const report = pendingReport.current;
+    if (!report || threadRoot !== null) return;
+    if (findRoomByPathId(roomList.rooms, report.room)?.room_id !== roomId) return;
+    pendingReport.current = null;
+    untrack(() => void openReport(report.description));
+  });
+
+  async function openReport(description: string): Promise<void> {
+    const target = roomId;
+    await sources.loadBotCommands();
+    if (roomId !== target) return;
+    const command = slashBotCommands.find((entry) => entry.command === 'issue');
+    const field = command?.parameters.find(
+      (parameter) => parameter.key === 'description' || parameter.key === 'body'
+    );
+    if (command && field) {
+      openBotCommand(command, '', '/', { [field.key]: description });
+    } else {
+      editor.setLines(`/issue \n${description}`);
+      editor.focus();
+    }
+  }
 
   function closeBotCommand(): void {
     storeBotCommand(null);
@@ -986,7 +1069,9 @@
               message.imageSourcePacks
             )
           : await onSend(target, message.body, message.formatted, message.mentions);
-        if (isGifSearchAction(action)) {
+        if (isGifSearchAction(action) && !canSearchGifs) {
+          error = i18n.t('composer.gifSearchUnavailable');
+        } else if (isGifSearchAction(action)) {
           boardTab = 'gif';
           boardQuery = action.query;
           boardOpen = true;
@@ -1014,10 +1099,6 @@
       : { body: '', formatted: null };
     if (message.body === '' && staged.length === 0) return;
     if (dueTs <= Date.now()) return;
-    if (staged.length > 0 && encrypted !== false) {
-      error = i18n.t('composer.scheduleAttachmentEncrypted');
-      return;
-    }
 
     const attachments = staged;
     const delayIds: string[] = [];
@@ -1323,7 +1404,7 @@
     for (const [id, tab] of boardShortcuts) {
       const binding = bindingFor(id);
       if (!binding || !matchesBinding(binding, event, isMacPlatform())) continue;
-      if (tab === 'gif' && !onSendGif) return false;
+      if (tab === 'gif' && !canSearchGifs) return false;
 
       event.preventDefault();
       if (boardOpen && boardTab === tab) boardOpen = false;
@@ -1578,7 +1659,10 @@
         {/if}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <form
-          class={['composer-row', { short: shortLayout, 'formatting-open': formattingOpen }]}
+          class={[
+            'composer-row',
+            { short: shortLayout, 'formatting-open': formattingOpen || formattingClosing },
+          ]}
           hidden={activeBotCommand !== null}
           bind:this={rowEl}
           onmousedown={focusFromRow}
@@ -1665,6 +1749,12 @@
               <div
                 class="composer-formatting"
                 transition:slide={{ duration: motionMs(MOTION_MS.quick), easing: cubicOut }}
+                onoutrostart={() => {
+                  formattingClosing = true;
+                }}
+                onoutroend={() => {
+                  formattingClosing = false;
+                }}
               >
                 <ComposerFormatting
                   active={activeFormats}
@@ -1711,6 +1801,13 @@
               />
               {#if showVoice}
                 <ComposerVoiceButton onStart={startRecording} />
+              {/if}
+              {#if touchEnterSends()}
+                <ComposerNewlineButton
+                  onNewline={() => {
+                    editor.newline();
+                  }}
+                />
               {/if}
               <ComposerSendButton
                 {context}
@@ -1784,8 +1881,6 @@
   <ScheduleComposer
     bind:open={scheduleOpen}
     empty={!hasContent || readOnly}
-    attachmentsBlocked={staged.length > 0 && encrypted !== false}
-    {encrypted}
     dueTs={context?.scheduled?.dueTs ?? null}
     onSchedule={(dueTs: number) => {
       void scheduleDraft(dueTs);

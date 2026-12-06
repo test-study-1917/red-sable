@@ -177,6 +177,7 @@ test('keeps a lock event that arrives before the restored session response', asy
 function fakeTransport(responses: Record<string, unknown> = {}) {
   const listeners = new Set<(event: CoreEvent) => void>();
   const storageFailureListeners = new Set<() => void>();
+  const supersededListeners = new Set<() => void>();
   const sent: { type: string }[] = [];
   const called: { method: string; params: unknown }[] = [];
   const close = vi.fn();
@@ -217,6 +218,10 @@ function fakeTransport(responses: Record<string, unknown> = {}) {
       storageFailureListeners.add(listener);
       return () => storageFailureListeners.delete(listener);
     },
+    subscribeSuperseded: (listener: () => void) => {
+      supersededListeners.add(listener);
+      return () => supersededListeners.delete(listener);
+    },
     subscribeStall: () => () => {},
     setDebugLogs: vi.fn(),
     close,
@@ -239,6 +244,9 @@ function fakeTransport(responses: Record<string, unknown> = {}) {
     },
     emitStorageFailure: () => {
       for (const listener of storageFailureListeners) listener();
+    },
+    emitSuperseded: () => {
+      for (const listener of supersededListeners) listener();
     },
   };
 }
@@ -299,6 +307,27 @@ test('an interrupted storage connection requires an explicit reload', async () =
   fake.emitStorageFailure();
 
   expect(core.storageInterrupted).toBe(true);
+});
+
+test('a superseded tab reloads into the newer core only once it is hidden', async () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const reload = vi.fn();
+  vi.stubGlobal('document', page);
+  vi.stubGlobal('location', { reload });
+  const fake = fakeTransport({ 'session.restore': session, 'session.list_accounts': [session] });
+  const core = createCoreClient(() => fake.transport);
+
+  await core.start();
+  fake.emitSuperseded();
+
+  expect(core.superseded).toBe(true);
+  expect(reload).not.toHaveBeenCalled();
+
+  page.visibilityState = 'hidden';
+  page.dispatchEvent(new Event('visibilitychange'));
+
+  expect(reload).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
 });
 
 test('resetting caches also drops the persisted room list snapshot', async () => {
@@ -1617,6 +1646,28 @@ test('failed profile lookups cool down across repeated timeline mounts and retry
   }
 });
 
+test('a profile the server will not show is remembered as long as a fetched profile', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'not_found' }, 'user_profile');
+  const send = fake.call;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  send.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    now.mockReturnValue(1_800_999);
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(1_801_001);
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
 test('profile lookups that failed offline are retried when sync goes live', async () => {
   vi.useFakeTimers();
   const fake = fakeTransport();
@@ -1720,7 +1771,7 @@ test('expired profiles remain available for display while a fresh lookup is pend
   try {
     await core.userProfile('@remote:example.org');
     expect(core.cachedUserProfile('@remote:example.org')).toEqual(cached);
-    now.mockReturnValue(121_001);
+    now.mockReturnValue(1_801_001);
     expect(core.cachedUserProfile('@remote:example.org')).toBeNull();
     expect(core.cachedUserProfile('@remote:example.org', true)).toEqual(cached);
 
@@ -1849,10 +1900,10 @@ test('a cancelled queued profile lookup is never sent', async () => {
     for (let index = 0; index < 24; index += 1) void core.userProfile(`@busy${index}:example.org`);
     const cancelled = new AbortController();
     const kept = new AbortController();
-    const first = core.userProfile('@shared:example.org', false, cancelled.signal);
-    const second = core.userProfile('@shared:example.org', false, kept.signal);
+    const first = core.userProfile('@shared:example.org', false, { signal: cancelled.signal });
+    const second = core.userProfile('@shared:example.org', false, { signal: kept.signal });
     const alone = new AbortController();
-    const lonely = core.userProfile('@alone:example.org', false, alone.signal);
+    const lonely = core.userProfile('@alone:example.org', false, { signal: alone.signal });
     await vi.advanceTimersByTimeAsync(0);
     cancelled.abort();
     alone.abort();
@@ -2215,4 +2266,60 @@ test('removing an account removes its cached homeserver configuration', async ()
   await core.removeAccount(otherSession.account_id);
   expect(removeAccountConfiguration).toHaveBeenCalledWith(otherSession.account_id);
   core.stop();
+});
+
+test('a caller can ask for a profile younger than the cache keeps', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  fake.call
+    .mockResolvedValueOnce({ display_name: 'old' })
+    .mockResolvedValueOnce({ display_name: 'new' });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    await core.userProfile('@remote:example.org');
+    now.mockReturnValue(121_001);
+    await expect(core.userProfile('@remote:example.org')).resolves.toEqual({
+      display_name: 'old',
+    });
+    await expect(
+      core.userProfile('@remote:example.org', true, { maxAgeMs: 120_000 })
+    ).resolves.toEqual({ display_name: 'new' });
+    expect(fake.call).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
+test('a profile lookup that failed on the network is tried again after a minute', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'unavailable' }, 'user_profile');
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  fake.call.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
+    now.mockReturnValue(61_001);
+    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
+    expect(fake.call).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
+test('a reconnect keeps remembering profiles the server will not show', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'not_found' }, 'user_profile');
+  fake.call.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    fake.emit({ type: 'sync_status', state: 'offline' });
+    fake.emit({ type: 'sync_status', state: 'live' });
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    expect(fake.call).toHaveBeenCalledTimes(1);
+  } finally {
+    core.stop();
+  }
 });

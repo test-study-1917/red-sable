@@ -18,7 +18,7 @@ import { goto } from '#lib/test-support/app-navigation.js';
 
 import { recordCallDebug } from './call-debug.svelte.js';
 import { CallSession } from './call-session.svelte.js';
-import { takeCallSnapshot } from './call-snapshot';
+import { pendingReport } from '#lib/features/feedback/report-problem.svelte.js';
 import type { CallPin } from './call-layout';
 import type { CallParticipant } from './call-transport';
 import { idleTransportState } from './call-transport';
@@ -115,6 +115,7 @@ function mountBothSharing(
         backend_id: null,
         joined_ts: 0,
         screen_sharing: false,
+        deafened: false,
       },
       {
         user_id: otherUserId,
@@ -123,6 +124,7 @@ function mountBothSharing(
         backend_id: null,
         joined_ts: 0,
         screen_sharing: false,
+        deafened: false,
       },
     ],
     transport: {
@@ -340,11 +342,15 @@ test('the debug overlay follows its own switch under developer tools', () => {
   }
 });
 
-test('reporting a problem from a call opens the bug report with a call snapshot', async () => {
+test('reporting a problem from a call opens the support room with a call snapshot', async () => {
   mountBothSharing();
   await userEvent.setup().click(screen.getByRole('button', { name: 'Report a problem' }));
   await vi.waitFor(() => {
     expect(goto).toHaveBeenCalledOnce();
   });
-  expect(takeCallSnapshot()).toMatchObject({ lifecycle: 'active', members: 2, participants: 1 });
+  expect(goto).toHaveBeenCalledWith(expect.stringContaining('/to/%23general%3Asable.moe'));
+  expect(pendingReport.current?.room).toBe('#general:sable.moe');
+  expect(pendingReport.current?.description).toContain('"lifecycle": "active"');
+  expect(pendingReport.current?.description).toContain('"members": 2');
+  pendingReport.current = null;
 });

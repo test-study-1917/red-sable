@@ -102,6 +102,7 @@ async fn setup_room(
         sticky_event_id: None,
         foci: vec!["wss://focus.example.org".to_owned()],
         screen_sharing: false,
+        deafened: false,
         wire,
         focus_servers: HashMap::new(),
     };

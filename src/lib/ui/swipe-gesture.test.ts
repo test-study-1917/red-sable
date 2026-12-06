@@ -189,3 +189,24 @@ describe('a swipe that starts inside editable text', () => {
     expect(startOn(element('p'))).toBeDefined();
   });
 });
+
+it('leaves a gesture the browser is already scrolling to the scroll (#2350)', () => {
+  const gesture = startSwipeGesture(touchEvent(100, 100, performance.now() - 1), 0);
+  if (!gesture) throw new Error('expected a gesture');
+  document.dispatchEvent(new Event('scroll'));
+  expect(updateSwipeGesture(gesture, touchEvent(130, 110, performance.now()))?.mode).toBe(
+    'vertical'
+  );
+  expect(updateSwipeGesture(gesture, touchEvent(200, 115, performance.now()))?.mode).toBe(
+    'vertical'
+  );
+});
+
+it('locks a sideways swipe the browser is not scrolling to horizontal', () => {
+  document.dispatchEvent(new Event('scroll'));
+  const gesture = startSwipeGesture(touchEvent(100, 100, performance.now()), 0);
+  if (!gesture) throw new Error('expected a gesture');
+  expect(updateSwipeGesture(gesture, touchEvent(130, 102, performance.now()))?.mode).toBe(
+    'horizontal'
+  );
+});

@@ -94,6 +94,7 @@
   aria-label={onPick
     ? i18n.t('composer.locationPickerAlt')
     : i18n.t('timeline.locationMapAlt', { label })}
+  ontouchstart={(event) => event.stopPropagation()}
   {@attach leaflet}
 ></div>
 
@@ -117,6 +118,13 @@
   .location-map :global(.leaflet-container) {
     background: var(--surface-container);
     font: inherit;
+  }
+
+  .location-map :global(.leaflet-control-container) {
+    inset: 0;
+    position: absolute;
+    transform: translateZ(0);
+    z-index: 500;
   }
 
   .location-map :global(.leaflet-control-attribution) {

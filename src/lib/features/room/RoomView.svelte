@@ -10,7 +10,7 @@
   import { page } from '$app/state';
 
   import { countNotificationsElsewhere } from '#lib/features/inbox/inbox.js';
-  import { voiceChat } from '#lib/features/room/voice-chat.svelte.js';
+  import { voiceChat, voiceJoin } from '#lib/features/room/voice-chat.svelte.js';
 
   import { useCoreClient } from '#lib/core/context.js';
   import { ancestorSpaceIds } from '#lib/rooms/spaces.js';
@@ -37,7 +37,12 @@
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import { afterOverlayPops, holdOverlayBack } from '#lib/platform/overlay-back.svelte.js';
-  import { matrixLinkPath, copyRoomLink, roomSectionPath } from '#lib/rooms/permalink.js';
+  import {
+    matrixLinkPath,
+    copyRoomLink,
+    jumpRoomPath,
+    roomSectionPath,
+  } from '#lib/rooms/permalink.js';
   import { backToRoomList, searchInRoom, trackRoomEntry } from './room-navigation.js';
   import { isPublicRoom } from '#lib/rooms/public-room.js';
   import { findRoomByPathId, useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -85,6 +90,7 @@
   import { splitVia } from '#lib/rooms/join-address.js';
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
   import { RoomSession } from './room-session.svelte.js';
+  import { roomPermissionsFor } from '#lib/rooms/room-permissions.svelte.js';
   import { RoomPins, provideRoomPins } from './room-pins.svelte.js';
   import { useEventItems } from './messages/event-items.svelte.js';
   import { RoomReadActions } from './room-read-actions.svelte.js';
@@ -100,6 +106,7 @@
   import { offersCall, RoomCallSupport } from './room-call-support.svelte.js';
   import { refreshRoomMembers } from './room-member-refresh.svelte.js';
   import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.js';
+  import RoomDetailsPanel from './RoomDetailsPanel.svelte';
 
   interface Props {
     roomId: string;
@@ -157,6 +164,7 @@
   let jumpOpen = $state(false);
   let leaveOpen = $state(false);
   let reportOpen = $state(false);
+  let detailsOpen = $state(false);
   let timelineAtBottom = $derived.by(() => {
     void roomId;
     return eventId === null;
@@ -167,7 +175,7 @@
   let pinRevision = $derived(latestPinChange(timeline.items));
 
   const pinnedEvents = new PinnedEvents(core.rpc.timeline);
-  const roomSession = new RoomSession(core.rpc, pinnedEvents);
+  const roomSession = new RoomSession(core.rpc, pinnedEvents, roomPermissionsFor(core));
   providePinnedEvents(pinnedEvents);
   providePanelStage(() => panels.swapped);
   onDestroy(() => roomSession.dispose());
@@ -286,7 +294,7 @@
   }
 
   function closeThread(): void {
-    panels.threadRootId = null;
+    panels.closeThread();
     threadEventId = null;
     openedLinkedThread = null;
     clearLinkedThread();
@@ -408,7 +416,7 @@
   });
   let callParticipants = $derived(resolvedRoom?.call_participants ?? []);
   let callable = $derived(
-    !call.active &&
+    !(call.active && call.roomId === resolvedRoomId) &&
       !rules.blocking &&
       callSupport.current !== null &&
       callSupport.current.can_join &&
@@ -476,7 +484,25 @@
   });
 
   $effect(() => {
+    const target = resolvedRoomId;
+    if (!target) return;
+    return core.subscribeEvents((event) => {
+      if (event.type !== 'power_levels_changed' || event.room_id !== target) return;
+      roomSession.details.refreshPowerLevels().catch((error: unknown) => {
+        console.debug('[sable room] power levels unavailable', error);
+      });
+      callSupport.refresh();
+    });
+  });
+
+  $effect(() => {
     if (online) rules.retry();
+  });
+
+  $effect(() => {
+    if (voiceJoin.roomId !== resolvedRoomId || callSupport.current === null) return;
+    voiceJoin.roomId = null;
+    if (callable) untrack(joinCall);
   });
   const mediaPreviews = new RoomMediaPreviews(() => resolvedRoom?.join_rule ?? null);
   provideRoomMediaPreviews(mediaPreviews);
@@ -717,9 +743,11 @@
 
     // The href carries `?via=` inside the fragment, which the parsed link drops.
     const { via } = splitVia(anchor.href);
-    const target = roomSectionPath(
+    const fromHome = preferences.showHome && (page.route.id?.startsWith('/(app)/home') ?? false);
+    const target = jumpRoomPath(
       roomList.rooms,
       link.room_id,
+      fromHome,
       link.kind === 'event' ? link.event_id : null,
       via
     );
@@ -728,7 +756,7 @@
       return;
     }
     void afterOverlayPops().then(() =>
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
+      // eslint-disable-next-line svelte/no-navigation-without-resolve -- jumpRoomPath() resolves the route itself
       goto(target, {
         replace: phone && new URL(target, page.url.href).pathname === page.url.pathname,
       })
@@ -817,8 +845,8 @@
     return timeline.paginateBackward(count);
   }
 
-  async function requestFuture(): Promise<void> {
-    await timeline.paginateForward(25);
+  function requestFuture(): Promise<boolean> {
+    return timeline.paginateForward(25);
   }
 
   const readActions = new RoomReadActions(
@@ -1053,6 +1081,7 @@
     onMembers={toggleMembers}
     onSearch={openSearch}
     onTopic={() => (topicOpen = true)}
+    onHeaderClick={resolvedRoom ? () => (detailsOpen = true) : undefined}
     {phone}
     showMobileActions={mobileThreads}
     actions={headerActions}
@@ -1195,6 +1224,30 @@
     onMatrixLink={handleMatrixLink}
     onMemberProfile={openProfile}
   />
+
+  {#if resolvedRoom}
+    <RoomDetailsPanel
+      bind:open={detailsOpen}
+      {panels}
+      room={resolvedRoom}
+      {roomSession}
+      {memberLoader}
+      rules={rules.view}
+      {rulesSourceName}
+      onMatrixLink={handleMatrixLink}
+      onMemberProfile={openProfile}
+      onJump={jumpToEvent}
+      onMarkRead={readActions.markRoomRead}
+      onMarkUnread={readActions.markRoomUnread}
+      onInvite={() => (inviteOpen = true)}
+      onSettings={() => (settingsOpen = true)}
+      onJumpToTime={() => (jumpOpen = true)}
+      onSearch={openSearch}
+      onReport={() => (reportOpen = true)}
+      onLeave={() => (leaveOpen = true)}
+      onOpenThread={openThread}
+    />
+  {/if}
 
   <RoomDialogs
     room={resolvedRoom}
