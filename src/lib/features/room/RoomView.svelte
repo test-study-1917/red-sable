@@ -1071,7 +1071,7 @@
     membersOpen={desktop ? panels.desktopMembersOpen : panels.membersOpen}
     joinRequests={joinRequests.unseen(resolvedRoomId).length > 0}
     searchOpen={panels.searchOpen}
-    onCall={callOffered && !isVoiceRoom && !mobileThreads ? startCall : null}
+    onCall={callOffered && !isVoiceRoom ? startCall : null}
     elementCallActive={Boolean(callShown && call.active)}
     onToggleChat={isVoiceRoom ? () => (voiceChat.open = !voiceChat.open) : null}
     chatOpen={voiceChat.open}
@@ -1111,7 +1111,6 @@
         onAttachments={voiceView ? undefined : toggleAttachments}
         onThreads={phone && !voiceView && !mobileThreads ? toggleThreads : undefined}
         threadsUnread={threads.activity.size}
-        onCall={mobileThreads && callOffered ? startCall : undefined}
         onNotifications={phone && !voiceView && !resolvedRoom?.is_direct
           ? () => panels.toggleNotifications()
           : undefined}
