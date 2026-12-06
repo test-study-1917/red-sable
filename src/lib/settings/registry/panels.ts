@@ -75,11 +75,14 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
     {
       id: 'composer-buttons',
       section: 'composer-buttons',
-      targets: targets([['composer-separator-count', 'settings.composerSeparatorCount']]),
+      targets: targets([
+        ['composer-button-chips', 'settings.groups.buttons'],
+        ['composer-separator-count', 'settings.composerSeparatorCount'],
+      ]),
     },
   ],
   timeline: [
-    { id: 'double-tap-reaction', section: 'messages', supported: supportsTouch },
+    { id: 'double-tap-reaction', section: 'gestures', supported: supportsTouch },
     {
       id: 'matrix-link-handler',
       section: 'messages',
@@ -283,6 +286,12 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
       start: true,
       targets: targets([['invite-avatars', 'settings.inviteAvatars']]),
     },
+    {
+      id: 'network-proxy',
+      section: 'network',
+      supported: isAndroid,
+      targets: targets([['network-proxy', 'settings.networkProxy', 'settings.networkProxyHint']]),
+    },
   ],
   personas: [
     {
@@ -372,13 +381,10 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
         ['sync-account', 'settings.developerSyncAccount'],
         ['sync-revision', 'settings.developerSyncRevision'],
         ['sync-unresponsive', 'settings.developerSyncUnresponsive'],
-        ['server-feature-org.matrix.simplified_msc3575', 'settings.serverFeatureSlidingSync'],
-        ['server-feature-org.matrix.msc4140', 'settings.callCompatDelayed'],
-        ['server-feature-org.matrix.msc4354', 'settings.callCompatSticky'],
-        [
-          'server-feature-computer.gingershaped.msc4466',
-          'settings.serverFeatureProfilePropagation',
-        ],
+        ['server-feature-sliding_sync', 'settings.serverFeatureSlidingSync'],
+        ['server-feature-delayed_events', 'settings.callCompatDelayed'],
+        ['server-feature-sticky_events', 'settings.callCompatSticky'],
+        ['server-feature-profile_propagation', 'settings.serverFeatureProfilePropagation'],
         ['sentry-configured', 'settings.developerSentryConfigured'],
         ['sentry-environment', 'settings.developerSentryEnvironment'],
         ['sentry-reporting', 'settings.developerSentryReporting'],

@@ -71,9 +71,9 @@ test('export from an older permalink labels the missing newer history in the dow
   timeline,
   installRoomCore,
 }) => {
-  await installRoomCore('forward_history');
+  await installRoomCore('pending_forward_history');
   await page.goto('/rooms/!room:example.test?event=%24general-4%3Aexample.test');
-  await timeline.expectRevealed();
+  await timeline.expectRevealed({ timeout: 15_000 });
   await page.getByRole('button', { name: en.common.searchMessages, exact: true }).click();
   await page.getByRole('button', { name: '查看及导出聊天记录', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '聊天记录', exact: true });

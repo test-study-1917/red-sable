@@ -1044,6 +1044,8 @@ mod tests {
         let tombstone = TimelineItemContentView::Redacted {
             reason: None,
             redacted_by: None,
+            redaction_id: None,
+            pruned: false,
         };
         assert_eq!(tombstone.row_kind(), TimelineRowKind::Message);
         assert!(!tombstone.redactable());
@@ -1076,6 +1078,8 @@ mod tests {
         let tombstone = TimelineItemContentView::Redacted {
             reason: None,
             redacted_by: None,
+            redaction_id: None,
+            pruned: false,
         };
         assert_eq!(tombstone.visibility(), TimelineVisibility::Tombstone);
         let hidden = TimelineItemContentView::HiddenEvent {

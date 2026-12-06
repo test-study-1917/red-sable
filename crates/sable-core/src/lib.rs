@@ -40,6 +40,8 @@ mod media;
 mod media_health;
 mod member_look;
 mod messages;
+#[cfg(not(target_family = "wasm"))]
+pub mod network_proxy;
 pub mod nicknames;
 pub mod notifications;
 mod oauth_metadata;
@@ -279,6 +281,7 @@ pub(crate) struct SessionState {
     timelines: parking_lot::Mutex<hashlink::LinkedHashMap<OwnedRoomId, CachedTimeline>>,
     thread_timelines: parking_lot::Mutex<hashlink::LruCache<ThreadKey, CachedTimeline>>,
     read_room: parking_lot::Mutex<Option<OwnedRoomId>>,
+    gone_replies: parking_lot::Mutex<std::collections::HashSet<(OwnedRoomId, OwnedEventId)>>,
     search_index: Mutex<search::MessageIndex>,
     history_scan: Mutex<()>,
     search_checkpoints: Mutex<()>,
@@ -336,6 +339,7 @@ impl Default for SessionState {
                 timelines::MAX_CACHED_THREAD_TIMELINES,
             )),
             read_room: parking_lot::Mutex::new(None),
+            gone_replies: parking_lot::Mutex::new(std::collections::HashSet::new()),
             search_index: Mutex::new(search::MessageIndex::new()),
             history_scan: Mutex::new(()),
             search_checkpoints: Mutex::new(()),

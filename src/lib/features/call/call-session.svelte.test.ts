@@ -77,6 +77,7 @@ type Harness = {
   leaveCall: ReturnType<typeof vi.fn>;
   endCall: ReturnType<typeof vi.fn>;
   setCallScreenSharing: ReturnType<typeof vi.fn>;
+  setCallDeafened: ReturnType<typeof vi.fn>;
 };
 
 const defaultGrant: Awaited<ReturnType<CoreClient['rpc']['calls']['join']>> = {
@@ -153,6 +154,7 @@ function harness(
   const leaveCall = vi.fn(() => Promise.resolve());
   const endCall = vi.fn(() => Promise.resolve());
   const setCallScreenSharing = vi.fn(() => Promise.resolve());
+  const setCallDeafened = vi.fn(() => Promise.resolve());
 
   const client = {
     session: { user_id: '@kris:example.org', device_id: 'LAPTOP' },
@@ -162,6 +164,7 @@ function harness(
         leave: leaveCall,
         endForEveryone: endCall,
         setScreenSharing: setCallScreenSharing,
+        setDeafened: setCallDeafened,
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -188,6 +191,7 @@ function harness(
     leaveCall,
     endCall,
     setCallScreenSharing,
+    setCallDeafened,
   };
 }
 
@@ -209,6 +213,7 @@ beforeEach(() => {
   } as Response);
   resetCallOwner();
   setPreference('callInputMode', 'voice-activity');
+  setPreference('confirmCallSwitch', true);
 });
 
 afterEach(() => {
@@ -252,6 +257,7 @@ async function moderationHarness() {
         backend_id: null,
         identity: defaultGrant.identity,
         screen_sharing: false,
+        deafened: false,
         unverified_device: false,
       },
       {
@@ -261,6 +267,7 @@ async function moderationHarness() {
         backend_id: 'remote',
         identity: participant.identity,
         screen_sharing: false,
+        deafened: false,
         unverified_device: false,
       },
     ],
@@ -466,6 +473,46 @@ test('the core is told when the local screen share starts and stops', async () =
   ]);
 });
 
+test('the core is told the latest deafen state, including one set before joining', async () => {
+  const { client, transport, setCallDeafened } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  session.setDeafened(true);
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  await vi.waitFor(() => {
+    expect(setCallDeafened.mock.calls).toEqual([[{ session: 7, deafened: true }]]);
+  });
+
+  session.setDeafened(false);
+  session.setDeafened(true);
+  await session.setMicrophoneEnabled(true);
+
+  await vi.waitFor(() => {
+    expect(setCallDeafened).toHaveBeenLastCalledWith({ session: 7, deafened: false });
+  });
+  expect(setCallDeafened.mock.calls.at(-2)).toEqual([{ session: 7, deafened: true }]);
+});
+
+test('a failed deafen publish is retried on the next change', async () => {
+  const { client, transport, setCallDeafened } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  setCallDeafened.mockRejectedValueOnce(new Error('rate limited'));
+
+  session.setDeafened(true);
+  await vi.waitFor(() => {
+    expect(setCallDeafened).toHaveBeenCalledOnce();
+  });
+  session.setDeafened(false);
+  session.setDeafened(true);
+
+  await vi.waitFor(() => {
+    expect(setCallDeafened.mock.calls).toEqual([
+      [{ session: 7, deafened: true }],
+      [{ session: 7, deafened: true }],
+    ]);
+  });
+});
+
 test('a call tears down after a successful join reports disconnected', async () => {
   const { client, transport, emitTransportState, leaveCall } = harness();
   const session = new CallSession(client, { createTransport: () => transport });
@@ -601,6 +648,37 @@ test('a second join is refused while a call is running', async () => {
   expect(second.failure).toBe('busy');
 });
 
+test('joining another room waits for the user to leave the current call', async () => {
+  const { client, transport, joinCall } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  await session.join('!other:example.org', { microphone: false, camera: false });
+  expect(session.roomId).toBe('!room:example.org');
+  expect(session.pendingSwitch?.roomId).toBe('!other:example.org');
+
+  expect(joinCall).toHaveBeenCalledOnce();
+});
+
+test('confirming a switch leaves the current call and joins the other one', async () => {
+  const { client, transport, leaveCall } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  await session.join('!other:example.org', { microphone: true, camera: false });
+
+  await session.confirmSwitch(true);
+
+  expect(leaveCall).toHaveBeenCalledOnce();
+  expect(session.roomId).toBe('!other:example.org');
+  expect(session.lifecycle).toBe('active');
+  expect(session.pendingSwitch).toBeNull();
+  expect(preferences.confirmCallSwitch).toBe(false);
+
+  await session.join('!third:example.org', { microphone: true, camera: false });
+  expect(session.pendingSwitch).toBeNull();
+  expect(session.roomId).toBe('!third:example.org');
+});
+
 test('an encrypted call holds until its own key arrives', async () => {
   const { client, transport, emit } = harness({ encryptMedia: true });
   const session = new CallSession(client, {
@@ -708,6 +786,7 @@ test('a key for another session is ignored', async () => {
         member_id: null,
         joined_ts: 0,
         screen_sharing: false,
+        deafened: false,
         unverified_device: false,
       },
     ],
@@ -729,6 +808,7 @@ test('the call is timed from the earliest member still in it', async () => {
     member_id: null,
     joined_ts: joined,
     screen_sharing: false,
+    deafened: false,
     unverified_device: false,
   });
 
@@ -1576,6 +1656,7 @@ test('two devices of one account keep their own voice state', () => {
     member_id: null,
     joined_ts: 0,
     screen_sharing: false,
+    deafened: false,
     unverified_device: false,
   });
   const states = voiceStates(
@@ -1589,6 +1670,31 @@ test('two devices of one account keep their own voice state', () => {
 
   expect(states.get('@me:x')?.speaking).toBe(false);
   expect(states.get('@me:x#1')?.speaking).toBe(true);
+});
+
+test('a remote device reads its deafen state from its membership', () => {
+  const member = (user: string, deafened: boolean) => ({
+    user_id: user,
+    device_id: 'DEVICE',
+    identity: `${user}:DEVICE`,
+    backend_id: null,
+    member_id: null,
+    joined_ts: 0,
+    screen_sharing: false,
+    deafened,
+    unverified_device: false,
+  });
+  const states = voiceStates(
+    [member('@deaf:x', true), member('@hearing:x', false)],
+    [
+      { identity: '@deaf:x:DEVICE', microphone: { muted: true } },
+      { identity: '@hearing:x:DEVICE', microphone: { muted: true } },
+    ] as never,
+    false
+  );
+
+  expect(states.get('@deaf:x')?.deafened).toBe(true);
+  expect(states.get('@hearing:x')?.deafened).toBe(false);
 });
 
 test('a screen shared without its sound is reported as a sound failure', async () => {
@@ -1760,6 +1866,23 @@ test('a started screen share plays its sound', async () => {
   expect(sounds.played).toContain('screenshare_start');
 });
 
+test('someone else starting and stopping a screen share plays its sounds', async () => {
+  const { client, transport, emitTransportState } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  const viewer = { identity: '@ana:example.org:PHONE' };
+  emitTransportState({ ...transport.getState(), participants: [viewer] });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  emitTransportState({ ...transport.getState(), participants: [viewer] });
+  sounds.played.length = 0;
+
+  const screenShare = { id: 'screen', muted: false, subscribed: false };
+  emitTransportState({ ...transport.getState(), participants: [{ ...viewer, screenShare }] });
+  expect(sounds.played).toEqual(['screenshare_start']);
+
+  emitTransportState({ ...transport.getState(), participants: [viewer] });
+  expect(sounds.played).toEqual(['screenshare_start', 'screenshare_stop']);
+});
+
 const reportedCause = (): string =>
   (sentry.captureException.mock.calls[0] as [Error, { tags: Record<string, string> }])[1].tags[
     'call.error_category'
@@ -1866,6 +1989,7 @@ function observeAnotherDevice(h: Harness): void {
         member_id: null,
         joined_ts: 1,
         screen_sharing: false,
+        deafened: false,
         unverified_device: false,
       },
     ],
@@ -1893,6 +2017,7 @@ test('end call waits for the core event, retries failures and never changes ordi
         member_id: null,
         joined_ts: 1,
         screen_sharing: false,
+        deafened: false,
         unverified_device: false,
       },
     ],

@@ -197,6 +197,7 @@ fn own_member(
         sticky_event_id: None,
         foci: vec![service.clone()],
         screen_sharing: false,
+        deafened: false,
         wire,
         focus_servers: focus_server
             .map(|server| [(service, server)].into())
@@ -216,7 +217,7 @@ pub(super) async fn discover(
     let device = client.device_id().ok_or(RpcCode::NotLoggedIn)?.to_owned();
     let encrypted = core.core().room_is_encrypted(room).await?;
     let features = client.unstable_features().await.unwrap_or_default();
-    let sticky_available = features.contains(&"org.matrix.msc4354".into());
+    let sticky_available = sticky::supported(&features);
     let (mut sticky_members, sticky_sync) = if sticky_available {
         sync_sticky(room, session, encrypted).await
     } else {
@@ -224,7 +225,7 @@ pub(super) async fn discover(
     };
     sticky::merge_sdk(room, &mut sticky_members, encrypted, crate::now_ms());
     let sticky_candidates = sticky_members.members(crate::now_ms());
-    let stable_supported = features.contains(&"org.matrix.msc4143.stable".into());
+    let stable_supported = super::stable_transports_supported(&features);
     let stable_services = if stable_supported {
         super::stable_transports(&client).await
     } else {
@@ -253,15 +254,7 @@ pub(super) async fn discover(
     } else {
         requested
     };
-    let mode = if requested.is_none()
-        && wire == membership::RtcWire::Stable
-        && sticky_sync.is_some()
-        && members.is_empty()
-    {
-        CallMode::Matrix2
-    } else {
-        select_mode(requested, &members, sticky_available)?
-    };
+    let mode = select_mode(requested, &members, sticky_available)?;
     let wire = if mode == CallMode::Matrix2 {
         wire
     } else {

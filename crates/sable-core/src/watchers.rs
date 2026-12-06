@@ -17,7 +17,8 @@ use matrix_sdk::ruma::events::{
 };
 use matrix_sdk::ruma::push::Action;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId};
+use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, RoomId};
+use matrix_sdk_common::serde_helpers::extract_thread_root;
 use matrix_sdk_ui::sync_service::State as SyncState;
 use tracing::Instrument as _;
 use web_time::Instant;
@@ -597,8 +598,16 @@ impl SignedIn {
                 async move {
                     // Sliding sync reads state from `required_state` only, so a member event
                     // in the timeline leaves the stored member list stale.
-                    room.mark_members_missing();
-                    core.forget_members_loaded(room.room_id());
+                    let stored = room
+                        .get_member_no_sync(&event.state_key)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|member| member.event().origin_server_ts());
+                    if stored.is_none_or(|stored| stored < event.origin_server_ts) {
+                        room.mark_members_missing();
+                        core.forget_members_loaded(room.room_id());
+                    }
                     let power_levels = room.power_levels().await.ok();
                     let service = room.service_members().is_some_and(|members| {
                         members.iter().any(|id| id == event.state_key.as_str())
@@ -669,7 +678,7 @@ impl SignedIn {
         if event.content.membership != MembershipState::Join {
             return;
         }
-        let Ok(user_id) = ruma::OwnedUserId::try_from(event.state_key.as_str()) else {
+        let Ok(user_id) = OwnedUserId::try_from(event.state_key.as_str()) else {
             return;
         };
         let display_name = event.content.displayname.clone().and_then(visible_name);
@@ -711,6 +720,64 @@ impl SignedIn {
         self.track_session_handler(client, handle);
     }
 
+    pub(crate) fn watch_thread_replies(&self, generation: u64) {
+        let client = self.client();
+        let handle = client.add_event_handler({
+            let core = self.clone();
+            move |raw: Raw<AnySyncTimelineEvent>, room: matrix_sdk::Room| {
+                let core = core.clone();
+                async move {
+                    let Some(root_id) = extract_thread_root(&raw) else {
+                        return;
+                    };
+                    let (Ok(Some(sender)), Ok(Some(timestamp))) = (
+                        raw.get_field::<OwnedUserId>("sender"),
+                        raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
+                    ) else {
+                        return;
+                    };
+                    core.core().emit_if_current(
+                        generation,
+                        CoreEvent::ThreadReply {
+                            room_id: room.room_id().to_owned(),
+                            root_id,
+                            sender,
+                            timestamp: timestamp.0.into(),
+                        },
+                    );
+                }
+            }
+        });
+        self.track_session_handler(client, handle);
+    }
+
+    pub(crate) fn watch_timeline_gaps(&self, generation: u64) {
+        let core = self.clone();
+        let mut updates = self.client().subscribe_to_all_room_updates();
+        self.track_session_task(
+            spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    let gaps = match updates.recv().await {
+                        Ok(updates) => updates
+                            .joined
+                            .into_iter()
+                            .filter(|(_, update)| update.timeline.limited)
+                            .map(|(room_id, _)| Some(room_id))
+                            .collect(),
+                        Err(RecvError::Lagged(_)) => vec![None],
+                        Err(RecvError::Closed) => break,
+                    };
+                    for room_id in gaps {
+                        core.core()
+                            .emit_if_current(generation, CoreEvent::TimelineGap { room_id });
+                    }
+                }
+            })
+            .abort_on_drop(),
+        );
+    }
+
     /// The SDK drops a redaction's reason from an item it redacts live, so the reason is
     /// read off the redaction event and laid over the open timelines.
     pub(crate) fn watch_redactions(&self) {
@@ -723,6 +790,9 @@ impl SignedIn {
                     let SyncRoomRedactionEvent::Original(event) = event else {
                         return;
                     };
+                    let rules = room.clone_info().room_version_rules_or_default();
+                    let redacted = event.redacts(&rules.redaction);
+                    core.overlay_scrubbed_redaction(room.room_id(), redacted);
                     let Some(reason) = event
                         .content
                         .reason
@@ -731,8 +801,12 @@ impl SignedIn {
                     else {
                         return;
                     };
-                    let rules = room.clone_info().room_version_rules_or_default();
-                    core.overlay_redaction(room.room_id(), event.redacts(&rules.redaction), reason);
+                    let redaction = crate::timeline_overlay::LiveRedaction {
+                        id: event.event_id.clone(),
+                        sender: event.sender.clone(),
+                        reason: reason.to_owned(),
+                    };
+                    core.overlay_redaction(room.room_id(), redacted, &redaction);
                 }
             }
         });
@@ -1189,6 +1263,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_member_event_in_the_timeline_keeps_the_loaded_member_list() {
+        let server = MatrixMockServer::new().await;
+        let room_id = room_id!("!room:example.org");
+        let client = server.client_builder().build().await;
+        let (core, _events) = Core::new("watchers", Box::new(MemorySessionStore::default()));
+        crate::test_support::sign_in(&core, &server, client.clone()).await;
+        let session = core.signed_in().unwrap();
+        session.watch_profile_changes(1);
+        let joined = |event_id: &str, origin_server_ts: u64| {
+            Raw::new(&json!({
+                "type": "m.room.member",
+                "state_key": ALICE,
+                "sender": ALICE,
+                "event_id": event_id,
+                "origin_server_ts": origin_server_ts,
+                "content": { "membership": "join", "displayname": "Alice" },
+            }))
+            .unwrap()
+        };
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id))
+            .await;
+        server
+            .mock_get_members()
+            .ok(vec![joined("$current", 100).cast_unchecked()])
+            .mount()
+            .await;
+        let room = client.get_room(room_id).unwrap();
+        room.sync_members().await.unwrap();
+        session.note_members_loaded(room_id);
+
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(joined("$earlier", 50).cast_unchecked()),
+            )
+            .await;
+
+        assert!(room.are_members_synced());
+        assert!(session.members_recently_loaded(room_id));
+    }
+
+    #[tokio::test]
     async fn every_membership_transition_announces_a_member_change() {
         let server = MatrixMockServer::new().await;
         let room_id = room_id!("!room:example.org");
@@ -1301,5 +1419,95 @@ mod tests {
             })
             .collect();
         assert_eq!(typing, [vec![bob.to_owned()]]);
+    }
+
+    #[tokio::test]
+    async fn a_thread_reply_from_sync_names_its_thread() {
+        let server = MatrixMockServer::new().await;
+        let room_id = room_id!("!room:example.org");
+        let client = server.client_builder().build().await;
+        let (core, mut events) = Core::new("watchers", Box::new(MemorySessionStore::default()));
+        crate::test_support::sign_in(&core, &server, client.clone()).await;
+        let session = core.signed_in().unwrap();
+        session.watch_thread_replies(1);
+        let message = |event_id: &str, relation: Value| -> Raw<super::AnySyncTimelineEvent> {
+            Raw::new(&json!({
+                "type": "m.room.message",
+                "sender": ALICE,
+                "event_id": event_id,
+                "origin_server_ts": 42,
+                "content": { "msgtype": "m.text", "body": "hi", "m.relates_to": relation },
+            }))
+            .unwrap()
+            .cast_unchecked()
+        };
+
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(message("$plain", json!({})))
+                    .add_timeline_event(message(
+                        "$reply",
+                        json!({ "rel_type": "m.thread", "event_id": "$root" }),
+                    )),
+            )
+            .await;
+
+        let replies: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::ThreadReply {
+                    room_id,
+                    root_id,
+                    sender,
+                    timestamp,
+                } => Some((
+                    room_id.to_string(),
+                    root_id.to_string(),
+                    sender.to_string(),
+                    timestamp,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            [(
+                room_id.to_string(),
+                "$root".to_owned(),
+                ALICE.to_owned(),
+                42
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_limited_sync_timeline_reports_a_gap() {
+        let server = MatrixMockServer::new().await;
+        let busy = room_id!("!busy:example.org");
+        let quiet = room_id!("!quiet:example.org");
+        let client = server.client_builder().build().await;
+        let (core, mut events) = Core::new("watchers", Box::new(MemorySessionStore::default()));
+        crate::test_support::sign_in(&core, &server, client.clone()).await;
+        let session = core.signed_in().unwrap();
+        session.watch_timeline_gaps(1);
+
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder
+                    .add_joined_room(JoinedRoomBuilder::new(busy).set_timeline_limited())
+                    .add_joined_room(JoinedRoomBuilder::new(quiet));
+            })
+            .await;
+        tokio::task::yield_now().await;
+
+        let gaps: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::TimelineGap { room_id } => Some(room_id.map(|id| id.to_string())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps, [Some(busy.to_string())]);
     }
 }

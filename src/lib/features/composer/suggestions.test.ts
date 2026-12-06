@@ -1,7 +1,10 @@
 import type { ImagePackView, MemberView, RoomListItemView } from '#src/generated/protocol';
 import { expect, test } from 'vitest';
 
+import { parseRuntimeConfig } from '#lib/config/runtime-config.js';
+import { configuration } from '#lib/deployment/configuration.svelte.js';
 import { roomSpaces } from '#lib/model/model.js';
+import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 
 import { memberView } from '#lib/test-support/room-views.js';
 
@@ -169,6 +172,40 @@ test('slash commands are filtered by their name', () => {
 
 test('gif is available as a slash command', () => {
   expect(suggestionsFor(commandQuery('gif'), [], [], []).map((item) => item.id)).toEqual(['gif']);
+});
+
+test('developer commands are offered only with developer tools on', () => {
+  const ids = () => suggestionsFor(commandQuery('raw'), [], [], []).map((item) => item.id);
+  const developerTools = preferences.developerTools;
+  try {
+    setPreference('developerTools', false);
+    expect(ids()).toEqual([]);
+    const bot = parseBotCommand({
+      sender: '@bot:example.org',
+      sender_name: null,
+      sender_avatar: null,
+      content: { command: 'raw' },
+    });
+    expect(
+      suggestionsFor(commandQuery('raw'), [], [], [], undefined, null, null, bot ? [bot] : [])
+    ).toEqual([]);
+    setPreference('developerTools', true);
+    expect(ids()).toEqual(expect.arrayContaining(['raw', 'rawmsg', 'rawacc']));
+  } finally {
+    setPreference('developerTools', developerTools);
+  }
+});
+
+test('/bugreport is only offered where a problem can be reported', () => {
+  const ids = () => suggestionsFor(commandQuery('bugrep'), [], [], []).map((item) => item.id);
+  const account = configuration.account;
+  expect(ids()).toEqual(['bugreport']);
+  configuration.account = parseRuntimeConfig({ hideCommunityLinks: true });
+  try {
+    expect(ids()).toEqual([]);
+  } finally {
+    configuration.account = account;
+  }
 });
 
 test('rooms match their name or alias and insert a # label', () => {

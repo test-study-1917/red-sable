@@ -314,25 +314,32 @@ async fn publish_membership(
 
 async fn retract(core: &SignedIn, room: &Room, own: &CallMember, delay: Option<String>) {
     core.withdraw_call_invite(room, own, false).await;
-    if let Some(delay) = delay
-        && core.fire_hangup(&room.client(), delay).await.is_ok()
-    {
+    if own.mode != CallMode::Matrix2 {
+        core.retract_membership(room, &state_key(room, own), delay)
+            .await;
         return;
     }
-    if own.mode == CallMode::Matrix2 {
-        if sticky::send_wire(
-            room,
-            sticky::LeaveOut::for_wire(own.member_id.clone(), sticky::LeaveCode::Leave, own.wire),
-            own.wire,
-        )
-        .await
-        .is_err()
-        {
+    let left = sticky::send_wire(
+        room,
+        sticky::LeaveOut::for_wire(own.member_id.clone(), sticky::LeaveCode::Leave, own.wire),
+        own.wire,
+    )
+    .await
+    .is_ok();
+    let Some(delay) = delay else {
+        if !left {
             tracing::warn!("could not retract sticky call membership");
         }
-    } else {
-        core.retract_membership(room, &state_key(room, own), None)
-            .await;
+        return;
+    };
+    if left {
+        if let Err(error) =
+            crate::delayed_events::update(&room.client(), delay, UpdateAction::Cancel).await
+        {
+            tracing::debug!("could not cancel the delayed leave: {error}");
+        }
+    } else if core.fire_hangup(&room.client(), delay).await.is_err() {
+        tracing::warn!("could not retract sticky call membership");
     }
 }
 
@@ -1459,10 +1466,11 @@ async fn follow_oldest_focus(
     moved
 }
 
-pub(super) async fn set_screen_sharing(
+pub(super) async fn set_own_flag(
     room: &Room,
     state: &Mutex<State>,
     delay: &Mutex<super::DelayState>,
+    flag: membership::MemberFlag,
     active: bool,
 ) -> Result<(), matrix_sdk::Error> {
     // Held across the publish, so a hangup cannot leave between the check and the republish.
@@ -1472,14 +1480,14 @@ pub(super) async fn set_screen_sharing(
     }
     let (own, intent) = {
         let mut state = state.lock().await;
-        if state.own.screen_sharing == active {
+        if *flag(&mut state.own) == active {
             return Ok(());
         }
-        state.own.screen_sharing = active;
+        *flag(&mut state.own) = active;
         (state.own.clone(), state.intent)
     };
     if let Err(error) = publish_membership(room, &own, intent).await {
-        state.lock().await.own.screen_sharing = !active;
+        *flag(&mut state.lock().await.own) = !active;
         return Err(error);
     }
     Ok(())

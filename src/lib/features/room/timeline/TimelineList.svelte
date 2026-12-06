@@ -69,7 +69,6 @@
   import { TimelineEventIndex } from './timeline-event-index';
   import {
     cumulativeReadBy,
-    cumulativeReadTimestamps,
     latestEventId,
     personaLookup,
     replyTarget,
@@ -105,7 +104,7 @@
     onLanded?: () => void;
     onReturnedToLatest?: () => void;
     onRequestHistory: (count?: number) => Promise<boolean>;
-    onRequestFuture: () => Promise<void>;
+    onRequestFuture: () => Promise<boolean>;
     onRetryLoad?: () => Promise<void>;
     threadRootId?: string | null;
     onRead: (eventId: string, fullyRead: boolean) => Promise<void>;
@@ -238,16 +237,11 @@
       selectionBar?.cancelOrClear();
     }
   );
-  let selectionAnnouncement = $state('');
-  let previousSelectedCount = 0;
-  $effect(() => {
-    const count = selection.count;
-    if (count === previousSelectedCount) return;
-    previousSelectedCount = count;
-    selectionAnnouncement =
-      count > 0
-        ? i18n.t('timeline.selectionAnnounce', { count })
-        : i18n.t('timeline.selectionCleared');
+  let selectionAnnouncement = $derived.by(() => {
+    if (selection.count > 0) {
+      return i18n.t('timeline.selectionAnnounce', { count: selection.count });
+    }
+    return selection.cleared ? i18n.t('timeline.selectionCleared') : '';
   });
   function entryFor(eventId: string | null): TimelineEntry<RowValue> | undefined {
     return entries.find(({ value }) => holdsEvent(value, eventId));
@@ -282,7 +276,6 @@
     )
   );
   let readersByItem = $derived(cumulativeReadBy(timeline.items));
-  let receiptTimestampsByItem = $derived(cumulativeReadTimestamps(timeline.items));
   let menuOpen = $state(false);
   const pagination = new TimelinePagination(
     () => timeline,
@@ -1310,7 +1303,6 @@
   {members}
   {currentUserId}
   readers={(item) => readersByItem.get(item.id) ?? item.read_by}
-  receiptTimestamps={(item) => receiptTimestampsByItem.get(item.id) ?? item.read_timestamps}
   {canRedactOwn}
   {canRedactOthers}
   onMatrixLink={callbacks.onMatrixLink}
@@ -1380,8 +1372,13 @@
           <span class="unread-action">{i18n.t('timeline.jumpToUnread')}</span>
         </Button>
         {#if onMarkRead}
-          <Button variant="ghost" loading={markingRead} onclick={() => void markAllRead()}>
-            <span>{i18n.t('common.markAsRead')}</span>
+          <Button
+            variant="ghost"
+            loading={markingRead}
+            aria-label={i18n.t('common.markAsRead')}
+            onclick={() => void markAllRead()}
+          >
+            <span class="unread-action">{i18n.t('common.markAsRead')}</span>
             <CheckIcon />
           </Button>
         {/if}

@@ -469,6 +469,20 @@ async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
             .iter()
             .all(|item| item.thread_root.as_deref() == Some("$root"))
     );
+
+    session
+        .inbox_notifications(InboxFilter::Threads, true, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    let fetches = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().ends_with("read-reply"))
+        .count();
+    assert_eq!(fetches, 1);
 }
 
 #[tokio::test]
@@ -520,6 +534,52 @@ async fn a_room_receipt_reads_thread_replies_in_a_room_without_notifications() {
         .map(|item| (item.event_id.as_str(), item.read))
         .collect();
     assert_eq!(read, [("$new", false), ("$seen", true)]);
+}
+
+#[tokio::test]
+async fn a_main_timeline_receipt_leaves_thread_replies_unread() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 0).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id()).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        event_id!("$read"),
+                        client.user_id().unwrap(),
+                        ReceiptType::Read,
+                        ReceiptThread::Main,
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/event/.*read$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message("$read", 250, None)))
+        .mount(server.server())
+        .await;
+    session
+        .record_inbox(
+            notifying(vec![Entry {
+                thread_root: Some(event_id!("$root").to_owned()),
+                ..entry("mention", 200)
+            }]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    let (items, _) = session
+        .inbox_notifications(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
 }
 
 #[tokio::test]
@@ -731,6 +791,20 @@ async fn an_unfetchable_receipt_event_falls_back_to_the_receipt_time() {
             .collect::<Vec<_>>(),
         ["$new"]
     );
+
+    session
+        .inbox_notifications(InboxFilter::All, false, 30, None, InboxScope::default())
+        .await
+        .unwrap();
+    let fetches = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().ends_with("gone"))
+        .count();
+    assert_eq!(fetches, 1);
 }
 
 #[tokio::test]

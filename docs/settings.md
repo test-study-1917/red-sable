@@ -39,8 +39,11 @@ accepts the same settings except those marked deployment only.
 - `replyPreviewStyle` (Reply preview): One of `connected`, `compact`, `expanded`. Default `connected`.
 - `captionPosition` (Caption placement): One of `above`, `below`, `inline`, `hidden`. Default `below`.
 - `usernameClick` (Name click action): One of `mention`, `profile`. Default `mention`.
-- `doubleTapReact` (Double tap to react): `true` or `false`. Default `true`.
-- `messageSwipeAction` (Swipe left on a message to): One of `reply`, `members`. Default `reply`.
+- `doubleTapAction` (Double tap a message to): One of `none`, `react`, `reply`, `thread`, `edit`, `copy`, `matrix-link`, `link`, `pin`, `bookmark`, `forward`, `download`, `select`, `mark-unread`, `reactions`, `receipts`, `edit-history`, `source`, `report`, `delete`. Default `react`.
+- `messageSwipeAction` (Swipe left on a message to): One of `none`, `react`, `reply`, `thread`, `edit`, `copy`, `matrix-link`, `link`, `pin`, `bookmark`, `forward`, `download`, `select`, `mark-unread`, `reactions`, `receipts`, `edit-history`, `source`, `report`, `delete`, `members`. Default `reply`.
+- `messageLongSwipeAction` (Long swipe left on a message to): One of `none`, `react`, `reply`, `thread`, `edit`, `copy`, `matrix-link`, `link`, `pin`, `bookmark`, `forward`, `download`, `select`, `mark-unread`, `reactions`, `receipts`, `edit-history`, `source`, `report`, `delete`, `members`. Default `edit`.
+- `messageSwipeEndAction` (Swipe right on a message to): One of `none`, `react`, `reply`, `thread`, `edit`, `copy`, `matrix-link`, `link`, `pin`, `bookmark`, `forward`, `download`, `select`, `mark-unread`, `reactions`, `receipts`, `edit-history`, `source`, `report`, `delete`, `members`. Default `none`.
+- `messageLongSwipeEndAction` (Long swipe right on a message to): One of `none`, `react`, `reply`, `thread`, `edit`, `copy`, `matrix-link`, `link`, `pin`, `bookmark`, `forward`, `download`, `select`, `mark-unread`, `reactions`, `receipts`, `edit-history`, `source`, `report`, `delete`, `members`. Default `none`.
 - `showSingleReactionCount` (Show the count on single reactions): `true` or `false`. Default `true`.
 - `showExtraMessageMenuItems` (Show extra message menu items): `true` or `false`. Default `false`. Deployment only.
 - `showAllTimestamps` (Show the time on every message): `true` or `false`. Default `false`.
@@ -143,6 +146,7 @@ accepts the same settings except those marked deployment only.
 - `alwaysInlineEditor` (Always inline editor): `true` or `false`. Default `false`.
 - `enterForNewline` (Newline on touch screens, send otherwise): One of `adaptive`, `newline`, `send`. Default `adaptive`.
 - `sedEdits` (Edit your last message with s/old/new): `true` or `false`. Default `false`.
+- `botCommands` (Bot commands): `true` or `false`. Default `true`.
 - `linkMscReferences` (Link MSC references): One of `ask`, `always`, `never`. Default `ask`.
 - `inlineEditing` (Edit messages in the timeline): `true` or `false`. Default `false`.
 - `mentionInReplies` (Default reply notifications): `true` or `false`. Default `true`.
@@ -156,7 +160,6 @@ accepts the same settings except those marked deployment only.
 - `composerStickerButton` (Sticker button): `true` or `false`. Default `false`.
 - `composerEmoteButton` (Emote button): `true` or `false`. Default `true`.
 - `composerVoiceButton` (Voice message button): `true` or `false`. Default `true`.
-- `scheduleInEncryptedRooms` (Allow scheduling in encrypted rooms): `true` or `false`. Default `true`. Deployment only.
 - `sendAttachmentAsCaption` (Use message text as attachment caption): `true` or `false`. Default `true`.
 - `sendAttachmentsAsGallery` (Combine attachments into a gallery): `true` or `false`. Default `false`.
 - `imageMetadata` (Image metadata): One of `location`, `all`, `keep`. Default `location`. Deployment only.
@@ -190,6 +193,7 @@ accepts the same settings except those marked deployment only.
 - `mediaAutoLoad` (Load media automatically): One of `on`, `private`, `off`. Default `on`.
 - `urlPreviews` (Server-side embeds): `true` or `false`. Default `false`.
 - `themeFileCards` (Show install cards for theme files): `true` or `false`. Default `true`.
+- `compactEmbeds` (Compact embeds): `true` or `false`. Default `false`.
 - `encryptedUrlPreviews` (Server-side embeds in encrypted rooms): `true` or `false`. Default `false`. Deployment only.
 - `clientEmbeds` (Client-side embeds): `true` or `false`. Default `false`. Deployment only.
 - `encryptedClientEmbeds` (Client-side embeds in encrypted rooms): `true` or `false`. Default `false`. Deployment only.
@@ -221,6 +225,7 @@ accepts the same settings except those marked deployment only.
 
 - `ringForGroupCalls` (Show call screen for groups and voice channels): `true` or `false`. Default `false`.
 - `alwaysShowCallButton` (Show call button in rooms with more than 10 members): `true` or `false`. Default `false`.
+- `confirmCallSwitch` (Ask before leaving a call to join another): `true` or `false`. Default `true`.
 - `callScreenPreview` (Show a shared screen outside the call): `true` or `false`. Default `true`.
 - `callMode` (Call mode): One of `auto`, `legacy`, `compatibility`, `matrix_2`. Default `auto`. Deployment only.
 - `incomingCallSound` (In-app incoming call sound): `true` or `false`. Default `true`.
@@ -253,6 +258,7 @@ accepts the same settings except those marked deployment only.
 - `hardwareVideoEncode` (Hardware video encoding): `true` or `false`. Default `true`. Deployment only.
 - `hardwareVideoDecode` (Hardware video decoding): `true` or `false`. Default `true`. Deployment only.
 - `smoothScrolling` (Smooth scrolling): `true` or `false`. Default `true`. Deployment only.
+- `inputMode` (Input mode): One of `auto`, `touch`, `mouse`. Default `auto`. Deployment only.
 - `launchAtLogin` (Open {{appName}} when you sign in): `true` or `false`. Default `false`. Deployment only.
 - `startMinimized` (Start hidden): `true` or `false`. Default `false`. Deployment only.
 
@@ -277,6 +283,7 @@ accepts the same settings except those marked deployment only.
 - `memberSort`: One of `name-asc`, `name-desc`, `newest`, `oldest`. Default `name-asc`.
 - `roomSort`: One of `recent`, `unread-first`, `name-asc`, `name-desc`. Default `recent`.
 - `directSort`: One of `recent`, `unread-first`, `name-asc`, `name-desc`. Default `recent`.
+- `spaceSort`: One of `canonical`, `recent`, `unread-first`, `name-asc`, `name-desc`. Default `canonical`.
 - `composerButtonOrder`: List of `gif`, `sticker`, `emoticon`, `persona`, `format`, `separator:0`, `separator:1`, `separator:2`, `separator:3`, `separator:4`, `separator:5`, `separator:6`, `separator:7`, `separator:8`. Default `["gif","sticker","emoticon","separator:0","persona","format"]`.
 - `personaGrid`: `true` or `false`. Default `true`.
 - `personaAlternateAvatar`: `true` or `false`. Default `false`.
@@ -309,5 +316,4 @@ accepts the same settings except those marked deployment only.
 - `soundsOutgoingCallVolume`: Number from 0 to 2. Default `1`. Deployment only.
 - `telemetryAsked`: `true` or `false`. Default `false`. Deployment only.
 - `autoUpdateCheck`: `true` or `false`. Default `true`. Deployment only.
-- `updateChannel`: One of `stable`, `nightly`. The default depends on the platform. Deployment only.
 - `askDownloadLocation`: `true` or `false`. Default `true`. Deployment only.

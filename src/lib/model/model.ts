@@ -226,8 +226,8 @@ export function activeElsewhere(content: unknown, ownDeviceId: string, nowMs: nu
   return wasm.activeElsewhere(JSON.stringify(content), ownDeviceId, nowMs);
 }
 
-export function slashCommandNames(): string[] {
-  return JSON.parse(wasm.slashCommandNames()) as string[];
+export function slashCommandNames(developer: boolean): string[] {
+  return JSON.parse(wasm.slashCommandNames(developer)) as string[];
 }
 
 export function parseSlash(
@@ -545,8 +545,10 @@ export function permissionGroups(isSpace: boolean): PermissionGroup[] {
   return JSON.parse(wasm.permissionGroups(isSpace)) as PermissionGroup[];
 }
 
-export function levelAt(levels: RoomPowerLevelsView, location: PowerLevelLocation): number {
-  return JSON.parse(wasm.levelAt(JSON.stringify(levels), JSON.stringify(location))) as number;
+export function effectiveLevel(levels: RoomPowerLevelsView, location: PowerLevelLocation): number {
+  return JSON.parse(
+    wasm.effectiveLevel(JSON.stringify(levels), JSON.stringify(location))
+  ) as number;
 }
 
 export function canSendState(

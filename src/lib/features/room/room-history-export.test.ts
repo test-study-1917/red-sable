@@ -122,7 +122,13 @@ test('the export cache reconciles edits and redactions without losing older page
   const edited = timelineItem('replacement-row', body, { eventId: '$edited', timestamp: 2 });
   const redacted = {
     ...removed,
-    content: { kind: 'redacted', reason: null, redacted_by: null } as const,
+    content: {
+      kind: 'redacted',
+      reason: null,
+      redacted_by: null,
+      redaction_id: null,
+      pruned: false,
+    } as const,
   };
   const current = cache.collect([edited, redacted], names);
   expect(current.map((item) => item.body)).toEqual(['Earlier page', body]);
@@ -171,7 +177,16 @@ test('the preview and all downloads use the same reconciled messages', async () 
   const body = 'Edited https://example.org/new';
   pages.set([
     timelineItem('edited', body),
-    { ...removed, content: { kind: 'redacted', reason: null, redacted_by: null } },
+    {
+      ...removed,
+      content: {
+        kind: 'redacted',
+        reason: null,
+        redacted_by: null,
+        redaction_id: null,
+        pruned: false,
+      },
+    },
   ]);
   expect(await dialog.findByText(body)).toBeVisible();
   expect(dialog.getByText('Earlier page')).toBeVisible();

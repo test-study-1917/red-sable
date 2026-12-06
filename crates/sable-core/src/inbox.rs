@@ -589,8 +589,9 @@ struct ReceiptResolution {
 async fn stored_receipts(
     room: &Room,
     thread_root: Option<&OwnedEventId>,
+    cache_missing: bool,
 ) -> matrix_sdk::Result<StoredReceipts> {
-    let (key, threads) = thread_root.map_or_else(
+    let (key, mut threads) = thread_root.map_or_else(
         || {
             (
                 format!("sable.inbox.receipt.{}", room.room_id()),
@@ -604,6 +605,11 @@ async fn stored_receipts(
             )
         },
     );
+    // Notifications can cache a 404 estimate, but Focused Inbox must be able to retry it.
+    let notifications_key = cache_missing.then(|| format!("{key}.notifications"));
+    if cache_missing && thread_root.is_some() {
+        threads.push(ReceiptThread::Unthreaded);
+    }
     let user_id = room.own_user_id();
     let mut receipts = BTreeMap::new();
     for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
@@ -630,23 +636,25 @@ async fn stored_receipts(
     }
     let targets: std::collections::BTreeSet<OwnedEventId> = receipts.keys().cloned().collect();
     let client = room.client();
-    if let Some(bytes) = client
-        .state_store()
-        .get_custom_value(key.as_bytes())
-        .await?
-        && let Ok((known, ts)) =
-            serde_json::from_slice::<(std::collections::BTreeSet<OwnedEventId>, u64)>(&bytes)
-        && known == targets
-    {
-        return Ok(StoredReceipts {
-            key,
-            events: receipts,
-            cached_ts: Some(ts),
-            known: HashMap::new(),
-        });
+    for cache_key in std::iter::once(key.as_str()).chain(notifications_key.as_deref()) {
+        if let Some(bytes) = client
+            .state_store()
+            .get_custom_value(cache_key.as_bytes())
+            .await?
+            && let Ok((known, ts)) =
+                serde_json::from_slice::<(std::collections::BTreeSet<OwnedEventId>, u64)>(&bytes)
+            && known == targets
+        {
+            return Ok(StoredReceipts {
+                key: notifications_key.unwrap_or(key),
+                events: receipts,
+                cached_ts: Some(ts),
+                known: HashMap::new(),
+            });
+        }
     }
     Ok(StoredReceipts {
-        key,
+        key: notifications_key.unwrap_or(key),
         events: receipts,
         cached_ts: None,
         known: HashMap::new(),
@@ -654,20 +662,8 @@ async fn stored_receipts(
 }
 
 pub(crate) async fn receipt_ts(room: &Room) -> matrix_sdk::Result<u64> {
-    let receipt = resolve_receipt_ts(room, &stored_receipts(room, None).await?).await?;
+    let receipt = resolve_receipt_ts(room, &stored_receipts(room, None, true).await?, true).await?;
     Ok(receipt.timestamp)
-}
-
-/// The later of the thread's receipt and the room's, which `read_state` skips for a room
-/// without notifications.
-async fn thread_read_ts(
-    core: &Core,
-    room: &Room,
-    thread_root: &OwnedEventId,
-    room_receipts: &mut HashMap<OwnedRoomId, u64>,
-) -> Result<u64, RpcError> {
-    let thread = inbox_receipt_ts(core, room, Some(thread_root)).await?;
-    Ok(thread.max(cached_room_receipt_ts(core, room, room_receipts).await?))
 }
 
 /// Continuwuity zeroes the counts on any receipt, so a mention after the receipt stays unread.
@@ -706,6 +702,7 @@ async fn cached_room_receipt_ts(
 async fn resolve_receipt_ts(
     room: &Room,
     stored: &StoredReceipts,
+    cache_missing: bool,
 ) -> matrix_sdk::Result<ReceiptResolution> {
     if let Some(timestamp) = stored.cached_ts {
         return Ok(ReceiptResolution {
@@ -737,7 +734,7 @@ async fn resolve_receipt_ts(
             Ok(event) => latest = latest.max(event_ts(&event).unwrap_or(0)),
             Err(error) => {
                 warn!(room_id = %room.room_id(), %event_id, "read receipt event unavailable: {error}");
-                resolved = false;
+                resolved &= cache_missing && crate::media::is_not_found(&error);
                 latest = latest.max(receipt_ts.unwrap_or(0));
             }
         }
@@ -813,9 +810,9 @@ async fn inbox_receipt_ts(
 ) -> Result<u64, RpcError> {
     let receipt_ts = async {
         let stored = core
-            .with_open_stores(async || stored_receipts(room, thread_root).await)
+            .with_open_stores(async || stored_receipts(room, thread_root, true).await)
             .await?;
-        resolve_receipt_ts(room, &stored).await
+        resolve_receipt_ts(room, &stored, true).await
     }
     .await;
     let receipt = receipt_ts.map_err(|error| {
@@ -1403,8 +1400,7 @@ impl SignedIn {
                 let thread_read_ts = if let Some(ts) = threads.get(thread_root) {
                     *ts
                 } else {
-                    let ts =
-                        thread_read_ts(self.core(), room, thread_root, &mut room_receipts).await?;
+                    let ts = inbox_receipt_ts(self.core(), room, Some(thread_root)).await?;
                     threads.insert(thread_root.clone(), ts);
                     ts
                 };
@@ -1443,7 +1439,7 @@ impl SignedIn {
     ) -> Result<(u64, Option<(Room, StoredReceipts)>), RpcError> {
         let mut receipt = self
             .core()
-            .with_open_stores(async || stored_receipts(&room, thread).await)
+            .with_open_stores(async || stored_receipts(&room, thread, false).await)
             .await
             .map_err(|error| self.core().failed_with("inbox_read_state", &error))?;
         if let Some(ts) = receipt.cached_ts {
@@ -1502,7 +1498,7 @@ impl SignedIn {
                 .map(|(room, receipt)| {
                     let session = &session;
                     async move {
-                        let resolved = resolve_receipt_ts(&room, &receipt).await;
+                        let resolved = resolve_receipt_ts(&room, &receipt, false).await;
                         let mut lookups = session.state().inbox.receipt_lookups.lock();
                         let Some(lookup) = lookups.get_mut(&receipt.key) else {
                             return false;

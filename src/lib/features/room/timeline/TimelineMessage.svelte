@@ -398,12 +398,11 @@
         </span>
       </button>
     {/if}
-    {#if row.swipe.offset > 0}
+    {#if row.swipeIndicator}
       <TimelineSwipeAction
         offset={row.swipe.offset}
         armed={row.swipe.action !== 'none'}
-        edit={row.swipe.action === 'edit'}
-        members={row.swipeOpensMembers}
+        gesture={row.swipeIndicator}
       />
     {/if}
     {#if layout !== 'compact' && !collapsed}
@@ -556,7 +555,10 @@
           </div>
         {:else if item.content.kind === 'redacted'}
           <div
-            class={{ 'content-bubble': layout === 'bubble', 'has-receipts': inlineReceipts }}
+            class={[
+              'redacted-row',
+              { 'content-bubble': layout === 'bubble', 'has-receipts': inlineReceipts },
+            ]}
             style:--receipt-reserve={inlineReceipts ? `${String(receiptWidth)}px` : undefined}
             {@attach inlineReceipts ? receiptReserve : undefined}
           >
@@ -1012,6 +1014,17 @@
     inset-inline-end: calc(var(--space-200) + var(--font-size-body));
   }
 
+  .redacted-row {
+    align-items: center;
+    column-gap: var(--space-200);
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .redacted-row > :global(.revealed) {
+    flex-basis: 100%;
+  }
+
   .receipt-space {
     display: inline-block;
     inline-size: var(--receipt-reserve);
@@ -1114,7 +1127,9 @@
   }
 
   .has-edited :global(.formatted-body),
-  .has-edited :global(.formatted-body > :is(p, sub[data-md='-#']):last-child) {
+  .message:not(.layout-bubble)
+    .has-edited
+    :global(.formatted-body > :is(p, sub[data-md='-#']):last-child) {
     display: inline;
   }
 

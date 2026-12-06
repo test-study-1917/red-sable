@@ -360,7 +360,11 @@
       void html;
       for (const anchor of node.querySelectorAll<HTMLAnchorElement>('a[data-matrix-link="user"]')) {
         const link = parseMatrixLink(anchor.href);
-        if (link?.kind === 'user' && !keepMentionText) {
+        if (
+          link?.kind === 'user' &&
+          !keepMentionText &&
+          !(anchor.dataset.bareUserId !== undefined && anchor.textContent === link.user_id)
+        ) {
           anchor.textContent = mentionLabel(link.user_id, memberNames);
         }
       }
@@ -536,6 +540,23 @@
     definitionPinned = false;
   }
 
+  function dismissPinned(): () => void {
+    const offScroll = on(window, 'scroll', closeDefinition, { capture: true });
+    const offPointerDown = on(
+      document,
+      'pointerdown',
+      (event) => {
+        if (!(event.target instanceof Node && definitionAnchor?.contains(event.target)))
+          closeDefinition();
+      },
+      { capture: true }
+    );
+    return () => {
+      offScroll();
+      offPointerDown();
+    };
+  }
+
   function handleDefinitionOver(event: PointerEvent | FocusEvent): void {
     const abbr = definitionOf(event.target);
     if (event.type === 'focusin' && !(event.target as Element).matches(':focus-visible')) return;
@@ -613,6 +634,7 @@
   {@attach relabel(renderedHtml)}
   {@attach pixelateEmotes(renderedHtml)}
   {@attach holdAnimations}
+  {@attach definitionPinned && dismissPinned}
 >
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html renderedHtml}
@@ -986,7 +1008,7 @@
   .formatted-body :global(.table-scroll) {
     margin: var(--space-100) 0;
     max-width: 100%;
-    overflow-x: auto;
+    overflow: auto hidden;
     overscroll-behavior-x: contain;
   }
 

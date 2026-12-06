@@ -124,7 +124,10 @@ export function voiceStates(
         muted: (previous?.muted ?? true) && (participant.microphone?.muted ?? true),
         camera: (previous?.camera ?? false) || cameraVisible(participant),
         screen: (previous?.screen ?? false) || screenShareVisible(participant),
-        deafened: (previous?.deafened ?? false) || (participant.local === true && deafened),
+        deafened:
+          (previous?.deafened ?? false) ||
+          member.deafened ||
+          (participant.local === true && deafened),
       },
     });
   }
@@ -139,6 +142,8 @@ export function voiceStates(
 const isLivekit = (transport: CallTransport): transport is LivekitTransport =>
   'keyProvider' in transport;
 
+type CallJoinRequest = { roomId: string; media: CallMedia; serviceUrl: string | null };
+
 export type CallSessionDeps = {
   createTransport?: (encryptMedia: boolean) => CallTransport;
   e2eeSupported?: () => boolean;
@@ -150,6 +155,7 @@ export class CallSession {
   lifecycle = $state<CallLifecycle>('idle');
   failure = $state<CallFailure | null>(null);
   roomId = $state<string | null>(null);
+  pendingSwitch = $state<CallJoinRequest | null>(null);
   members = $state.raw<CallMemberView[]>([]);
   transport = $state.raw<CallTransportState>(idleTransportState());
   mediaReady = $state(false);
@@ -194,6 +200,9 @@ export class CallSession {
   #grant: CallGrant | undefined;
   #session: number | undefined;
   #screenSharing = false;
+  #publishedDeafened = false;
+  #deafenedSync = Promise.resolve();
+  #othersSharing: readonly string[] | null = null;
   #lease: CallOwnerLease | undefined;
   #unsubscribe: (() => void) | undefined;
   #unsubscribeTransport: (() => void) | undefined;
@@ -218,7 +227,7 @@ export class CallSession {
   #backendEnded = false;
   #ownKey: { resolve: () => void; reject: (error: Error) => void } | undefined;
   #telemetry: CallTelemetry | undefined;
-  #lastJoin: { roomId: string; media: CallMedia; serviceUrl: string | null } | undefined;
+  #lastJoin: CallJoinRequest | undefined;
   #talkSources = new SvelteSet<string>();
   #talkReleases = new SvelteMap<
     string,
@@ -363,8 +372,32 @@ export class CallSession {
   }
 
   async join(roomId: string, media: CallMedia, serviceUrl: string | null = null): Promise<void> {
-    if (this.active) return;
+    if (this.active && this.roomId === roomId) return;
+    if (this.active && preferences.confirmCallSwitch) {
+      this.pendingSwitch = { roomId, media, serviceUrl };
+      return;
+    }
+    await this.switchTo(roomId, media, serviceUrl);
+  }
 
+  async switchTo(
+    roomId: string,
+    media: CallMedia,
+    serviceUrl: string | null = null
+  ): Promise<void> {
+    this.pendingSwitch = null;
+    if (this.active) await this.leave();
+    await this.#start(roomId, media, serviceUrl);
+  }
+
+  async confirmSwitch(always: boolean): Promise<void> {
+    const pending = this.pendingSwitch;
+    if (!pending) return;
+    if (always) setPreference('confirmCallSwitch', false);
+    await this.switchTo(pending.roomId, pending.media, pending.serviceUrl);
+  }
+
+  async #start(roomId: string, media: CallMedia, serviceUrl: string | null): Promise<void> {
     const lease = acquireCallOwner('livekit-js', roomId);
     if (!lease) {
       this.#fail('busy');
@@ -415,6 +448,7 @@ export class CallSession {
         return;
       }
       this.#session = grant.session;
+      this.#syncDeafened();
 
       const supported =
         this.#deps.e2eeSupported ?? (await import('./key-provider')).isCallE2eeSupported;
@@ -499,6 +533,7 @@ export class CallSession {
       });
       this.#unsubscribeTransport = transport.subscribe((state) => {
         this.transport = state;
+        this.#cueOthersSharing(state);
         const sharing = state.connection === 'connected' && state.screenShareEnabled;
         if (sharing !== this.#screenSharing && this.#session !== undefined) {
           this.#screenSharing = sharing;
@@ -755,6 +790,7 @@ export class CallSession {
     if (enabled && this.deafened) {
       this.deafened = false;
       void this.#media?.setDeafened?.(false).catch(ignoreError);
+      this.#syncDeafened();
     }
     setPreference('callMicrophoneMuted', !enabled);
     await this.#setMicrophone(this.#canTransmit());
@@ -852,10 +888,24 @@ export class CallSession {
     if (deafened === this.deafened) return;
     this.#clearTalking();
     this.deafened = deafened;
+    this.#syncDeafened();
     if (!this.#media) return;
     void this.#media.setDeafened?.(deafened).catch(ignoreError);
     this.#cue(deafened ? 'deafen_on' : 'deafen_off');
     if (this.microphoneEnabled) void this.#setMicrophone(this.#canTransmit());
+  }
+
+  #syncDeafened(): void {
+    this.#deafenedSync = this.#deafenedSync.then(async () => {
+      const session = this.#session;
+      const deafened = this.deafened;
+      if (session === undefined || deafened === this.#publishedDeafened) return;
+      this.#publishedDeafened = deafened;
+      await this.#client.rpc.calls.setDeafened({ session, deafened }).catch((error: unknown) => {
+        if (session === this.#session) this.#publishedDeafened = !deafened;
+        ignoreError(error);
+      });
+    });
   }
 
   async switchDevice(kind: MediaDeviceKind, deviceId: string): Promise<void> {
@@ -1066,6 +1116,23 @@ export class CallSession {
     });
   }
 
+  /** Shares already running when the call connects stay silent. */
+  #cueOthersSharing(state: CallTransportState): void {
+    const sharing =
+      state.connection === 'connected'
+        ? state.participants
+            .filter((participant) => participant.screenShare?.muted === false)
+            .map((participant) => participant.identity)
+        : null;
+    const before = this.#othersSharing;
+    if (sharing && before) {
+      if (sharing.some((identity) => !before.includes(identity))) this.#cue('screenshare_start');
+      else if (before.some((identity) => !sharing.includes(identity)))
+        this.#cue('screenshare_stop');
+    }
+    this.#othersSharing = sharing;
+  }
+
   #cue(name: Parameters<typeof playSound>[0]): void {
     void playSound(name).catch((error: unknown) => {
       console.warn('[sable call] sound not played', name, error);
@@ -1130,6 +1197,8 @@ export class CallSession {
     this.choosingScreenAudio = false;
     this.#session = undefined;
     this.#screenSharing = false;
+    this.#publishedDeafened = false;
+    this.#othersSharing = null;
     this.#buffer = [];
     this.#pendingKeys = [];
     this.#ownKeyPending = false;

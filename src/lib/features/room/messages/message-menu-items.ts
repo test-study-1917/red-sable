@@ -19,6 +19,7 @@ import EditIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
 import EyeIcon from 'phosphor-svelte/lib/EyeIcon';
 import EmojiIcon from 'phosphor-svelte/lib/SmileyIcon';
+import EraserIcon from 'phosphor-svelte/lib/EraserIcon';
 import MarkUnreadIcon from 'phosphor-svelte/lib/CircleDashedIcon';
 import LinkIcon from 'phosphor-svelte/lib/LinkIcon';
 import LinkSimpleIcon from 'phosphor-svelte/lib/LinkSimpleIcon';
@@ -49,6 +50,7 @@ export type MessageActions = {
   onEdit?: () => void;
   onReproxy?: () => void;
   onDelete?: () => void;
+  deleteLabel?: string;
   onCancelSend?: () => void;
   onCopyText?: () => void;
   copyTextLabel?: string;
@@ -73,6 +75,7 @@ export type MessageActions = {
   onViewSource?: () => void;
   onViewRedacted?: () => void;
   redactedRevealed?: boolean;
+  onRemoveRedactionReason?: () => void;
   pinned?: boolean;
   bookmarked?: boolean;
 };
@@ -80,7 +83,7 @@ export type MessageActions = {
 export type MessageMenuRow = {
   key: string;
   label: string;
-  icon: Component<{ class?: string }>;
+  icon: Component<{ class?: string; weight?: 'regular' | 'bold' }>;
   mirrored?: boolean;
   run: () => void;
   destructive?: boolean;
@@ -146,7 +149,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
     rows.push({
       key: 'href',
       label: 'timeline.copyLink',
-      icon: GlobeIcon,
+      icon: LinkSimpleIcon,
       run: actions.onCopyHref,
     });
   }
@@ -162,15 +165,15 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
     rows.push({
       key: 'matrix-link',
       label: 'timeline.copyMatrixLink',
-      icon: LinkSimpleIcon,
+      icon: LinkIcon,
       run: actions.onCopyMatrixLink,
     });
   }
   if (actions.onCopyLink) {
     rows.push({
       key: 'link',
-      label: 'timeline.copyMessageLink',
-      icon: LinkIcon,
+      label: 'timeline.copyExternalLink',
+      icon: GlobeIcon,
       run: actions.onCopyLink,
     });
   }
@@ -306,6 +309,14 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
       run: actions.onViewRedacted,
     });
   }
+  if (actions.onRemoveRedactionReason) {
+    rows.push({
+      key: 'remove-redaction-reason',
+      label: 'timeline.removeDeletionReason',
+      icon: EraserIcon,
+      run: actions.onRemoveRedactionReason,
+    });
+  }
   const report = showExtraItems ? actions.onReport : undefined;
   if (report) {
     rows.push({
@@ -338,7 +349,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
   if (actions.onDelete) {
     rows.push({
       key: 'delete',
-      label: 'timeline.deleteMessage',
+      label: actions.deleteLabel ?? 'timeline.deleteMessage',
       icon: TrashIcon,
       run: actions.onDelete,
       destructive: true,

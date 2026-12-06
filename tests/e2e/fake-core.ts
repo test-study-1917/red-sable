@@ -44,6 +44,7 @@ export type RoomCoreMode =
   | 'unread_context_error'
   | 'unread_catchup'
   | 'forward_history'
+  | 'pending_forward_history'
   | 'delayed_media'
   | 'delayed_pagination'
   | 'endless_history'
@@ -875,6 +876,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         case 'unread_catchup':
           return [...items.slice(60), ...arrivals];
         case 'forward_history':
+        case 'pending_forward_history':
           return items.slice(0, 5);
         case 'thread_discovery':
           return roomName === 'General' && items.length >= 2
@@ -1554,8 +1556,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         rtc_transports: 'none',
       }),
       'calls.support': () => ({
-        has_focus: workerMode === 'callable' || workerMode === 'thread_discovery',
-        can_join: workerMode === 'callable' || workerMode === 'thread_discovery',
+        has_focus:
+          workerMode === 'callable' || workerMode === 'thread_discovery' || workerMode === 'voice',
+        can_join:
+          workerMode === 'callable' || workerMode === 'thread_discovery' || workerMode === 'voice',
       }),
       'calls.turn_server': () => ({
         username: 'e2e',
@@ -1680,6 +1684,9 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       },
       'timeline.paginate': (params, port) => {
         window.__e2ePaginationDirections.push(params.direction);
+        if (workerMode === 'pending_forward_history' && params.direction === 'forward') {
+          return NO_REPLY;
+        }
         const state = subscriptions.get(params.subscription);
         if (!state) throw new Error('unknown timeline subscription');
         const paginated = subscriptionRoom(params.subscription);
@@ -1783,13 +1790,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
                   },
                 ]
               : items.slice((page - 1) * 5, page * 5);
-          window.setTimeout(() => {
-            port.emit({
-              type: 'timeline_diff',
-              subscription: params.subscription,
-              diffs: values.map((value) => ({ op: 'push_back' as const, value })),
-            });
-          }, 250);
+          port.emit({
+            type: 'timeline_diff',
+            subscription: params.subscription,
+            diffs: values.map((value) => ({ op: 'push_back' as const, value })),
+          });
           return { direction: params.direction, reached_end: page >= 16 };
         }
         state.page += 1;

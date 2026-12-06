@@ -17,24 +17,42 @@ import {
 } from '#lib/rooms/thread-roots.svelte.js';
 
 const SIDEBAR_EVENT = 'moe.sable.next.thread_sidebar';
-const REFRESH_MS = 60_000;
 const MAX_REQUESTS = 3;
+const GAP_RECHECK_MS = 5 * 60_000;
+const MAX_GAP_RECHECK_MS = 60 * 60_000;
 const MAX_DISCOVERY_PAGES = 5;
+const MENTION_LIMIT = 200;
 const context = Symbol('thread sidebar');
 
 type ThreadEntry = { id: string; title: string; timestamp: number };
+type MentionEntry = ThreadEntry & { unread: boolean };
+type RoomCheck = {
+  includeActive: boolean;
+  revision: string;
+  stale: boolean;
+  loadedAt: number;
+  gapWait: number;
+  gapTimer: ReturnType<typeof setTimeout> | undefined;
+  gapCheck: boolean;
+  checked: Set<string>;
+  checkedOwn: Set<string>;
+};
 export type SidebarThread = ThreadEntry & { pinned: boolean; unread: boolean };
 
 const titles = new WeakMap<TimelineItemView, string>();
 
-function threadEntry(item: TimelineItemView): ThreadEntry | null {
-  if (!item.event_id) return null;
+function threadTitle(item: TimelineItemView): string {
   let title = titles.get(item);
   if (title === undefined) {
     title = (item.forum_title ?? replyPreviewBody(item.content)).replace(/\s+/g, ' ').trim();
     titles.set(item, title);
   }
-  return { id: item.event_id, title, timestamp: threadActivity(item) };
+  return title;
+}
+
+function threadEntry(item: TimelineItemView): ThreadEntry | null {
+  if (!item.event_id) return null;
+  return { id: item.event_id, title: threadTitle(item), timestamp: threadActivity(item) };
 }
 
 function hasThreadRef(list: readonly ThreadRefView[], roomId: string, rootId: string): boolean {
@@ -53,15 +71,12 @@ export class ThreadSidebar {
   private pins = $state.raw<ThreadRefView[]>([]);
   private dismissed = $state.raw<ThreadRefView[]>([]);
   private readonly participated = new SvelteMap<string, ThreadEntry[]>();
+  private readonly mentioned = new SvelteMap<string, MentionEntry[]>();
   private readonly details = new SvelteMap<string, Map<string, ThreadEntry>>();
   private readonly unread = new SvelteMap<string, ReadonlyMap<string, ThreadUnread>>();
+  private readonly publishedAt = new SvelteMap<string, number>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- request bookkeeping not read in templates
-  private readonly requested = new Map<
-    string,
-    { revision: string; time: number; includeActive: boolean }
-  >();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- timer handles not read in templates
-  private readonly refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly requested = new Map<string, RoomCheck>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- request queue not read in templates
   private readonly queue = new Set<string>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- in-flight tracking not read in templates
@@ -75,6 +90,8 @@ export class ThreadSidebar {
   private pendingMutations = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private running = 0;
+  private mentionsLoading = false;
+  private mentionsPending = false;
   private stopEvents: (() => void) | undefined;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private now = $state(0);
@@ -86,11 +103,22 @@ export class ThreadSidebar {
     this.stop();
     this.now = Date.now();
     this.stopEvents = this.core.subscribeEvents((event) => {
-      if (event.type === 'threads_changed') {
-        this.refreshAfterActivity(event.room_id);
+      if (event.type === 'thread_reply') {
+        this.noteSyncedReply(event.room_id, event.root_id, event.sender, event.timestamp);
+      } else if (event.type === 'timeline_gap') {
+        if (event.room_id === null) this.markStale();
+        else this.noteGap(event.room_id);
+      } else if (event.type === 'inbox_changed') {
+        void this.loadMentions();
+      } else if (
+        event.type === 'sync_status' &&
+        (event.state === 'offline' || event.state === 'error')
+      ) {
+        this.markStale();
       }
     });
     this.sync.start(this.core);
+    void this.loadMentions();
   }
 
   stop(): void {
@@ -106,14 +134,17 @@ export class ThreadSidebar {
     this.pins = [];
     this.dismissed = [];
     this.participated.clear();
+    this.mentioned.clear();
+    this.mentionsLoading = false;
+    this.mentionsPending = false;
     this.details.clear();
     this.unread.clear();
+    this.publishedAt.clear();
     this.queue.clear();
     this.loading.clear();
     this.running = 0;
+    for (const room of this.requested.values()) clearTimeout(room.gapTimer);
     this.requested.clear();
-    for (const timer of this.refreshTimers.values()) clearTimeout(timer);
-    this.refreshTimers.clear();
   }
 
   hasPin(roomId: string, rootId: string): boolean {
@@ -127,7 +158,9 @@ export class ThreadSidebar {
   isAutoListed(roomId: string, rootId: string): boolean {
     if (!preferences.showActiveThreadsInSidebar) return false;
     if (this.hasPin(roomId, rootId) || this.isDismissed(roomId, rootId)) return false;
-    const entry = this.participated.get(roomId)?.find((candidate) => candidate.id === rootId);
+    const entry =
+      this.participated.get(roomId)?.find((candidate) => candidate.id === rootId) ??
+      this.mentioned.get(roomId)?.find((candidate) => candidate.id === rootId);
     return (
       entry !== undefined && this.activityTime(roomId, entry) > this.now - THREAD_ACTIVITY_WINDOW
     );
@@ -221,6 +254,7 @@ export class ThreadSidebar {
 
   publishUnread(roomId: string, unread: ReadonlyMap<string, ThreadUnread>): void {
     this.unread.set(roomId, unread);
+    this.publishedAt.set(roomId, Date.now());
   }
 
   unreadState(roomId: string, rootId: string): ThreadUnread | undefined {
@@ -247,23 +281,37 @@ export class ThreadSidebar {
     return Math.max(entry.timestamp, this.details.get(roomId)?.get(entry.id)?.timestamp ?? 0);
   }
 
+  /** The open room's read state covers mentions sent before it was last published. */
+  private isUnread(roomId: string, rootId: string): boolean {
+    if (this.unread.get(roomId)?.has(rootId)) return true;
+    const mention = this.mentioned.get(roomId)?.find((entry) => entry.id === rootId);
+    return (
+      mention !== undefined &&
+      mention.unread &&
+      mention.timestamp > (this.publishedAt.get(roomId) ?? 0)
+    );
+  }
+
   rows(roomId: string): SidebarThread[] {
-    const unread = this.unread.get(roomId);
     const details = this.details.get(roomId);
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local accumulation before returning sorted array
     const rows = new Map<string, SidebarThread>();
     if (preferences.showActiveThreadsInSidebar) {
       const cutoff = this.now - THREAD_ACTIVITY_WINDOW;
-      for (const entry of this.participated.get(roomId) ?? []) {
-        if (this.isDismissed(roomId, entry.id)) continue;
+      for (const entry of [
+        ...(this.participated.get(roomId) ?? []),
+        ...(this.mentioned.get(roomId) ?? []),
+      ]) {
+        if (rows.has(entry.id) || this.isDismissed(roomId, entry.id)) continue;
         const detail = details?.get(entry.id);
         const timestamp = Math.max(entry.timestamp, detail?.timestamp ?? 0);
         if (timestamp <= cutoff) continue;
         rows.set(entry.id, {
-          ...(detail ?? entry),
+          id: entry.id,
+          title: detail?.title ?? entry.title,
           timestamp,
           pinned: false,
-          unread: unread?.has(entry.id) ?? false,
+          unread: this.isUnread(roomId, entry.id),
         });
       }
     }
@@ -275,7 +323,7 @@ export class ThreadSidebar {
           title: '',
           timestamp: 0,
         };
-      rows.set(entry.id, { ...entry, pinned: true, unread: unread?.has(entry.id) ?? false });
+      rows.set(entry.id, { ...entry, pinned: true, unread: this.isUnread(roomId, entry.id) });
     }
     return [...rows.values()].sort(
       (a, b) => Number(b.pinned) - Number(a.pinned) || b.timestamp - a.timestamp
@@ -290,35 +338,90 @@ export class ThreadSidebar {
     if (this.stopEvents === undefined) return;
     const previous = this.requested.get(roomId);
     if (
-      previous?.revision === revision &&
-      previous.includeActive === includeActive &&
-      Date.now() - previous.time < REFRESH_MS
+      previous?.includeActive === includeActive &&
+      !(previous.stale && previous.revision !== revision)
     ) {
+      if (!previous.stale) previous.revision = revision;
       return;
     }
-    clearTimeout(this.refreshTimers.get(roomId));
-    this.refreshTimers.delete(roomId);
-    this.requested.set(roomId, { revision, time: Date.now(), includeActive });
+    if (previous) {
+      Object.assign(previous, { includeActive, revision, stale: false });
+    } else {
+      this.requested.set(roomId, {
+        includeActive,
+        revision,
+        stale: false,
+        loadedAt: 0,
+        gapWait: GAP_RECHECK_MS,
+        gapTimer: undefined,
+        gapCheck: false,
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity -- request bookkeeping not read in templates
+        checked: new Set(),
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity -- request bookkeeping not read in templates
+        checkedOwn: new Set(),
+      });
+    }
     this.queue.add(roomId);
     this.drain();
   }
 
-  private refreshAfterActivity(roomId: string): void {
-    if (!preferences.showActiveThreadsInSidebar) return;
+  private noteSyncedReply(roomId: string, rootId: string, sender: string, timestamp: number): void {
     const room = this.requested.get(roomId);
-    if (!room || this.refreshTimers.has(roomId)) return;
-    const remaining = room.time + REFRESH_MS - Date.now();
-    if (remaining <= 0) {
-      this.discover(roomId, room.revision, true);
+    if (
+      !preferences.showActiveThreadsInSidebar ||
+      !room?.includeActive ||
+      timestamp <= Date.now() - THREAD_ACTIVITY_WINDOW
+    ) {
       return;
     }
-    this.refreshTimers.set(
-      roomId,
-      setTimeout(() => {
-        this.refreshTimers.delete(roomId);
-        this.discover(roomId, room.revision, true);
-      }, remaining)
-    );
+    const own = sender === this.core.session?.user_id;
+    const entries = this.participated.get(roomId) ?? [];
+    const known = entries.find((entry) => entry.id === rootId);
+    if (known || own) {
+      this.participated.set(roomId, [
+        ...entries.filter((entry) => entry.id !== rootId),
+        {
+          id: rootId,
+          title: known?.title ?? '',
+          timestamp: Math.max(timestamp, known?.timestamp ?? 0),
+        },
+      ]);
+      this.scheduleExpiry();
+    }
+    const checked = own ? room.checkedOwn : room.checked;
+    if (known || checked.has(rootId)) return;
+    checked.add(rootId);
+    if (own) {
+      this.queue.add(roomId);
+      this.drain();
+    } else {
+      this.noteGap(roomId);
+    }
+  }
+
+  private noteGap(roomId: string): void {
+    const room = this.requested.get(roomId);
+    if (!preferences.showActiveThreadsInSidebar || !room?.includeActive || room.gapTimer) return;
+    const recheck = () => {
+      room.gapTimer = undefined;
+      const wait = room.loadedAt + room.gapWait - Date.now();
+      if (wait > 0) {
+        room.gapTimer = setTimeout(recheck, wait);
+        return;
+      }
+      room.gapCheck = true;
+      this.queue.add(roomId);
+      this.drain();
+    };
+    recheck();
+  }
+
+  private markStale(): void {
+    for (const room of this.requested.values()) {
+      room.stale = true;
+      room.checked.clear();
+      room.checkedOwn.clear();
+    }
   }
 
   private drain(): void {
@@ -347,12 +450,15 @@ export class ThreadSidebar {
 
   private async loadRoom(roomId: string): Promise<void> {
     const generation = this.generation;
-    const includeActive =
-      this.requested.get(roomId)?.includeActive ?? preferences.showActiveThreadsInSidebar;
+    const room = this.requested.get(roomId);
+    if (!room) return;
     const startedAt = Date.now();
     const cutoff = startedAt - THREAD_ACTIVITY_WINDOW;
+    const gapCheck = room.gapCheck;
+    room.gapCheck = false;
     try {
-      if (!includeActive) return;
+      if (!room.includeActive) return;
+      room.loadedAt = startedAt;
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local accumulation for one async load
       const entries = new Map<string, ThreadEntry>();
       const candidates: { entry: ThreadEntry; revision: string }[] = [];
@@ -416,12 +522,25 @@ export class ThreadSidebar {
           entries.set(entry.id, entry);
         }
       }
+      if (gapCheck) {
+        const before = this.participated.get(roomId) ?? [];
+        const found = [...entries.values()].some(
+          (entry) =>
+            !before.some((known) => known.id === entry.id && known.timestamp >= entry.timestamp)
+        );
+        room.gapWait = found ? GAP_RECHECK_MS : Math.min(room.gapWait * 2, MAX_GAP_RECHECK_MS);
+      }
       this.participated.set(roomId, [...entries.values()]);
       this.scheduleExpiry();
     } catch (error) {
       console.debug('[sable threads] sidebar activity unavailable', error);
+      if (generation === this.generation) {
+        room.stale = true;
+        if (gapCheck) room.gapWait = Math.min(room.gapWait * 2, MAX_GAP_RECHECK_MS);
+        this.noteGap(roomId);
+      }
     } finally {
-      if (generation === this.generation) void this.loadPinDetails(roomId, generation);
+      if (generation === this.generation) void this.loadDetails(roomId, generation);
     }
   }
 
@@ -429,7 +548,7 @@ export class ThreadSidebar {
     clearTimeout(this.expiryTimer);
     this.now = Date.now();
     let next = Infinity;
-    for (const [roomId, entries] of this.participated) {
+    for (const [roomId, entries] of [...this.participated, ...this.mentioned]) {
       for (const entry of entries) {
         const expires = this.activityTime(roomId, entry) + THREAD_ACTIVITY_WINDOW;
         if (expires > this.now) next = Math.min(next, expires);
@@ -445,11 +564,12 @@ export class ThreadSidebar {
     }
   }
 
-  private async loadPinDetails(roomId: string, generation: number): Promise<void> {
+  private async loadDetails(roomId: string, generation: number): Promise<void> {
     const details = this.details.get(roomId);
-    const eventIds = this.pins
-      .filter((pin) => pin.room_id === roomId && !details?.has(pin.event_id))
-      .map((pin) => pin.event_id);
+    const eventIds = [
+      ...this.pins.filter((pin) => pin.room_id === roomId).map((pin) => pin.event_id),
+      ...(this.mentioned.get(roomId) ?? []).map((entry) => entry.id),
+    ].filter((eventId, index, all) => all.indexOf(eventId) === index && !details?.has(eventId));
     try {
       for (let offset = 0; offset < eventIds.length; offset += 50) {
         const roots = await this.core.rpc.timeline.eventItems({
@@ -461,6 +581,60 @@ export class ThreadSidebar {
       }
     } catch (error) {
       console.debug('[sable threads] pinned thread details unavailable', error);
+    }
+  }
+
+  private async loadMentions(): Promise<void> {
+    if (this.mentionsLoading) {
+      this.mentionsPending = true;
+      return;
+    }
+    const generation = this.generation;
+    this.mentionsLoading = true;
+    try {
+      await firstRoomSettled;
+      if (generation !== this.generation) return;
+      const { items } = await this.core.rpc.notifications.inbox({
+        filter: 'mentions',
+        include_read: true,
+        limit: MENTION_LIMIT,
+        before_ts: null,
+        room_id: null,
+        query: null,
+      });
+      if (generation !== this.generation) return;
+      const cutoff = Date.now() - THREAD_ACTIVITY_WINDOW;
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local accumulation before storing
+      const rooms = new Map<string, Map<string, MentionEntry>>();
+      for (const item of items) {
+        if (item.thread_root === null || item.ts <= cutoff) continue;
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local accumulation before storing
+        const threads = rooms.get(item.room_id) ?? new Map<string, MentionEntry>();
+        const known = threads.get(item.thread_root);
+        threads.set(item.thread_root, {
+          id: item.thread_root,
+          title: '',
+          timestamp: Math.max(item.ts, known?.timestamp ?? 0),
+          unread: !item.read || (known?.unread ?? false),
+        });
+        rooms.set(item.room_id, threads);
+      }
+      this.mentioned.clear();
+      for (const [roomId, threads] of rooms) {
+        this.mentioned.set(roomId, [...threads.values()]);
+        void this.loadDetails(roomId, generation);
+      }
+      this.scheduleExpiry();
+    } catch (error) {
+      console.debug('[sable threads] thread mentions unavailable', error);
+    } finally {
+      if (generation === this.generation) {
+        this.mentionsLoading = false;
+        if (this.mentionsPending) {
+          this.mentionsPending = false;
+          void this.loadMentions();
+        }
+      }
     }
   }
 
@@ -481,7 +655,7 @@ export class ThreadSidebar {
       this.pins = state.pins;
       this.dismissed = state.dismissed;
       this.ready = true;
-      for (const roomId of this.requested.keys()) void this.loadPinDetails(roomId, generation);
+      for (const roomId of this.requested.keys()) void this.loadDetails(roomId, generation);
     } catch (error) {
       console.debug('[sable threads] sidebar state unavailable', error);
     }

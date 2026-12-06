@@ -10,6 +10,8 @@ use super::media::spoiler_reason;
 #[derive(Default, serde::Deserialize)]
 pub(super) struct RawFields {
     pub(super) sender: Option<String>,
+    #[serde(rename = "type")]
+    pub(super) event_type: Option<String>,
     pub(super) content: Option<serde_json::Value>,
     pub(super) unsigned: Option<RawUnsigned>,
     #[serde(skip)]
@@ -26,10 +28,13 @@ pub(super) struct RawFields {
 pub(super) struct RawUnsigned {
     prev_content: Option<serde_json::Value>,
     redacted_because: Option<RawRedaction>,
+    #[serde(rename = "org.continuwuity.redacted_by")]
+    continuwuity_redacted_by: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(serde::Deserialize)]
 pub(super) struct RawRedaction {
+    event_id: Option<String>,
     sender: Option<String>,
     content: Option<RawRedactionContent>,
 }
@@ -54,6 +59,12 @@ impl RawFields {
     /// type the SDK has no typed content for.
     pub(super) fn prev_content(&self) -> Option<&serde_json::Value> {
         self.unsigned.as_ref()?.prev_content.as_ref()
+    }
+
+    pub(super) fn pruned(&self) -> bool {
+        self.unsigned.as_ref().is_none_or(|unsigned| {
+            unsigned.redacted_because.is_none() && unsigned.continuwuity_redacted_by.is_none()
+        })
     }
 
     pub(super) fn content_stripped(&self) -> bool {
@@ -113,6 +124,15 @@ impl RawFields {
             .as_deref()
             .is_some_and(|author| author != redactor)
             .then(|| redactor.to_owned())
+    }
+
+    pub(super) fn redaction_id(&self) -> Option<String> {
+        self.unsigned
+            .as_ref()?
+            .redacted_because
+            .as_ref()?
+            .event_id
+            .clone()
     }
 
     pub(super) fn redaction_reason(&self) -> Option<String> {

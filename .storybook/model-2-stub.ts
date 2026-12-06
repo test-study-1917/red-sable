@@ -164,7 +164,7 @@ export const silencedByRoomMode = () => false;
 export const webPushValidation = () => null;
 export const roomTag = () => 'foo';
 export const spaceLeaveOrder = () => undefined;
-export const levelAt = () => 0;
+export const effectiveLevel = () => 0;
 export const permissionGroups = () => [];
 export const parseSlash = () => undefined;
 export const slashCommandNames = () => [];
@@ -179,3 +179,5 @@ export const markdownToDoc = () => undefined;
 export const markdownToContent = () => undefined;
 export const topicToHtml = () => undefined;
 export const mergeSettings = (_base: unknown, local: unknown) => local;
+export const quickReactions = (frequent: readonly string[], limit: number) =>
+  frequent.slice(0, limit);

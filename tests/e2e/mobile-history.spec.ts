@@ -30,6 +30,7 @@ for (const source of ['reply', 'link']) {
       await page.goto('/rooms');
       await page.getByRole('treeitem', { name: /^General/ }).click();
       await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
+      await expect(page.locator('.timeline-viewport:not(.initial)')).toBeVisible();
       await core.emitTimelineDiff(await core.subscription(), [
         {
           op: 'reset',

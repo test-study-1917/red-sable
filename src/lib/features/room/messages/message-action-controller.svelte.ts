@@ -20,7 +20,7 @@ import { previewGif } from '../media/link-preview.js';
 import { pinErrorMessage, type PinnedEvents } from '../timeline/pinned-events.svelte.js';
 import type { Bookmarks } from '#lib/rooms/bookmarks.svelte.js';
 import { meowlnirFor } from '#lib/rooms/meowlnir-registry.svelte.js';
-import { serverFeatures } from '#lib/core/server-features.svelte.js';
+import { serverSupport } from '#lib/core/server-support.svelte.js';
 import { isCoreError } from '#src/transport';
 import type { MessageDialogs } from './message-dialogs.svelte.js';
 import type { ReplyVersion } from './reply-preview';
@@ -70,7 +70,6 @@ interface MessageActionDeps {
 }
 
 const SAVE_FEEDBACK_DELAY_MS = 300;
-const MSC2815 = 'fi.mau.msc2815';
 const DAY_MS = 86_400_000;
 
 export class MessageActionExecutor {
@@ -115,7 +114,14 @@ export class MessageActionExecutor {
         item.content.kind === 'redacted' &&
         ((canRedactOthers && item.redacted_on_ban === true) ||
           (((canRedactOthers && !isDirect(roomId)) || preferences.developerTools) &&
-            serverFeatures(core).includes(MSC2815))),
+            serverSupport(core)?.unredacted_events === true)),
+      canRemoveRedactionReason:
+        item.content.kind === 'redacted' &&
+        item.content.reason !== null &&
+        onDelete !== undefined &&
+        ((item.content.redacted_by ?? item.sender) === core.session?.user_id
+          ? canRedactOwn
+          : canRedactOthers),
       canToggleReaction: onToggleReaction !== undefined,
       canMarkUnread: onMarkUnread !== undefined,
       canReply: onReply !== undefined,
@@ -128,6 +134,7 @@ export class MessageActionExecutor {
       bookmarked,
       stealCount: stealable.length,
     });
+    const removableReason = policy.removeRedactionReason;
     const linkGif = policy.media === null ? previewGif(linkPreviews) : null;
     const gif =
       item.content.kind === 'image'
@@ -302,6 +309,18 @@ export class MessageActionExecutor {
       }
     }
 
+    async function removeRedactionReason(redactionId: string): Promise<void> {
+      try {
+        await core.rpc.messages.sendRedaction({
+          room_id: roomId,
+          event_id: redactionId,
+        });
+      } catch (error) {
+        console.warn('[sable timeline] removing the deletion reason failed', error);
+        toasts.error(t('errors.actionFailed'));
+      }
+    }
+
     async function removeLinkPreviews(eventId: string): Promise<void> {
       try {
         await core.rpc.messages.removeLinkPreviews({
@@ -441,6 +460,9 @@ export class MessageActionExecutor {
       onViewSource: policy.viewSource ? () => void openSource(policy.eventId) : undefined,
       redactedRevealed,
       onViewRedacted: policy.viewRedacted ? () => void toggleRedacted(policy.eventId) : undefined,
+      onRemoveRedactionReason: removableReason
+        ? () => void removeRedactionReason(removableReason)
+        : undefined,
       onReport: policy.report
         ? () => {
             dialogs.open(item, { kind: 'report' });

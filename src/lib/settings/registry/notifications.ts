@@ -60,7 +60,6 @@ export const notificationsCategory: SettingsCategory = {
       name: 'settings.notificationContent',
       description: 'settings.notificationContentHint',
       type: 'boolean',
-      gatedBy: 'systemNotifications',
     },
     {
       key: 'notificationEncryptedContent',

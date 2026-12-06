@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use super::membership::{StickyDeadlines, StickyExpiry, StickyTrust};
 use crate::delayed_events::DelayedEventsSupport;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState};
 use matrix_sdk::{Client, Room};
+use ruma::api::FeatureFlag;
 use ruma::api::client::sync::sync_events::msc4186 as v5;
 use ruma::events::{StateEventType, room::encrypted::OriginalSyncRoomEncryptedEvent};
 use ruma::serde::Raw;
@@ -12,6 +13,11 @@ use ruma::{OwnedDeviceId, OwnedEventId};
 use serde_json::Value;
 
 pub(super) const STICKY_DURATION_MS: u32 = 3_600_000;
+const MSC4354: &str = "org.matrix.msc4354";
+
+pub(crate) fn supported(features: &BTreeSet<FeatureFlag>) -> bool {
+    features.iter().any(|feature| feature.as_str() == MSC4354)
+}
 
 pub(super) struct StickySync {
     conn_id: String,

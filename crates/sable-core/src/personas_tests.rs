@@ -511,8 +511,8 @@ fn persona_id(association: Option<&RoomAssociation>) -> Option<&str> {
 }
 
 #[test]
-fn a_plain_room_selection_migrates_to_the_room_default_and_extras_stay_behind() {
-    let mut legacy = std::collections::BTreeMap::from([
+fn a_room_default_follows_the_sable_entry() {
+    let legacy = std::collections::BTreeMap::from([
         (
             "!plain".to_owned(),
             RoomAssociation::Persona(selection("kris")),
@@ -521,7 +521,11 @@ fn a_plain_room_selection_migrates_to_the_room_default_and_extras_stay_behind() 
         ("!off".to_owned(), RoomAssociation::Disabled),
         ("!timed".to_owned(), RoomAssociation::Persona(timed("kris"))),
         (
-            "!set".to_owned(),
+            "!changed".to_owned(),
+            RoomAssociation::Persona(selection("kris")),
+        ),
+        (
+            "!synced".to_owned(),
             RoomAssociation::Persona(selection("kris")),
         ),
         (
@@ -529,90 +533,81 @@ fn a_plain_room_selection_migrates_to_the_room_default_and_extras_stay_behind() 
             RoomAssociation::Persona(selection("kris")),
         ),
     ]);
-
-    let writes = super::migrate_rooms(&mut legacy, |room_id| match room_id {
-        "!space" => None,
-        "!set" => Some(Some("mira".to_owned())),
-        _ => Some(None),
-    });
+    let defaults = std::collections::BTreeMap::from([
+        ("!plain".to_owned(), None),
+        ("!account".to_owned(), None),
+        ("!off".to_owned(), Some(String::new())),
+        ("!timed".to_owned(), Some("kris".to_owned())),
+        ("!changed".to_owned(), Some("mira".to_owned())),
+        ("!synced".to_owned(), Some("kris".to_owned())),
+        ("!default_only".to_owned(), Some("mira".to_owned())),
+    ]);
 
     assert_eq!(
-        writes,
+        super::room_defaults_to_write(&legacy, &defaults),
         [
             ("!account".to_owned(), String::new()),
-            ("!off".to_owned(), String::new()),
+            ("!changed".to_owned(), "kris".to_owned()),
             ("!plain".to_owned(), "kris".to_owned()),
-            ("!timed".to_owned(), "kris".to_owned()),
         ]
     );
-    assert_eq!(
-        legacy.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["!off", "!space", "!timed"]
-    );
-    assert!(matches!(
-        legacy.get("!off"),
-        Some(RoomAssociation::Disabled)
-    ));
 }
 
 #[test]
-fn a_plain_account_selection_migrates_to_the_global_default() {
+fn the_account_default_follows_the_sable_entry() {
     assert_eq!(
-        super::migrate_account(Some(&selection("kris")), None),
-        (Some("kris".to_owned()), true)
+        super::account_default_to_write(Some(&selection("kris")), None),
+        Some("kris".to_owned())
     );
     assert_eq!(
-        super::migrate_account(Some(&timed("kris")), None),
-        (Some("kris".to_owned()), false)
+        super::account_default_to_write(Some(&selection("kris")), Some("mira")),
+        Some("kris".to_owned())
     );
     assert_eq!(
-        super::migrate_account(Some(&selection("kris")), Some("mira")),
-        (None, true)
+        super::account_default_to_write(Some(&timed("kris")), Some("kris")),
+        None
     );
-    assert_eq!(super::migrate_account(None, None), (None, false));
+    assert_eq!(super::account_default_to_write(None, Some("mira")), None);
 }
 
 #[test]
-fn a_stale_sable_selection_yields_to_a_different_default() {
+fn the_sable_entry_wins_over_a_different_default() {
     let merged =
         super::merged_association(Some("mira"), Some(RoomAssociation::Persona(timed("kris"))));
-    assert_eq!(persona_id(merged.as_ref()), Some("mira"));
     assert!(matches!(
         merged,
-        Some(RoomAssociation::Persona(ref selection)) if selection.valid_until.is_none()
+        Some(RoomAssociation::Persona(ref selection))
+            if selection.persona_id == "kris" && selection.valid_until == Some(10)
     ));
-
-    let kept =
-        super::merged_association(Some("kris"), Some(RoomAssociation::Persona(timed("kris"))));
     assert!(matches!(
-        kept,
-        Some(RoomAssociation::Persona(ref selection)) if selection.valid_until == Some(10)
+        super::merged_association(Some("mira"), Some(RoomAssociation::Account)),
+        Some(RoomAssociation::Account)
     ));
-
-    let unmigrated = super::merged_association(None, Some(RoomAssociation::Persona(timed("kris"))));
-    assert_eq!(persona_id(unmigrated.as_ref()), Some("kris"));
-
     assert!(matches!(
         super::merged_association(Some("mira"), Some(RoomAssociation::Disabled)),
         Some(RoomAssociation::Disabled)
     ));
+    assert_eq!(
+        super::merged_account(Some("mira"), Some(timed("kris")))
+            .map(|selection| selection.persona_id),
+        Some("kris".to_owned())
+    );
     assert!(super::merged_association(None, None).is_none());
 }
 
 #[test]
-fn an_empty_room_default_sends_as_the_account() {
+fn without_a_sable_entry_the_default_decides() {
+    assert_eq!(
+        persona_id(super::merged_association(Some("mira"), None).as_ref()),
+        Some("mira")
+    );
     assert!(matches!(
         super::merged_association(Some(""), None),
         Some(RoomAssociation::Account)
     ));
-    assert!(matches!(
-        super::merged_association(Some(""), Some(RoomAssociation::Persona(selection("kris")))),
-        Some(RoomAssociation::Account)
-    ));
-    assert!(super::merged_account(Some(""), Some(selection("kris"))).is_none());
+    assert!(super::merged_account(Some(""), None).is_none());
     assert_eq!(
-        super::merged_account(Some("mira"), Some(timed("kris")))
-            .map(|selection| selection.persona_id),
+        super::merged_account(Some("mira"), None).map(|selection| selection.persona_id),
         Some("mira".to_owned())
     );
 }
@@ -666,4 +661,144 @@ fn renaming_or_deleting_a_persona_repoints_its_default() {
         super::repointed_default(Some(&json!({ "default_profile_id": "" })), "", None),
         None
     );
+}
+
+mod requests {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::{Value, json};
+    use wiremock::{
+        Mock, MockGuard, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    use crate::SignedIn;
+    use crate::api::personas::SetSelectionParams;
+
+    const ACCOUNT: &str = "fyi.cisnt.permessageprofile.globalassociation";
+    const ROOMS: &str = "fyi.cisnt.permessageprofile.roomassociation";
+
+    async fn session() -> (MatrixMockServer, SignedIn) {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let session = crate::test_support::session_for(&server, client).await;
+        (server, session)
+    }
+
+    async fn served(
+        server: &MatrixMockServer,
+        event_type: &str,
+        content: Value,
+        reads: u64,
+    ) -> MockGuard {
+        Mock::given(method("GET"))
+            .and(path_regex(format!("/account_data/{event_type}$")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(content))
+            .expect(reads)
+            .mount_as_scoped(server.server())
+            .await
+    }
+
+    async fn writes(server: &MatrixMockServer, expected: u64) -> MockGuard {
+        Mock::given(method("PUT"))
+            .and(path_regex("/account_data/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(expected)
+            .mount_as_scoped(server.server())
+            .await
+    }
+
+    fn catalog() -> Value {
+        json!({ "profiles": [{ "id": "kris", "displayname": "Kris" }], "default_profile_id": "kris" })
+    }
+
+    #[tokio::test]
+    async fn listing_reads_each_document_once() {
+        let (server, session) = session().await;
+        let _catalog = served(&server, super::super::CATALOG_V3, catalog(), 1).await;
+        let _account = served(
+            &server,
+            ACCOUNT,
+            json!({ "association": { "profileId": "kris" } }),
+            1,
+        )
+        .await;
+        let _rooms = served(&server, ROOMS, json!({ "associations": {} }), 1).await;
+        let _writes = writes(&server, 0).await;
+
+        let listed = session.personas().await.unwrap();
+
+        assert_eq!(listed.personas.len(), 1);
+        assert_eq!(
+            listed
+                .account
+                .map(|selection| selection.persona_id)
+                .as_deref(),
+            Some("kris")
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_a_persona_reads_the_catalog_once() {
+        let (server, session) = session().await;
+        let _catalog = served(&server, super::super::CATALOG_V3, catalog(), 1).await;
+        let _writes = writes(&server, 1).await;
+        let persona = super::persona(&json!({ "id": "kris", "displayname": "Kris" }));
+
+        session
+            .save_persona(crate::api::personas::SaveParams {
+                persona: persona.clone(),
+                base_persona: persona,
+                previous_id: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn picking_the_held_profile_in_a_room_writes_nothing() {
+        let (server, session) = session().await;
+        let room = "!elsewhere:example.org";
+        let _rooms = served(
+            &server,
+            ROOMS,
+            json!({ "associations": { room: { "profileId": "kris" } } }),
+            1,
+        )
+        .await;
+        let _writes = writes(&server, 0).await;
+
+        session
+            .set_persona_selection(SetSelectionParams {
+                room_id: Some(room.try_into().unwrap()),
+                persona_id: Some("kris".to_owned()),
+                alternate_avatar_id: None,
+                valid_until: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn picking_the_held_profile_for_the_account_writes_nothing() {
+        let (server, session) = session().await;
+        let _catalog = served(&server, super::super::CATALOG_V3, catalog(), 1).await;
+        let _account = served(
+            &server,
+            ACCOUNT,
+            json!({ "association": { "profileId": "kris" } }),
+            1,
+        )
+        .await;
+        let _writes = writes(&server, 0).await;
+
+        session
+            .set_persona_selection(SetSelectionParams {
+                room_id: None,
+                persona_id: Some("kris".to_owned()),
+                alternate_avatar_id: None,
+                valid_until: None,
+            })
+            .await
+            .unwrap();
+    }
 }
