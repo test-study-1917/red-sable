@@ -187,6 +187,27 @@ test('an unread marker outside the snapshot opens its context without paging', a
   expect(timeline.mode).toEqual({ kind: 'unread', eventId: '$read' });
 });
 
+test('returning to an unread room previews its latest messages, not the previous unread context', async () => {
+  const core = new FakeCore();
+  const subscribe = vi
+    .spyOn(core, 'subscribeTimeline')
+    .mockResolvedValueOnce({ subscription: 1, items: [item('latest')], aggregations: [] })
+    .mockResolvedValueOnce({ subscription: 2, items: [item('read')], aggregations: [] });
+  const timeline = activeRoomTimeline(core as unknown as CoreClient).timeline;
+  await timeline.start('!room:example.org', null, false, true);
+  expect(timeline.mode.kind).toBe('unread');
+  await timeline.stop();
+
+  const live = Promise.withResolvers<Awaited<ReturnType<FakeCore['subscribeTimeline']>>>();
+  subscribe.mockReturnValueOnce(live.promise);
+  const reopening = timeline.start('!room:example.org', null, false, true);
+  expect(timeline.items.map((entry) => entry.id)).toEqual(['latest']);
+  expect(timeline.loading).toBe(true);
+  live.resolve({ subscription: 3, items: [item('read'), item('new')], aggregations: [] });
+  await reopening;
+  expect(timeline.items.map((entry) => entry.id)).toEqual(['read', 'new']);
+});
+
 test('a notified event outside the live snapshot opens its context without paging', async () => {
   const core = new FakeCore();
   const timeline = new RoomTimeline(core as unknown as CoreClient);
@@ -876,10 +897,7 @@ test('shows cached messages during rapid room switches', async () => {
 
 test('limits cached rooms and messages', async () => {
   const core = new FakeCore();
-  const snapshots = new Map<
-    string,
-    Pick<RoomTimeline, 'items' | 'aggregations' | 'readMarkerEventId'>
-  >();
+  const snapshots = new Map<string, Pick<RoomTimeline, 'items' | 'aggregations'>>();
   const timeline = new RoomTimeline(core as unknown as CoreClient, snapshots);
   for (let room = 0; room < 10; room++) {
     await timeline.start(String(room));
@@ -903,22 +921,64 @@ test.each(['permalink', 'unread', 'notification', 'hidden events', 'read room'])
     const initial = timeline.start('a');
     core.response('a').resolve({ subscription: 1, items: [item('a')], aggregations: [] });
     await initial;
-    if (kind === 'read room') timeline.readMarkerEventId = '$a';
     await timeline.stop();
     const opening = timeline.start(
       'a',
       kind === 'permalink' ? '$target' : null,
       kind === 'hidden events',
-      kind === 'unread' || kind === 'read room',
+      kind === 'unread',
       kind === 'notification' ? '$notice' : null
     );
-    expect(timeline.hasSnapshot).toBe(kind === 'read room');
+    expect(timeline.hasSnapshot).toBe(kind === 'unread' || kind === 'read room');
     core
       .response('a')
       .resolve({ subscription: 2, items: [item('read'), item('notice')], aggregations: [] });
     await opening;
   }
 );
+
+test('paints live messages and keeps their subscription when a reader skips pending unread context', async () => {
+  const core = new FakeCore();
+  const marker = Promise.withResolvers<string>();
+  const context = Promise.withResolvers<Awaited<ReturnType<FakeCore['subscribeTimeline']>>>();
+  const subscribe = vi
+    .spyOn(core, 'subscribeTimeline')
+    .mockResolvedValueOnce({ subscription: 1, items: [item('latest')], aggregations: [] })
+    .mockReturnValueOnce(context.promise);
+  const readMarker = vi.spyOn(core, 'readMarker').mockReturnValueOnce(marker.promise);
+  const unsubscribe = vi.spyOn(core, 'unsubscribe');
+  const timeline = new RoomTimeline(core as unknown as CoreClient);
+  const opening = timeline.start('!room:example.org', null, false, true);
+  await vi.waitFor(() => {
+    expect(readMarker).toHaveBeenCalledOnce();
+  });
+  expect(timeline.hasSnapshot).toBe(true);
+  expect(timeline.items.map((entry) => entry.id)).toEqual(['latest']);
+  expect(timeline.loading).toBe(true);
+  marker.resolve('$read');
+  await vi.waitFor(() => {
+    expect(subscribe).toHaveBeenCalledTimes(2);
+  });
+  core.emit({
+    type: 'timeline_diff',
+    subscription: 1,
+    diffs: [{ op: 'push_back', value: item('arrived') }],
+  });
+  timeline.keepLiveOnOpen();
+  await opening;
+  expect(timeline.loading).toBe(false);
+  expect(timeline.mode.kind).toBe('live');
+  expect(timeline.readMarkerEventId).toBe('$read');
+  expect(timeline.items.map((entry) => entry.id)).toEqual(['latest', 'arrived']);
+
+  context.resolve({ subscription: 2, items: [item('old')], aggregations: [] });
+  await vi.waitFor(() => {
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+  expect(timeline.subscriptionId).toBe(1);
+  expect(timeline.items.map((entry) => entry.id)).toEqual(['latest', 'arrived']);
+  await timeline.stop();
+});
 
 test('a late room subscription cannot replace the current room', async () => {
   const core = new SwitchingCore();

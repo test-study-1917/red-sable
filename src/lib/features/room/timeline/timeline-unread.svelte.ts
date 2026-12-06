@@ -38,7 +38,8 @@ export class TimelineUnread {
     this.initialized = true;
     this.failed = false;
     this.resolve(items, false, visibleItems);
-    if (!this.active || this.firstEventId !== null || !load) return Promise.resolve();
+    if (!this.active || this.firstEventId !== null || this.#readEventId !== null || !load)
+      return Promise.resolve();
     this.loading = true;
     this.#task = load()
       .then((eventId) => {

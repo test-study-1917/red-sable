@@ -10,6 +10,46 @@ test.beforeEach(async ({ page }) => {
 const room = '!room:example.test';
 const notified = `/to/${encodeURIComponent(room)}?notified=${encodeURIComponent('$general-12:example.test')}`;
 
+for (const scroll of [false, true]) {
+  test(`the reveal shows live messages before unread context and ${scroll ? 'keeps the reader’s position' : 'lands on unread'}`, async ({
+    app,
+    core,
+    timeline,
+    page,
+    installRoomCore,
+  }, testInfo) => {
+    await page.addInitScript(() => {
+      const context = Promise.withResolvers<undefined>();
+      window.__e2eUnreadContextReady = context.promise;
+      window.__e2eReleaseUnreadContext = () => {
+        context.resolve(undefined);
+      };
+    });
+    await installRoomCore('unread_history');
+    await app.openRoom(room);
+    await expect(timeline.message('General message 9999')).toBeInViewport();
+    await expect(timeline.skeleton).toHaveCount(0);
+    if (!scroll) await page.screenshot({ path: testInfo.outputPath('live-before-unread.png') });
+    await expect.poll(() => core.subscribeCount()).toBe(2);
+    await quietFor(page, RECEIPT_COALESCE_MS);
+    expect(await core.commands()).not.toContain('timeline.mark_read');
+
+    const jump = page.getByRole('button', { name: 'Jump to unread' });
+    if (scroll) {
+      await timeline.scrollToAndNotify((await timeline.scrollTop()) - 180);
+      await expect(jump).toBeVisible();
+    }
+    await page.evaluate(() => window.__e2eReleaseUnreadContext?.());
+    if (scroll) {
+      await expect.poll(() => core.commands()).toContain('timeline.unsubscribe');
+      await expect(timeline.message('General message 5')).toHaveCount(0);
+      await expect.poll(() => timeline.distanceFromBottom()).toBeGreaterThan(100);
+      await jump.click();
+    }
+    await expect(timeline.message('General message 5')).toBeInViewport();
+  });
+}
+
 test('the reveal starts at unread on room entry', async ({
   app,
   timeline,

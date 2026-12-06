@@ -84,6 +84,9 @@ declare global {
     __e2eTimelineRooms: string[];
     __e2eTimelineSubscriptions: number[];
     __e2eTimelineFocus: TimelineFocusView[];
+    __e2eUnreadContextReady?: Promise<void>;
+    __e2eReleaseUnreadContext?: () => void;
+    __e2eEditVersions?: RpcResult<Rpc['timeline']['editHistory']>;
     __e2eRoomAttachments?: RpcResult<Rpc['rooms']['attachments']>['items'];
     __e2eLocalHistoryPages?: RpcResult<Rpc['timeline']['historyLocal']>[];
     __e2eHistoryPages?: RpcResult<Rpc['timeline']['historyPage']>[];
@@ -1917,7 +1920,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           encryption: null,
         };
       },
-      'timeline.edit_history': () => [],
+      'timeline.edit_history': () => window.__e2eEditVersions ?? [],
       'timeline.read_marker': (params) => fullyReadEventId(params.room_id),
       'timeline.room_event_relations': () => ({
         chunk: window.__e2eRelationEvents ?? [],
@@ -2252,9 +2255,20 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           }
           window.setTimeout(
             () => {
-              this.onmessage?.({ data: reply } as MessageEvent);
-              if (method !== 'timeline.subscribe' || !('ok' in reply)) return;
-              this.subscribed((reply.ok as RpcResult<Rpc['timeline']['subscribe']>).subscription);
+              const send = () => {
+                this.onmessage?.({ data: reply } as MessageEvent);
+                if (method !== 'timeline.subscribe' || !('ok' in reply)) return;
+                this.subscribed((reply.ok as RpcResult<Rpc['timeline']['subscribe']>).subscription);
+              };
+              if (
+                window.__e2eUnreadContextReady &&
+                method === 'timeline.subscribe' &&
+                (params as RpcParams<Rpc['timeline']['subscribe']>).focus?.kind === 'event'
+              ) {
+                void window.__e2eUnreadContextReady.then(send);
+                return;
+              }
+              send();
             },
             replyDelay(method, params)
           );
