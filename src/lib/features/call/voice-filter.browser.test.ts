@@ -1,6 +1,48 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { LocalAudioTrack, LocalTrackPublication, RoomEvent, Track } from 'livekit-client';
+import { preferences } from '#lib/settings/preferences.svelte.js';
+import { createLivekitTransport } from './livekit-transport';
 import { createVoiceFilterBank } from './voice-filter';
+
+test('changing microphone processing updates the published track without unmuting it', async () => {
+  await userEvent.click(page.elementLocator(document.body));
+  const context = new AudioContext();
+  const input = context.createMediaStreamDestination().stream.getAudioTracks()[0];
+  const track = new LocalAudioTrack(input, undefined, false, context);
+  const restart = vi.spyOn(track, 'restartTrack').mockResolvedValue(undefined);
+  const transport = createLivekitTransport({ encryptMedia: false });
+  const room = transport.room;
+  const publication = new LocalTrackPublication(
+    Track.Kind.Audio,
+    {
+      sid: 'mic',
+      name: 'microphone',
+      source: Track.sourceToProto(Track.Source.Microphone),
+    } as ConstructorParameters<typeof LocalTrackPublication>[1],
+    track
+  );
+  try {
+    await track.mute();
+    room.emit(RoomEvent.LocalTrackPublished, publication, room.localParticipant);
+    preferences.voiceIsolation = true;
+    await expect.poll(() => track.getProcessor()?.name).toBe('rnnoise');
+    expect(room.options.audioCaptureDefaults?.noiseSuppression).toBe(false);
+    expect(track.isMuted).toBe(true);
+    preferences.voiceIsolation = false;
+    await expect.poll(() => restart.mock.calls.length).toBe(2);
+    expect(restart).toHaveBeenLastCalledWith(expect.objectContaining({ noiseSuppression: true }));
+    expect(track.getProcessor()).toBeUndefined();
+    expect(track.isMuted).toBe(true);
+    expect(track.mediaStreamTrack.enabled).toBe(false);
+  } finally {
+    await transport.disconnect();
+    preferences.voiceIsolation = false;
+    restart.mockRestore();
+    track.stop();
+    await context.close();
+  }
+});
 
 test('processes audio through RNNoise and stops when the filter is destroyed', async () => {
   const bank = createVoiceFilterBank();

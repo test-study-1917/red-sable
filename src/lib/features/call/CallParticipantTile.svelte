@@ -406,7 +406,7 @@
             </span>
           {/snippet}
         </Tooltip>
-      {:else if muted}
+      {:else if muted && quality !== 'lost'}
         {@const mutedLabel = i18n.t('call.muted')}
         <Tooltip label={mutedLabel}>
           {#snippet trigger({ props })}

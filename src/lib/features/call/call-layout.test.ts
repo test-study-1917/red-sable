@@ -10,9 +10,9 @@ describe('presentParticipants', () => {
     const publisher: CallParticipant = { identity: '@a:x:D1', microphone: track(true) };
     const listed: CallParticipant = { identity: '@b:x:D2' };
     const ghost: CallParticipant = { identity: 'C4xBBxDY6DejjOq73dPNUwHHsq3vuLudRj4hmvc' };
-    expect(presentParticipants([publisher, listed, ghost], new Set(['@b:x:D2']))).toEqual([
-      publisher,
+    expect(presentParticipants({ participants: [publisher, listed, ghost] }, [listed])).toEqual([
       listed,
+      publisher,
     ]);
   });
 });
@@ -22,16 +22,16 @@ describe('callTiles', () => {
     const sharer: CallParticipant = { identity: 'a', screenShare: track() };
     const other: CallParticipant = { identity: 'b', screenShare: track(true) };
     expect(callTiles([sharer, other], ['t']).map((tile) => tile.key)).toEqual([
-      'legacy:a:camera',
+      'a:camera',
       'legacy:a:screen',
-      'legacy:b:camera',
+      'b:camera',
     ]);
   });
 
   it('offers a remote screen before it is watched', () => {
     const sharer: CallParticipant = { identity: 'a', screenShare: track() };
     expect(callTiles([sharer]).map((tile) => [tile.key, tile.watching])).toEqual([
-      ['legacy:a:camera', false],
+      ['a:camera', false],
       ['legacy:a:screen', false],
     ]);
     expect(callTiles([sharer], ['t'])[1].watching).toBe(true);
@@ -73,8 +73,8 @@ describe('featuredTiles', () => {
   });
 
   it('prefers the pinned tile', () => {
-    expect(keys(featuredTiles(callTiles([self, remote], watched), 'legacy:me:camera'))).toEqual([
-      'legacy:me:camera',
+    expect(keys(featuredTiles(callTiles([self, remote], watched), 'me:camera'))).toEqual([
+      'me:camera',
     ]);
   });
 
@@ -99,7 +99,7 @@ describe('togglePin', () => {
   });
 
   it('goes back to the shared screen when unpinning a pinned camera', () => {
-    const camera = tile('legacy:me:camera');
+    const camera = tile('me:camera');
     expect(togglePin(tiles, [camera], camera)).toEqual({ pinned: null, gridForced: false });
   });
 

@@ -10,7 +10,8 @@ vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('./call-telemetry', () => ({ CallTelemetry: vi.fn() }));
 
 import { setLanguage } from '#lib/i18n.js';
-import type { CallSession } from './call-session.svelte.js';
+import type { CoreClient } from '#lib/core/client.svelte.js';
+import { CallSession } from './call-session.svelte.js';
 import { idleTransportState } from './call-transport';
 import CallViewHarness from './CallViewHarness.test.svelte';
 
@@ -125,6 +126,73 @@ test.for([
     }
   }
 );
+
+test('a full reconnect keeps the remote tile in place without stale media', async () => {
+  const session = new CallSession({} as CoreClient);
+  session.lifecycle = 'active';
+  session.mediaReady = true;
+  const self = {
+    identity: 'me',
+    user_id: '@alice:x',
+    device_id: 'LAPTOP',
+    backend_id: 'publisher',
+    member_id: null,
+    joined_ts: 0,
+    screen_sharing: false,
+    deafened: false,
+    unverified_device: false,
+  };
+  session.members = [self, { ...self, identity: 'bob', user_id: '@bob:x' }];
+  const connected = activeCall({ native: false }).transport;
+  connected.participants[0].backendId = 'publisher';
+  session.transport = connected;
+  const screen = await renderCall(session);
+  const tiles = () => screen.container.querySelectorAll('.grid .tile');
+  const remote = tiles()[1];
+  expect(remote.querySelector('video')).not.toBeNull();
+  session.transport = { ...connected, participants: [] };
+  await expect.poll(() => remote.querySelector('video')).toBeNull();
+  session.transport = { ...session.transport, connection: 'reconnecting' };
+  const status = screen.container.querySelector('.status');
+  await expect.poll(() => status?.textContent).toContain('Reconnecting');
+  expect(status?.textContent).toContain('1 other person in the call');
+  expect(tiles()).toHaveLength(2);
+  expect(tiles()[1]).toBe(remote);
+  expect(remote.textContent).toContain('@bob:x');
+  expect(remote.textContent).toContain('Connection lost');
+  session.transport = connected;
+  await expect.poll(() => remote.querySelector('video')).not.toBeNull();
+  expect(tiles()[1]).toBe(remote);
+  session.transport = { ...connected, participants: [] };
+  session.members = [self];
+  await expect.element(screen.getByText('Waiting for others to join')).toBeVisible();
+  expect(tiles()).toHaveLength(1);
+});
+
+test('a tap over hidden call controls only wakes them', async () => {
+  await page.viewport(430, 800);
+  const session = activeCall({ native: false });
+  const toggleMicrophone = vi.fn(() => Promise.resolve());
+  session.toggleMicrophone = toggleMicrophone;
+  const screen = await renderCall(session);
+  const stage = screen.getByRole('region', { name: 'Call' }).element();
+  const mute = screen.getByRole('button', { name: 'Mute microphone', exact: true });
+  const touch = cdp();
+  async function tapMute() {
+    const box = mute.element().getBoundingClientRect();
+    const { left = 0, top = 0 } = window.frameElement?.getBoundingClientRect() ?? {};
+    const point = { x: left + box.left + box.width / 2, y: top + box.top + box.height / 2 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  stage.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+  await expect.element(stage).toHaveClass('resting');
+  await tapMute();
+  await expect.element(stage).not.toHaveClass('resting');
+  expect(toggleMicrophone).not.toHaveBeenCalled();
+  await tapMute();
+  expect(toggleMicrophone).toHaveBeenCalledOnce();
+});
 
 test('the wrapped controls dock floats inside the stage without reserving space below the video', async () => {
   await page.viewport(402, 874);
@@ -361,7 +429,7 @@ test.for([
   'a %ipx short stage keeps screen actions reachable beside a pinned camera',
   async ([width, height]) => {
     const session = activeCall({ sharing: true, native: false });
-    session.layout = { pinned: 'legacy:me:camera', gridForced: false };
+    session.layout = { pinned: 'me:camera', gridForced: false };
     const screen = await renderCall(session);
     screen.container.style.width = `${width}px`;
     screen.container.style.height = `${height}px`;
@@ -423,7 +491,7 @@ test('a short native stage keeps the watched share controls reachable beside a p
   if (!session.remoteVideo) throw new Error('Missing native overlay');
   const place = vi.spyOn(session.remoteVideo, 'place');
   const clear = vi.spyOn(session.remoteVideo, 'clear');
-  session.layout = { pinned: 'legacy:me:camera', gridForced: false };
+  session.layout = { pinned: 'me:camera', gridForced: false };
   session.transport.participants[0].screenShareAudio = {
     id: 'audio',
     muted: false,
@@ -523,14 +591,14 @@ test('the participant menu and removal confirmation keep the toolbar and its anc
   const trigger = page.getByRole('button', { name: 'Call controls for bob' });
   await userEvent.hover(stage.getByRole('listitem').filter({ has: trigger }));
   await userEvent.click(trigger);
-  const anchor = trigger.element().getBoundingClientRect().toJSON();
+  const anchor = trigger.element().getBoundingClientRect();
   const leave = vi.fn();
   stageElement.addEventListener('pointerleave', leave);
   const mute = page.getByRole('menuitem', { name: 'Turn off bob’s microphone' });
   await userEvent.hover(mute);
   expect(leave).toHaveBeenCalled();
   await expect.element(stage).not.toHaveClass('resting');
-  expect(trigger.element().getBoundingClientRect().toJSON()).toEqual(anchor);
+  expect(trigger.element().getBoundingClientRect().toJSON()).toEqual(anchor.toJSON());
 
   await userEvent.click(page.getByRole('menuitem', { name: 'Remove bob from call' }));
   const dialog = page.getByRole('dialog', { name: 'Remove bob from this call?' });
@@ -756,7 +824,7 @@ test.for([
       muted: false,
       subscribed: true,
     };
-    if (position === 'strip') session.layout = { pinned: 'legacy:me:camera', gridForced: false };
+    if (position === 'strip') session.layout = { pinned: 'me:camera', gridForced: false };
     const screen = await renderCall(session);
     screen.container.style.width = `${width}px`;
     screen.container.style.height = `${height}px`;

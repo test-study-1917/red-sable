@@ -581,16 +581,28 @@ test('a connect promise does not make the session active while transport is stil
   expect(sounds.played).toEqual([]);
 });
 
-test('reconnecting and recovering leaves an active call intact', async () => {
-  const { client, transport, emitTransportState } = harness();
-  const session = new CallSession(client, { createTransport: () => transport });
-
-  await session.join('!room:example.org', { microphone: true, camera: false });
-  emitTransportState({ ...idleTransportState(), connection: 'reconnecting' });
+test('only remote membership changes announce a leave or join across a full reconnect', async () => {
+  const { session, emitTransportState, emit, leaveCall, participant } = await moderationHarness();
+  const [self, peer] = session.members;
+  const connected = session.transport;
+  sounds.played.length = 0;
+  emitTransportState({ ...connected, participants: [] });
+  emitTransportState({ ...connected, connection: 'reconnecting', participants: [] });
   expect(session.lifecycle).toBe('active');
-
-  emitTransportState({ ...idleTransportState(), connection: 'connected' });
+  expect(session.participantControl(participant)).toBeUndefined();
+  emitTransportState({ ...connected, participants: [{ identity: 'subscriber' }] });
+  emitTransportState(connected);
+  emit({ type: 'call_members', session: 7, members: [peer] });
+  emit({ type: 'call_members', session: 7, members: [self, { ...peer, deafened: true }] });
+  expect(sounds.played).toEqual([]);
   expect(session.lifecycle).toBe('active');
+  expect(leaveCall).not.toHaveBeenCalled();
+
+  emitTransportState({ ...connected, participants: [] });
+  emit({ type: 'call_members', session: 7, members: [self] });
+  expect(sounds.played).toEqual(['call_leave']);
+  emit({ type: 'call_members', session: 7, members: [self, { ...peer, user_id: self.user_id }] });
+  expect(sounds.played).toEqual(['call_leave', 'call_join']);
 });
 
 test('duplicate disconnected states tear down a call once', async () => {
