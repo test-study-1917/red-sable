@@ -518,19 +518,6 @@
     ringback = playSound('outgoing_call', { loop: true });
   });
 
-  // Joining and leaving our own call is announced by the session itself.
-  let callParticipants: number | null = null;
-  $effect(() => {
-    if (callSession.lifecycle !== 'active') {
-      callParticipants = null;
-      return;
-    }
-    const count = callSession.transport.participants.length;
-    if (callParticipants !== null && count > callParticipants) void playSound('call_join');
-    else if (callParticipants !== null && count < callParticipants) void playSound('call_leave');
-    callParticipants = count;
-  });
-
   $effect(() => {
     const state = faviconState(
       countedRooms.some((room) => hasUnread(roomList.badgeUnreadFor(room))),

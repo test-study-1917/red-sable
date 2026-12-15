@@ -1,4 +1,5 @@
-import type { CallParticipant } from './call-transport';
+import type { CallMemberView } from '#src/generated/protocol';
+import type { CallParticipant, CallTransportState } from './call-transport';
 
 export type CallTileSource = 'camera' | 'screen';
 
@@ -24,15 +25,22 @@ const publishesAnything = (participant: CallParticipant): boolean =>
   Boolean(participant.microphone ?? participant.camera ?? participant.screenShare);
 
 export function presentParticipants(
-  participants: readonly CallParticipant[],
-  memberIdentities: ReadonlySet<string>
+  { self, participants }: Pick<CallTransportState, 'self' | 'participants'>,
+  members: readonly Pick<CallMemberView, 'identity'>[]
 ): CallParticipant[] {
-  return participants.filter(
-    (participant) =>
-      participant.local === true ||
-      publishesAnything(participant) ||
-      memberIdentities.has(participant.identity)
-  );
+  const present = new Map<string, CallParticipant>();
+  if (self) present.set(self.identity, self);
+  for (const { identity } of members) {
+    if (identity === self?.identity) continue;
+    present.set(identity, { identity, connectionQuality: 'lost' });
+  }
+  for (const participant of participants) {
+    if (participant.identity === self?.identity) continue;
+    if (present.has(participant.identity) || publishesAnything(participant)) {
+      present.set(participant.identity, participant);
+    }
+  }
+  return [...present.values()];
 }
 
 export function callTiles(
@@ -41,12 +49,16 @@ export function callTiles(
 ): CallTile[] {
   const tiles: CallTile[] = [];
   for (const participant of participants) {
-    const base = `${participant.backendId ?? 'legacy'}:${participant.identity}`;
-    tiles.push({ key: `${base}:camera`, participant, source: 'camera', watching: false });
+    tiles.push({
+      key: `${participant.identity}:camera`,
+      participant,
+      source: 'camera',
+      watching: false,
+    });
     const screenShare = participant.screenShare;
     if (screenShare && !screenShare.muted) {
       tiles.push({
-        key: `${base}:screen`,
+        key: `${participant.backendId ?? 'legacy'}:${participant.identity}:screen`,
         participant,
         source: 'screen',
         watching: participant.local === true || watchedScreenShareIds.includes(screenShare.id),

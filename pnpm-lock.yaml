@@ -189,7 +189,7 @@ packageExtensionsChecksum: sha256-qBVO6QwPSKvo1VkoyX1conlS+5mR2NTvHHOng13C5ew=
 patchedDependencies:
   '@sveltejs/kit': 6589fb8ecd1177fe34954a01735f3a86ea8c7c2e478a3937cfef8697fffd94b7
   app-builder-lib: facf1d0d35a984729a251fc70348081c9937ff84229f36b8fd203014521e51e9
-  livekit-client: 159fd992be05caf17866aeaa8f09ea2098b6a90c044fc265baf4f173ae2e1702
+  livekit-client: 7f72ba5fa62e73643b5a3724cc42203fe6702eba339182cabd4f49f1e5f9b937
   recast: e5c14431cd63b5b1de6085bd3e471e62044dfceed736ecf3308a3b1fd6b82c15
   svelte: 0bdf3391238c0bbe40a75ab8ffbb3959e285f2169a358af71d565a40f7578abe
 
@@ -315,8 +315,8 @@ importers:
         specifier: 1.9.4
         version: 1.9.4
       livekit-client:
-        specifier: 2.26.2
-        version: 2.26.2(patch_hash=159fd992be05caf17866aeaa8f09ea2098b6a90c044fc265baf4f173ae2e1702)(@types/dom-mediacapture-record@1.0.22)
+        specifier: 2.26.3
+        version: 2.26.3(patch_hash=7f72ba5fa62e73643b5a3724cc42203fe6702eba339182cabd4f49f1e5f9b937)(@types/dom-mediacapture-record@1.0.22)
       matrix-widget-api:
         specifier: ^1.19.0
         version: 1.20.0
@@ -1423,8 +1423,8 @@ packages:
   '@livekit/mutex@1.1.1':
     resolution: {integrity: sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw==}
 
-  '@livekit/protocol@1.54.2':
-    resolution: {integrity: sha512-wnzFSGpXhgkKWpzFNIvPkgdPh37L8y+2pyZAE3ohZDX9Z07pePdaKiYnhbpE0juNWyqx92O6wnYLH+W9PnooPA==}
+  '@livekit/protocol@1.56.0':
+    resolution: {integrity: sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==}
 
   '@malept/cross-spawn-promise@2.0.0':
     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
@@ -4845,8 +4845,8 @@ packages:
   linkify-it@5.0.2:
     resolution: {integrity: sha512-ONTm2jCMAVZjgQa/Fy1kScXsuOoF5NPTsoFBdE1KVIZ2vAh/r9+Bqo+0jINCBYnavTPQZz38QzFTme79ENoN3Q==}
 
-  livekit-client@2.26.2:
-    resolution: {integrity: sha512-SfY8Z/chzonpng1fyRxrzBOwJXeOMf2eDdlaTvKa8Bm8E35c8hPEzDCRT2YiUqQr1lWXPFiW3nWTlhrWWB2TjQ==}
+  livekit-client@2.26.3:
+    resolution: {integrity: sha512-KCSbg8+TLPjTMmGRs2orkpnqigpRheJO6l/gBmhjYDfUj6owe2uRi8T9eRUdKpen4uQ5u/Qb+9sZ8ckEvtJ39g==}
     peerDependencies:
       '@types/dom-mediacapture-record': ^1
 
@@ -7190,7 +7190,7 @@ snapshots:
 
   '@livekit/mutex@1.1.1': {}
 
-  '@livekit/protocol@1.54.2':
+  '@livekit/protocol@1.56.0':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
 
@@ -10318,10 +10318,10 @@ snapshots:
     dependencies:
       uc.micro: 2.1.0
 
-  livekit-client@2.26.2(patch_hash=159fd992be05caf17866aeaa8f09ea2098b6a90c044fc265baf4f173ae2e1702)(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.26.3(patch_hash=7f72ba5fa62e73643b5a3724cc42203fe6702eba339182cabd4f49f1e5f9b937)(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
-      '@livekit/protocol': 1.54.2
+      '@livekit/protocol': 1.56.0
       '@types/dom-mediacapture-record': 1.0.22
       '@types/sdp-transform': 2.15.0
       events: 3.3.0

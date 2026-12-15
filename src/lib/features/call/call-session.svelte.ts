@@ -317,17 +317,17 @@ export class CallSession {
     return this.lifecycle !== 'idle' && this.lifecycle !== 'failed';
   }
 
-  get canEndForEveryone(): boolean {
+  get #remoteMemberCount(): number {
     const own = this.#client.session;
-    return (
-      this.lifecycle === 'active' &&
-      this.#grant !== undefined &&
-      this.members.some(
-        (member) =>
-          member.identity !== this.#grant?.identity &&
-          (!own || member.user_id !== own.user_id || member.device_id !== own.device_id)
-      )
-    );
+    return this.members.filter(
+      (member) =>
+        member.identity !== this.#grant?.identity &&
+        (!own || member.user_id !== own.user_id || member.device_id !== own.device_id)
+    ).length;
+  }
+
+  get canEndForEveryone(): boolean {
+    return this.lifecycle === 'active' && this.#grant !== undefined && this.#remoteMemberCount > 0;
   }
 
   #controlAddress(member: CallMemberView) {
@@ -1016,7 +1016,12 @@ export class CallSession {
     }
 
     if (event.type === 'call_members') {
+      const before = this.#remoteMemberCount;
       this.members = event.members;
+      const after = this.#remoteMemberCount;
+      if (this.lifecycle === 'active' && before !== after) {
+        this.#cue(after > before ? 'call_join' : 'call_leave');
+      }
       this.#telemetry?.event('call.members', { 'call.member_count': event.members.length });
       return;
     }

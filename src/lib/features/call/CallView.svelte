@@ -131,15 +131,9 @@
       moderationOverlayCount === 0
   );
 
-  let remotes = $derived(
-    presentParticipants(
-      session.transport.participants,
-      new Set(session.members.map((member) => member.identity))
-    )
-  );
   let tiles = $derived(
     callTiles(
-      session.transport.self ? [session.transport.self, ...remotes] : remotes,
+      presentParticipants(session.transport, session.members),
       session.watchedScreenShareIds
     )
   );
@@ -218,6 +212,7 @@
   });
   let chromeHeld = $state(false);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressRevealedChrome = false;
 
   function wake(): void {
     chromeVisible = true;
@@ -316,7 +311,17 @@
     : undefined}
   style:--top-height="{topHeight}px"
   onpointermove={wake}
-  onpointerdown={wake}
+  onpointerdowncapture={() => {
+    pressRevealedChrome = !chromeVisible;
+    wake();
+  }}
+  onclickcapture={(event) => {
+    if (!pressRevealedChrome || event.detail === 0) return;
+    if (event.target instanceof Element && event.target.closest('.chrome')) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }}
   onpointerleave={(event) => {
     if (event.pointerType === 'mouse') rest();
   }}
