@@ -69,11 +69,11 @@ test('Cancel puts every field back', async () => {
   mount();
 
   await user.type(screen.getByLabelText('Display name'), '!');
-  await user.clear(screen.getByLabelText('Pronouns'));
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
   expect(screen.getByLabelText('Display name')).toHaveValue('Me');
-  expect(screen.getByLabelText('Pronouns')).toHaveValue('they/them');
+  expect(screen.queryByLabelText('Pronouns')).toBeNull();
+  expect(screen.queryByText('Animal identity')).toBeNull();
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(setProfileField).not.toHaveBeenCalled();
 });
@@ -82,14 +82,14 @@ test('Save writes only what changed', async () => {
   const user = userEvent.setup();
   const onSaved = mount();
 
-  await user.clear(screen.getByLabelText('Pronouns'));
+  await user.type(screen.getByLabelText('Display name'), '!');
   await user.click(screen.getByRole('button', { name: 'Save' }));
 
   await vi.waitFor(() => {
     expect(onSaved).toHaveBeenCalled();
   });
-  expect(setDisplayName).not.toHaveBeenCalled();
-  expect(setProfileField.mock.calls).toEqual([['io.fsky.nyx.pronouns', []]]);
+  expect(setDisplayName).toHaveBeenCalledOnce();
+  expect(setProfileField).not.toHaveBeenCalled();
 });
 
 test('offers a profile scope beside the tabs', () => {

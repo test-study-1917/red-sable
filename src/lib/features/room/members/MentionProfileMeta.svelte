@@ -1,6 +1,5 @@
 <script lang="ts">
   import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
-  import HeartIcon from 'phosphor-svelte/lib/HeartIcon';
   import ShieldIcon from 'phosphor-svelte/lib/ShieldIcon';
 
   import Skeleton from '#lib/ui/primitives/Skeleton.svelte';
@@ -14,17 +13,9 @@
     localTime: { time: string; timezone: string } | null;
     roleTag: PowerLevelTag | null;
     elevated: boolean;
-    animalText: string | null;
   }
 
-  let {
-    loading = false,
-    lastSeenText = null,
-    localTime,
-    roleTag,
-    elevated,
-    animalText,
-  }: Props = $props();
+  let { loading = false, lastSeenText = null, localTime, roleTag, elevated }: Props = $props();
 </script>
 
 {#if loading}
@@ -51,9 +42,6 @@
       {#if roleTag.icon}<RoleTagIcon icon={roleTag.icon} class="profile-role-icon" />{/if}
       {roleTag.name}
     </span>
-  {/if}
-  {#if animalText}
-    <span class="profile-meta-item"><HeartIcon />{animalText}</span>
   {/if}
 {/if}
 

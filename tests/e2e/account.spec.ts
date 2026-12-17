@@ -51,16 +51,12 @@ test('cancel drops unsaved profile edits', async ({ page }) => {
   await expect(account.save).toBeDisabled();
 });
 
-test('typing pronouns enables Save and Cancel restores them', async ({ page }) => {
+test('the profile keeps ordinary fields without identity options', async ({ page }) => {
   const account = new AccountSettings(page);
   await account.open();
-
-  const pronouns = page.getByLabel('Pronouns');
-  const original = await pronouns.inputValue();
-  await pronouns.fill('en:xe/xem');
-  await expect(account.save).toBeEnabled();
-  await account.cancel.click();
-  await expect(pronouns).toHaveValue(original);
+  await expect(account.displayName).toBeVisible();
+  await expect(page.getByLabel('Pronouns')).toHaveCount(0);
+  await expect(page.getByText('Animal identity')).toHaveCount(0);
 });
 
 test('a saved name color survives a reload', async ({ page }) => {

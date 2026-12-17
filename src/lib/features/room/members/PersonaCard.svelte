@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import PronounPill from '#lib/ui/primitives/PronounPill.svelte';
   import type { MemberView, PerMessageProfileView, ProfileView } from '#src/generated/protocol';
   import FormattedBody from '../messages/FormattedBody.svelte';
 
@@ -59,24 +58,6 @@
     const time = formatNowInZone(timezone);
     return time === null ? null : { time, timezone };
   });
-  let animalText = $derived.by(() => {
-    let identity: string;
-    if (profile.is_animal && profile.has_animal) {
-      identity = i18n.t('timeline.animalBoth', { is: profile.is_animal, has: profile.has_animal });
-    } else if (profile.is_animal) {
-      identity = i18n.t('timeline.animalIs', { is: profile.is_animal });
-    } else if (profile.has_animal) {
-      identity = i18n.t('timeline.animalHas', { has: profile.has_animal });
-    } else {
-      return null;
-    }
-
-    const need = profile.animal_need ?? 'headpats';
-    if (!need) return `${identity}!`;
-
-    return i18n.t('timeline.animalNeed', { identity, need });
-  });
-
   let displayName = $derived(profile.display_name ?? accountName);
 </script>
 
@@ -95,10 +76,7 @@
   {headerAction}
   {composer}
 >
-  {#snippet pronouns()}
-    {#if profile.pronouns.length > 0}
-      <PronounPill pronouns={profile.pronouns} class="persona-profile-pronoun-pill" showAll />
-    {/if}
+  {#snippet badges()}
     {#if ownerProfile?.supporter_awards}
       <UserSupporterBadge
         userId={accountId}
@@ -124,7 +102,7 @@
 {/snippet}
 
 {#snippet metaRow()}
-  <MentionProfileMeta {localTime} {roleTag} {elevated} {animalText} />
+  <MentionProfileMeta {localTime} {roleTag} {elevated} />
 {/snippet}
 
 <style>
@@ -132,17 +110,5 @@
     align-self: center;
     margin-inline: auto calc(-1 * var(--space-100));
     order: 1;
-  }
-
-  :global(.persona-profile-pronoun-pill) {
-    --profile-text-muted: color-mix(in oklab, var(--sec-main) 55%, var(--bg-on-container));
-
-    color: var(--profile-text-muted);
-  }
-
-  @supports not (color: color-mix(in srgb, black, white)) {
-    :global(.persona-profile-pronoun-pill) {
-      --profile-text-muted: var(--bg-on-container);
-    }
   }
 </style>

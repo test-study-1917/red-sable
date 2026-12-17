@@ -668,11 +668,6 @@
           "type": "boolean",
           "default": true
         },
-        "showEasterEggs": {
-          "title": "Show :3 instead of 1k+ on huge counts",
-          "type": "boolean",
-          "default": true
-        },
         "showPingCounts": {
           "title": "Show counts on mentions",
           "type": "boolean",
@@ -1064,22 +1059,18 @@
           "default": true
         },
         "filterPronounsByLanguage": {
-          "title": "Match pronouns to interface language",
           "type": "boolean",
           "default": true
         },
         "showPronouns": {
-          "title": "Show pronouns",
           "type": "boolean",
           "default": true
         },
         "showPronounPills": {
-          "title": "Show pronoun pills",
           "type": "boolean",
           "default": true
         },
         "pronounPillLimit": {
-          "title": "Pronoun pills per message",
           "enum": [
             "1",
             "2",
@@ -1089,7 +1080,6 @@
           "default": "3"
         },
         "pronounPillLength": {
-          "title": "Pronoun pill length",
           "enum": [
             "12",
             "16",
@@ -1364,10 +1354,6 @@
           "type": "string",
           "default": ""
         },
-        "loadingAnimal": {
-          "type": "string",
-          "default": ""
-        },
         "mediaAutoLoad": {
           "title": "Load media automatically",
           "enum": [
@@ -1507,7 +1493,7 @@
           "default": "mentions"
         },
         "inboxRoomEvents": {
-          "title": "Include room events in the inbox dot",
+          "title": "Include room events in inbox alerts",
           "type": "boolean",
           "default": false
         },
@@ -2412,11 +2398,6 @@
           "type": "boolean",
           "default": true
         },
-        "showEasterEggs": {
-          "title": "Show :3 instead of 1k+ on huge counts",
-          "type": "boolean",
-          "default": true
-        },
         "showPingCounts": {
           "title": "Show counts on mentions",
           "type": "boolean",
@@ -2808,22 +2789,18 @@
           "default": true
         },
         "filterPronounsByLanguage": {
-          "title": "Match pronouns to interface language",
           "type": "boolean",
           "default": true
         },
         "showPronouns": {
-          "title": "Show pronouns",
           "type": "boolean",
           "default": true
         },
         "showPronounPills": {
-          "title": "Show pronoun pills",
           "type": "boolean",
           "default": true
         },
         "pronounPillLimit": {
-          "title": "Pronoun pills per message",
           "enum": [
             "1",
             "2",
@@ -2833,7 +2810,6 @@
           "default": "3"
         },
         "pronounPillLength": {
-          "title": "Pronoun pill length",
           "enum": [
             "12",
             "16",
@@ -3108,10 +3084,6 @@
           "type": "string",
           "default": ""
         },
-        "loadingAnimal": {
-          "type": "string",
-          "default": ""
-        },
         "mediaAutoLoad": {
           "title": "Load media automatically",
           "enum": [
@@ -3251,7 +3223,7 @@
           "default": "mentions"
         },
         "inboxRoomEvents": {
-          "title": "Include room events in the inbox dot",
+          "title": "Include room events in inbox alerts",
           "type": "boolean",
           "default": false
         },

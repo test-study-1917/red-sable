@@ -356,7 +356,6 @@ const SETTINGS = {
   showSearch: toggle(false, { account: true }),
   showUnreadCounts: toggle(false, { account: true }),
   badgeCountDMsOnly: toggle(true, { account: true }),
-  showEasterEggs: toggle(true, { account: true }),
   showPingCounts: toggle(true, { account: true }),
   showUnreadDots: toggle(true, { account: true }),
   uniformIcons: toggle(false, { account: true }),
@@ -493,7 +492,6 @@ const SETTINGS = {
     perAccount: true,
   }),
   presenceStatusMessage: text('', { perAccount: true }),
-  loadingAnimal: text('', { account: true }),
 
   mediaAutoLoad: choice<MediaAutoLoad>(['on', 'private', 'off'], 'on', {
     account: true,

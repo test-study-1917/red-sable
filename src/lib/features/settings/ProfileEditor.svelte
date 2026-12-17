@@ -12,13 +12,11 @@
     MAX_DISPLAY_NAME_LENGTH,
     MAX_STATUS_TEXT_BYTES,
     NAME_COLOR_FIELD,
-    PRONOUNS_FIELD,
     STATUS_FIELD,
     legacyDeletes,
     statusContent,
     truncateUtf8,
   } from '#lib/profile/fields.js';
-  import { MAX_PRONOUN_INPUT, pronounSets, pronounText } from '#lib/profile/pronouns.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import MentionProfileCard from '#lib/features/room/members/MentionProfileCard.svelte';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -70,7 +68,6 @@
 
   interface Draft {
     name: string;
-    pronouns: string;
     timezone: string;
     status: string;
     statusEmoji: string;
@@ -79,9 +76,6 @@
     dark: string;
     hero: string;
     brightness: BrightnessView;
-    isAnimal: string;
-    hasAnimal: string;
-    animalNeed: string;
     banner: string | null;
     extra: ProfileFieldView[];
     avatarRemoved: boolean;
@@ -100,7 +94,6 @@
   function read(source: ProfileView): Draft {
     return {
       name: source.display_name ?? '',
-      pronouns: pronounText(source.pronouns),
       timezone: source.timezone ?? '',
       status: source.status?.text ?? '',
       statusEmoji: source.status?.emoji ?? '',
@@ -109,9 +102,6 @@
       dark: source.name_color_dark ?? '',
       hero: source.hero_color ?? '',
       brightness: source.hero_brightness ?? 'dark',
-      isAnimal: source.animal?.is_animal ?? '',
-      hasAnimal: source.animal?.has_animal ?? '',
-      animalNeed: source.animal?.animal_need ?? '',
       banner: source.banner_url?.startsWith('mxc://') ? source.banner_url : null,
       extra: source.extra.map(({ key, value }) => ({ key, value })),
       avatarRemoved: false,
@@ -157,10 +147,6 @@
     banner_url: draft.banner,
     bio: bioHtml(draft.bio),
     status: draft.status ? { text: draft.status, emoji: draft.statusEmoji || null } : null,
-    pronouns: pronounSets(draft.pronouns).map(({ summary, language }) => ({
-      summary,
-      language: language ?? null,
-    })),
     timezone: draft.timezone || null,
     hero_color: draft.hero || null,
     hero_brightness: draft.hero ? draft.brightness : null,
@@ -171,7 +157,7 @@
   const previewCosmetics = $derived<SenderCosmetics>({
     colorOnLight: previewProfile.name_color_light,
     colorOnDark: previewProfile.name_color_dark,
-    pronouns: previewProfile.pronouns,
+    pronouns: [],
   });
 
   const previewItem = $derived(
@@ -284,7 +270,6 @@
         ]
       );
     }
-    if (changed('pronouns')) out.push([PRONOUNS_FIELD, pronounSets(draft.pronouns)]);
     if (changed('timezone')) {
       out.push(['m.tz', draft.timezone || null], ['us.cloke.msc4175.tz', draft.timezone || null]);
     }
@@ -292,13 +277,6 @@
       out.push(
         [BIO_FIELD, draft.bio.body ? { 'm.text': bioTexts(draft.bio) } : null],
         ...legacyDeletes(profile.legacy_fields, LEGACY_BIO_FIELDS)
-      );
-    }
-    if (changed('isAnimal', 'hasAnimal', 'animalNeed')) {
-      out.push(
-        ['pet.plz.me', draft.isAnimal || null],
-        ['pet.plz.my', draft.hasAnimal || null],
-        ['pet.plz.gib', draft.isAnimal || draft.hasAnimal ? draft.animalNeed : null]
       );
     }
     if (changed('banner')) out.push([BANNER_FIELD, draft.banner]);
@@ -480,22 +458,6 @@
               />
             </div>
           {/snippet}
-          {#snippet pronouns()}
-            <div class="caption-field">
-              <label class="caption" for="account-pronouns">{i18n.t('settings.pronouns')}</label>
-              <TextInput
-                id="account-pronouns"
-                class="inline-edit hero-pronouns"
-                bind:value={draft.pronouns}
-                aria-describedby="account-pronouns-hint"
-                placeholder={i18n.t('settings.pronounsAdd')}
-                maxlength={MAX_PRONOUN_INPUT}
-              />
-              <span id="account-pronouns-hint" class="sr-only"
-                >{i18n.t('settings.pronounsHint')}</span
-              >
-            </div>
-          {/snippet}
           {#snippet meta()}
             <div class="caption-field">
               <label class="caption" for="account-timezone">{i18n.t('settings.timezone')}</label>
@@ -604,44 +566,6 @@
                   />
                 </div>
               </fieldset>
-              <fieldset class="group">
-                <legend>{i18n.t('settings.animalIdentity')}</legend>
-                <div class="field-grid">
-                  <div class="caption-field">
-                    <label class="caption" for="account-animal-is"
-                      >{i18n.t('settings.animalIdentityWhatIs')}</label
-                    >
-                    <TextInput
-                      id="account-animal-is"
-                      class="inline-edit"
-                      bind:value={draft.isAnimal}
-                      placeholder={i18n.t('settings.animalIdentityWhatIsPlaceholder')}
-                    />
-                  </div>
-                  <div class="caption-field">
-                    <label class="caption" for="account-animal-has"
-                      >{i18n.t('settings.animalIdentityWhatHas')}</label
-                    >
-                    <TextInput
-                      id="account-animal-has"
-                      class="inline-edit"
-                      bind:value={draft.hasAnimal}
-                      placeholder={i18n.t('settings.animalIdentityWhatHasPlaceholder')}
-                    />
-                  </div>
-                  <div class="caption-field">
-                    <label class="caption" for="account-animal-needs"
-                      >{i18n.t('settings.animalIdentityWhatNeeds')}</label
-                    >
-                    <TextInput
-                      id="account-animal-needs"
-                      class="inline-edit"
-                      bind:value={draft.animalNeed}
-                      placeholder={i18n.t('settings.animalIdentityWhatNeedsPlaceholder')}
-                    />
-                  </div>
-                </div>
-              </fieldset>
             </div>
           {/snippet}
 
@@ -656,9 +580,6 @@
           <legend>{i18n.t('settings.otherProfileFields')}</legend>
           <p class="settings-note">
             {i18n.t('settings.otherProfileFieldsDescription')}
-            <span aria-label={i18n.t('settings.otherProfileFieldsKaomojiTranslation')}
-              >{i18n.t('settings.otherProfileFieldsKaomoji')}</span
-            >
           </p>
           {#if draft.extra.length}
             <div class="extra-list" {@attach scrollHint}>

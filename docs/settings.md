@@ -53,11 +53,6 @@ accepts the same settings except those marked deployment only.
 - `messageActionReactions` (Show recent reactions in the hover toolbar): `true` or `false`. Default `true`.
 - `hideTypingIndicators` (Hide typing indicators): `true` or `false`. Default `false`.
 - `groupMembersByPresence` (Group members by presence): `true` or `false`. Default `true`.
-- `filterPronounsByLanguage` (Match pronouns to interface language): `true` or `false`. Default `true`.
-- `showPronouns` (Show pronouns): `true` or `false`. Default `true`.
-- `showPronounPills` (Show pronoun pills): `true` or `false`. Default `true`.
-- `pronounPillLimit` (Pronoun pills per message): One of `1`, `2`, `3`, `all`. Default `3`.
-- `pronounPillLength` (Pronoun pill length): One of `12`, `16`, `24`, `all`. Default `all`.
 
 ## Appearance
 
@@ -101,7 +96,6 @@ accepts the same settings except those marked deployment only.
 - `restoreLastRoom` (Restore last viewed room): `true` or `false`. Default `true`.
 - `showUnreadCounts` (Show counts on quiet rooms): `true` or `false`. Default `false`.
 - `badgeCountDMsOnly` (Show counts on quiet direct messages): `true` or `false`. Default `true`.
-- `showEasterEggs` (Show :3 instead of 1k+ on huge counts): `true` or `false`. Default `true`.
 - `showPingCounts` (Show counts on mentions): `true` or `false`. Default `true`.
 - `showUnreadDots` (Show dots on rooms with unread messages but no mention): `true` or `false`. Default `true`.
 - `uniformIcons` (Fill transparent room icons): `true` or `false`. Default `false`.
@@ -209,7 +203,7 @@ accepts the same settings except those marked deployment only.
 - `systemNotifications` (System alerts): `true` or `false`. Default `true`. Deployment only.
 - `inAppBanners` (In-app banners): `true` or `false`. Default `false`. Deployment only.
 - `syncOnPush` (Sync on notification): `true` or `false`. Default `false`. Deployment only.
-- `inboxRoomEvents` (Include room events in the inbox dot): `true` or `false`. Default `false`. Deployment only.
+- `inboxRoomEvents` (Include room events in inbox alerts): `true` or `false`. Default `false`. Deployment only.
 - `notificationSounds` (Play notification sounds): `true` or `false`. Default `true`. Deployment only.
 - `notifyOnce` (One alert per room): `true` or `false`. Default `true`.
 - `pushInactiveTimeout` (Alert other devices after): One of `off`, `1`, `5`, `10`, `15`, `30`. Default `1`. Deployment only.
@@ -284,12 +278,16 @@ accepts the same settings except those marked deployment only.
 - `roomSort`: One of `recent`, `unread-first`, `name-asc`, `name-desc`. Default `recent`.
 - `directSort`: One of `recent`, `unread-first`, `name-asc`, `name-desc`. Default `recent`.
 - `spaceSort`: One of `canonical`, `recent`, `unread-first`, `name-asc`, `name-desc`. Default `canonical`.
+- `filterPronounsByLanguage`: `true` or `false`. Default `true`.
+- `showPronouns`: `true` or `false`. Default `true`.
+- `showPronounPills`: `true` or `false`. Default `true`.
+- `pronounPillLimit`: One of `1`, `2`, `3`, `all`. Default `3`.
+- `pronounPillLength`: One of `12`, `16`, `24`, `all`. Default `all`.
 - `composerButtonOrder`: List of `gif`, `sticker`, `emoticon`, `persona`, `format`, `separator:0`, `separator:1`, `separator:2`, `separator:3`, `separator:4`, `separator:5`, `separator:6`, `separator:7`, `separator:8`. Default `["gif","sticker","emoticon","separator:0","persona","format"]`.
 - `personaGrid`: `true` or `false`. Default `true`.
 - `personaAlternateAvatar`: `true` or `false`. Default `false`.
 - `presence`: One of `online`, `unavailable`, `busy`, `offline`. Default `online`. Deployment only.
 - `presenceStatusMessage`: Text. Default empty. Deployment only.
-- `loadingAnimal`: Text. Default empty.
 - `badgeDefaultDirect`: One of `all`, `mentions`, `quiet`. Default `all`.
 - `badgeDefaultGroup`: One of `all`, `mentions`, `quiet`. Default `mentions`.
 - `callServiceUrl`: Text. Default empty. Deployment only.

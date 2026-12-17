@@ -6,7 +6,6 @@
   import { i18n } from '#lib/i18n.js';
   import { nativeFilePicker } from '#lib/platform/native-file-picker.js';
   import { MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_TEXT_BYTES } from '#lib/profile/fields.js';
-  import { MAX_PRONOUN_INPUT } from '#lib/profile/pronouns.js';
   import { requestCrop } from '#lib/ui/image-crop/crop-request.svelte.js';
   import MediaImage from '#lib/ui/MediaImage.svelte';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -21,7 +20,6 @@
   interface Props {
     userId: string;
     displayName: string;
-    pronouns: string;
     nameColor: string;
     status: string;
     bannerPreview: string | null;
@@ -29,7 +27,6 @@
     isSaving: boolean;
     error: string | null;
     onDisplayName: (value: string) => void;
-    onPronouns: (value: string) => void;
     onNameColor: (value: string) => void;
     onStatus: (value: string) => void;
     onBanner: (file: File | null) => void;
@@ -40,7 +37,6 @@
   let {
     userId,
     displayName,
-    pronouns,
     nameColor,
     status,
     bannerPreview,
@@ -48,7 +44,6 @@
     isSaving,
     error,
     onDisplayName,
-    onPronouns,
     onNameColor,
     onStatus,
     onBanner,
@@ -129,18 +124,6 @@
       maxlength={MAX_DISPLAY_NAME_LENGTH}
       oninput={(event: Event & { currentTarget: HTMLInputElement }) => {
         onDisplayName(event.currentTarget.value);
-      }}
-    />
-  </FormField>
-
-  <FormField dense fieldId="profile-pronouns" label={i18n.t('settings.pronouns')}>
-    <TextInput
-      id="profile-pronouns"
-      value={pronouns}
-      placeholder={i18n.t('common.pronounsPlaceholder')}
-      maxlength={MAX_PRONOUN_INPUT}
-      oninput={(event: Event & { currentTarget: HTMLInputElement }) => {
-        onPronouns(event.currentTarget.value);
       }}
     />
   </FormField>

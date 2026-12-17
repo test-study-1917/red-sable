@@ -183,7 +183,6 @@
   "personas": {
     "removeConfirm": "¿Eliminar este perfil? Los mensajes ya enviados mantienen el nombre e imagen con los que fueron enviados.",
     "add": "Nuevo perfil",
-    "pronouns": "Pronombres",
     "remove": "Eliminar {{name}}",
     "edit": "Editar {{name}}",
     "title": "Perfiles Por Mensaje",

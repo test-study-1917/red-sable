@@ -68,13 +68,15 @@ test('leaving a room removes its notifications from the list and the bell count'
   const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification', exact: true });
   await expect(bell).toHaveText('1');
 
-  await page.evaluate(() => window.__e2eLeaveRoom('!room:example.test'));
+  await page.evaluate(() => {
+    window.__e2eLeaveRoom('!room:example.test');
+  });
 
   await expect(inbox.getByRole('listitem')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Inbox', exact: true })).toBeVisible();
 });
 
-test('the bell shows a single notification across three categories alongside the DM dot', async ({
+test('the bell shows a single notification across three categories without a second DM dot', async ({
   page,
   installRoomCore,
 }) => {
@@ -94,10 +96,16 @@ test('the bell shows a single notification across three categories alongside the
   await page.goto('/inbox');
   const bell = page.getByRole('link', { name: 'Inbox, 1 unread notification and unread DMs' });
   await expect(bell).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
-  await expect(bell.locator('.inbox-dot')).toBeVisible();
+  await expect(bell.locator('.unread-badge-count')).toBeVisible();
+  await expect(bell.locator('.inbox-dot, .unread-badge-dot')).toHaveCount(0);
+  const badge = await bell.locator('.unread-badge-count').boundingBox();
+  const icon = await bell.locator('svg').boundingBox();
+  if (!badge || !icon) throw new Error('Bell and count must be visible');
+  expect(badge.x).toBeLessThan(icon.x);
+  expect(badge.y).toBeLessThan(icon.y);
 });
 
-test('the bell only shows a dot for unread DMs alone', async ({ page, installRoomCore }) => {
+test('the bell has no badge for unread DMs alone', async ({ page, installRoomCore }) => {
   await page.addInitScript(() => {
     window.__e2eInboxCounts = {
       all: 0,
@@ -113,11 +121,12 @@ test('the bell only shows a dot for unread DMs alone', async ({ page, installRoo
   await installRoomCore('ready');
   await page.goto('/inbox');
   const bell = page.getByRole('link', { name: 'Inbox, unread DMs', exact: true });
-  await expect(bell.locator('.inbox-dot')).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
+  await expect(bell).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
+  await expect(bell.locator('.inbox-dot, .unread-badge')).toHaveCount(0);
   await expect(bell).toHaveText('');
 });
 
-test('room event dots follow the preference and unread rooms are checked before opening the inbox', async ({
+test('room event descriptions follow the preference and unread rooms are checked before opening the inbox', async ({
   page,
   installRoomCore,
 }) => {
@@ -159,8 +168,18 @@ test('room event dots follow the preference and unread rooms are checked before 
   await expect(
     page
       .getByRole('link', { name: 'Inbox, 1 unread notification and other unread activity' })
-      .locator('.inbox-dot')
-  ).toBeVisible();
+      .locator('.unread-badge-count')
+  ).toHaveText('1');
+});
+
+test('Back leaves the inbox even after changing tabs', async ({ page, installRoomCore }) => {
+  await installRoomCore('ready');
+  await page.goto('/rooms');
+  await page.getByRole('link', { name: /^Inbox/ }).click();
+  await page.getByRole('tab', { name: 'Bookmarks' }).click();
+  await expect(page).toHaveURL(/inbox\?tab=bookmarks/);
+  await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page).toHaveURL(/\/rooms$/);
 });
 
 test('a reply shows the original message when its embedded preview has no body', async ({

@@ -15,9 +15,7 @@ import PaperPlaneTiltIcon from 'phosphor-svelte/lib/PaperPlaneTiltIcon';
 import QuotesIcon from 'phosphor-svelte/lib/QuotesIcon';
 import ShieldIcon from 'phosphor-svelte/lib/ShieldIcon';
 import SmileyIcon from 'phosphor-svelte/lib/SmileyIcon';
-import TextAaIcon from 'phosphor-svelte/lib/TextAaIcon';
 import TextAlignLeftIcon from 'phosphor-svelte/lib/TextAlignLeftIcon';
-import TranslateIcon from 'phosphor-svelte/lib/TranslateIcon';
 import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 import UserCircleIcon from 'phosphor-svelte/lib/UserCircleIcon';
 import UsersIcon from 'phosphor-svelte/lib/UsersIcon';
@@ -66,7 +64,7 @@ export const timelineCategory: SettingsCategory = {
     { id: 'gestures', name: 'settings.groups.gestures' },
     { id: 'room-events', name: 'settings.groups.roomEvents' },
     { id: 'receipts-typing', name: 'settings.groups.receiptsTyping' },
-    { id: 'members-pronouns', name: 'settings.groups.membersPronouns' },
+    { id: 'members', name: 'timeline.members' },
   ],
   items: [
     {
@@ -364,61 +362,10 @@ export const timelineCategory: SettingsCategory = {
     },
     {
       key: 'groupMembersByPresence',
-      section: 'members-pronouns',
+      section: 'members',
       icon: UsersIcon,
       name: 'settings.groupMembersByPresence',
       type: 'boolean',
-    },
-    {
-      key: 'showPronouns',
-      section: 'members-pronouns',
-      icon: UserCircleIcon,
-      name: 'settings.showPronouns',
-      type: 'boolean',
-    },
-    {
-      key: 'showPronounPills',
-      section: 'members-pronouns',
-      icon: UserCircleIcon,
-      name: 'settings.showPronounPills',
-      type: 'boolean',
-      gatedBy: 'showPronouns',
-    },
-    {
-      key: 'filterPronounsByLanguage',
-      section: 'members-pronouns',
-      icon: TranslateIcon,
-      name: 'settings.filterPronounsByLanguage',
-      type: 'boolean',
-      gatedBy: 'showPronouns',
-    },
-    {
-      key: 'pronounPillLimit',
-      section: 'members-pronouns',
-      icon: UserCircleIcon,
-      name: 'settings.pronounPillLimit',
-      type: 'select',
-      options: [
-        { value: '1', label: 'settings.pronounPillLimitOne' },
-        { value: '2', label: 'settings.pronounPillLimitTwo' },
-        { value: '3', label: 'settings.pronounPillLimitThree' },
-        { value: 'all', label: 'settings.pronounPillLimitAll' },
-      ],
-      gatedBy: 'showPronouns',
-    },
-    {
-      key: 'pronounPillLength',
-      section: 'members-pronouns',
-      icon: TextAaIcon,
-      name: 'settings.pronounPillLength',
-      type: 'select',
-      gatedBy: 'showPronouns',
-      options: [
-        { value: '12', label: '12' },
-        { value: '16', label: '16' },
-        { value: '24', label: '24' },
-        { value: 'all', label: 'settings.pronounPillLengthAll' },
-      ],
     },
   ],
 };

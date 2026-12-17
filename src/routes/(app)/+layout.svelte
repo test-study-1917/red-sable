@@ -92,11 +92,7 @@
   import highlightFavicon from '#lib/assets/res/svg/highlight.svg';
   import { setKeepScreenOn, startSystemBarSync } from '#lib/platform/system-bars.js';
   import { installAndroidBack } from '#lib/platform/android-back.js';
-  import {
-    preferences,
-    readReceiptIsPrivate,
-    setPreference,
-  } from '#lib/settings/preferences.svelte.js';
+  import { preferences, readReceiptIsPrivate } from '#lib/settings/preferences.svelte.js';
   import { accountSync } from '#lib/settings/account-sync.svelte.js';
   import { selectSettingsAccount } from '#lib/settings/account-settings.js';
   import {
@@ -328,26 +324,6 @@
   });
 
   let incoming = $derived(incomingCalls.calls.at(0) ?? null);
-  let loadingAnimal = $derived(preferences.loadingAnimal || null);
-
-  $effect(() => {
-    const userId = core.session?.user_id;
-    if (core.status !== 'ready' || !userId) return;
-
-    let cancelled = false;
-    void core
-      .userProfile(userId)
-      .then((profile) => {
-        if (!cancelled) setPreference('loadingAnimal', profile.animal?.is_animal ?? '');
-      })
-      .catch((error: unknown) => {
-        console.debug('[sable profile] own profile not loaded', error);
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
-
   let incomingRoom = $derived(incoming ? roomList.byId(incoming.roomId) : undefined);
 
   $effect(() => {
@@ -1316,51 +1292,6 @@
       (shortcut) => shortcut.category !== 'call' || callSession.active
     );
   });
-
-  /* "Always pay the one" is a reference to mtg, "We do what we must because we can" is a reference to portal, "Never show fear no matter the odds" & "It's time to change the world! are references to Deadlock, the rest should be mostly obvious, please note reference additions here */
-  const phrases = [
-    '(=^・ω・^=)',
-    '90% bug free!',
-    ':3',
-    ':longfire:',
-    '@Erwan please fix!',
-    'Actually spec compliant.',
-    'Alba gu bràth!',
-    'All eyes on Congo!',
-    'Always pay the one.',
-    'At least 83% stable.',
-    'Behold, sable!',
-    'Black lives matter!',
-    'Cofiwch Dryweryn',
-    "Erwan's probably fixed it.",
-    'Free Palestine!',
-    'Is presence fixed yet?',
-    "It's always state resets.",
-    "It's time to change the world!",
-    'May contain nuts!',
-    'NP is not in P!',
-    'Never show fear, no matter the odds!',
-    "NixOS doesn't fix this",
-    "Oh no! Our Sable! It's broken!",
-    'OwO',
-    'Plural Liberation!',
-    'Reticulating splines.',
-    'Rocket science degree not required.',
-    'Slava Ukraini!',
-    'Something unapawlegeticly furry.',
-    'Tiocfaidh ár lá!',
-    'Trans rights are human rights!',
-    'Unable to decrypt splash text.',
-    'UwU',
-    'Viva Cuba libre!',
-    'We can send invites!',
-    'We do what we must because we can.',
-    "We're not just a JSON debugger.",
-    'Welcome to mtarix™',
-    "You wouldn't download a ram stick.",
-  ];
-
-  const splashPhrase = phrases[Math.floor(Math.random() * phrases.length)];
 </script>
 
 <svelte:document onclick={onClick} onauxclick={onClick} onvisibilitychange={reapplyBadge} />
@@ -1481,13 +1412,8 @@
     <div class="app-status-card" role="status">
       <Spinner />
       <h1 id="app-status-title">
-        {loadingAnimal
-          ? i18n.t('app.pettingAnimal', { animal: loadingAnimal })
-          : i18n.t('common.startingSable')}
+        {i18n.t('common.startingSable')}
       </h1>
-      <small aria-hidden="true" id="app-splash-text">
-        {splashPhrase}
-      </small>
       {#if core.slowStart}
         <p>{i18n.t('app.startSlow')}</p>
         <Button onclick={() => void core.retryStart()}>{i18n.t('common.tryAgain')}</Button>

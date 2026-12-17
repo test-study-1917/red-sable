@@ -5,12 +5,10 @@ import {
   BANNER_FIELD,
   LEGACY_STATUS_FIELDS,
   NAME_COLOR_FIELD,
-  PRONOUNS_FIELD,
   STATUS_FIELD,
   legacyDeletes,
   statusContent,
 } from '#lib/profile/fields.js';
-import { pronounSets, pronounText } from '#lib/profile/pronouns.js';
 import { t } from '#lib/i18n.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { hexColorOrEmpty } from '#lib/ui/hex-color.js';
@@ -38,7 +36,6 @@ export function profileOnboardingMarker(matrixId: string): string {
 
 interface LoadedProfile {
   displayName: string;
-  pronouns: string;
   nameColor: string;
   status: string;
   statusEmoji: string | null;
@@ -48,7 +45,6 @@ interface LoadedProfile {
 function loadedFields(profile: ProfileView): LoadedProfile {
   return {
     displayName: profile.display_name ?? '',
-    pronouns: pronounText(profile.pronouns),
     nameColor: profile.name_color_dark ?? profile.name_color_light ?? '',
     status: profile.status?.text ?? '',
     statusEmoji: profile.status?.emoji ?? null,
@@ -64,7 +60,6 @@ interface ProfileControllerOptions {
 
 export class ProfileController {
   displayName = $state('');
-  pronouns = $state('');
   nameColor = $state('');
   status = $state('');
   bannerFile = $state<File | null>(null);
@@ -79,7 +74,6 @@ export class ProfileController {
   isSaving = $state(false);
   #loaded: LoadedProfile = {
     displayName: '',
-    pronouns: '',
     nameColor: '',
     status: '',
     statusEmoji: null,
@@ -109,7 +103,6 @@ export class ProfileController {
     const loaded = loadedFields(profile);
     const previous = this.#loaded;
     if (this.displayName === previous.displayName) this.displayName = loaded.displayName;
-    if (this.pronouns === previous.pronouns) this.pronouns = loaded.pronouns;
     if (this.nameColor === previous.nameColor) this.nameColor = loaded.nameColor;
     if (this.status === previous.status) this.status = loaded.status;
     this.#loaded = loaded;
@@ -119,10 +112,6 @@ export class ProfileController {
 
   setDisplayName(value: string): void {
     this.displayName = value;
-  }
-
-  setPronouns(value: string): void {
-    this.pronouns = value;
   }
 
   setNameColor(value: string): void {
@@ -158,9 +147,6 @@ export class ProfileController {
         await this.options.core.rpc.account.setDisplayName({ name, propagate_to: propagateTo });
       }
       const core = this.options.core;
-      if (this.pronouns.trim() !== loaded.pronouns) {
-        await core.setProfileField(PRONOUNS_FIELD, pronounSets(this.pronouns));
-      }
       const color = hexColorOrEmpty(this.nameColor);
       if (color !== loaded.nameColor) {
         await core.setProfileField(

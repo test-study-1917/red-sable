@@ -6,7 +6,7 @@ import type {
 } from '#src/generated/protocol';
 
 import { i18n } from '#lib/i18n.js';
-import { splitDisplayNamePronouns, withDisplayNamePronouns } from '#lib/personas/pronouns.js';
+import { splitDisplayNamePronouns } from '#lib/personas/pronouns.js';
 import type { SenderCosmetics } from '#lib/rooms/room-cosmetics.svelte.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 
@@ -52,33 +52,13 @@ export class MessageSender {
     );
   });
 
-  readonly #identity = $derived.by(() => {
-    const name = this.persona?.display_name ?? this.accountName;
-    return preferences.showPronouns && preferences.showPronounPills
-      ? splitDisplayNamePronouns(name)
-      : { name, pronouns: [] };
-  });
-
-  readonly name = $derived.by(() => this.#identity.name);
+  readonly name = $derived.by(() => this.persona?.display_name ?? this.accountName);
 
   readonly avatar = $derived.by(() => {
     const { item } = this.#options();
     if (this.persona?.avatar_url === '') return null;
     return (
       this.persona?.avatar_url ?? (this.#member ? this.#member.avatar_url : item.sender_avatar)
-    );
-  });
-
-  readonly pronouns = $derived.by(() => {
-    if (!preferences.showPronouns || !preferences.showPronounPills) return [];
-    const { profile, cosmetics } = this.#options();
-    return withDisplayNamePronouns(
-      this.persona?.pronouns.length
-        ? this.persona.pronouns
-        : cosmetics?.pronouns.length
-          ? cosmetics.pronouns
-          : (profile?.pronouns ?? []),
-      this.#identity.pronouns
     );
   });
 

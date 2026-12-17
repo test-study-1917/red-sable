@@ -10,6 +10,7 @@
     eyebrow?: string;
     titleId?: string;
     class?: ClassValue;
+    leading?: Snippet;
     actions?: Snippet;
     children?: Snippet;
     density?: 'default' | 'compact';
@@ -23,6 +24,7 @@
     eyebrow,
     titleId = uid,
     class: className = '',
+    leading,
     actions,
     children,
     density = 'default',
@@ -43,7 +45,8 @@
   style:--page-max-width={maxWidth}
 >
   <header class="app-page-header">
-    <div>
+    <div class:with-leading={leading}>
+      {@render leading?.()}
       {#if eyebrow}<p class="app-page-eyebrow">{eyebrow}</p>{/if}
       <h1 id={titleId}>{title}</h1>
       {#if description}<p>{description}</p>{/if}
@@ -76,6 +79,12 @@
     align-items: stretch;
     flex-direction: column;
     margin-bottom: var(--page-gutter);
+  }
+
+  .with-leading {
+    align-items: center;
+    display: flex;
+    gap: var(--space-200);
   }
 
   .app-page-header h1 {

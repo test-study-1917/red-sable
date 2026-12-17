@@ -67,7 +67,6 @@
     "roomJoinFailed": "Não foi possível entrar na sala.",
     "viewSource": "Código fonte",
     "system": "Sistema",
-    "pronounsPlaceholder": "elu/delu, pt:ela/dela",
     "edit": "Editar",
     "accept": "Aceitar",
     "undo": "Desfazer",
@@ -175,9 +174,7 @@
     "createJoinRuleRestrictedHint": "Qualquer um em {{space}} pode entrar sem ser convidado.",
     "createJoinRuleKnockRestrictedHint": "Qualquer um em {{space}} pode entrar. Outros podem pedir para entrar.",
     "createNameLabel": "Nome",
-    "cosmeticsPronouns": "Pronomes",
     "createTopicLabel": "Tópico",
-    "cosmeticsMembersPronouns": "Pronomes",
     "createEncryptionUnavailable": "Salas públicas e espaços nunca são criptografados.",
     "createNamePlaceholder": "Geral",
     "createDescription": "Salas contém conversas. Um espaço contém salas.",
@@ -238,17 +235,9 @@
     "enterForNewlineNewline": "Sempre inserir uma nova linha",
     "notificationMembership": "Entradas, saídas e alterações de perfis",
     "ringForGroupCalls": "Mostrar tela de chamadas para grupos e canais de voz",
-    "animalIdentityWhatHas": "O que você tem?",
-    "animalIdentityWhatIs": "O que você é?",
-    "animalIdentityWhatNeeds": "O que você precisa?",
-    "animalIdentityWhatIsPlaceholder": "coelho",
-    "animalIdentityWhatHasPlaceholder": "gatos",
     "otherProfileFields": "Outros campos de perfil",
     "closeToTrayHint": "Fechar a janela esconde o app. Para fechar use o ícone da bandeja do sistema.",
-    "useCustomTitleBar": "Usar barra de título do {{appName}}",
-    "pronouns": "Pronomes",
-    "animalIdentity": "Identidade animal",
-    "animalIdentityWhatNeedsPlaceholder": "abraços"
+    "useCustomTitleBar": "Usar barra de título do {{appName}}"
   },
   "setup": {
     "progress": "Passo {{current}} de {{total}}",
@@ -274,9 +263,7 @@
   "errors": {
     "coreUnresponsive": "{{appName}} não está respondendo."
   },
-  "personas": {
-    "pronouns": "Pronomes"
-  },
+  "personas": {},
   "call": {
     "outputDevices": "Escolher alto-falante"
   },

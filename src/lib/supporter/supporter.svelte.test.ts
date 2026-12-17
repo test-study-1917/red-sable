@@ -77,7 +77,7 @@ describe('start', () => {
     });
     expect(supporter.badge).toBeNull();
     expect(refreshAwards).not.toHaveBeenCalled();
-    await supporter.selectAppearance({ variant: 'pride' });
+    await supporter.selectAppearance({ variant: 'custom' });
     expect(stub.setProfileField).not.toHaveBeenCalled();
     expect(supporter.appearance).toEqual(supporterAppearance());
   });
@@ -108,7 +108,7 @@ describe('start', () => {
   });
 });
 
-test.each(['pride', 'ceo', 'paw', 'ukraine', 'palestine', 'cuba'] as const)(
+test.each(['gold', 'custom', 'ukraine', 'palestine'] as const)(
   'loads %s customization independently of the signed award',
   async (variant) => {
     const { stub, core } = makeCore([VALID]);
@@ -339,7 +339,7 @@ describe('remove', () => {
           finishSave = resolve;
         })
     );
-    const saving = supporter.selectAppearance({ variant: 'pride', shape: 'heart' });
+    const saving = supporter.selectAppearance({ variant: 'custom', shape: 'heart' });
     const queued = supporter.selectAppearance({ shape: 'square' });
     const removing = supporter.remove();
     finishSave();
