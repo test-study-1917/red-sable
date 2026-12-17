@@ -431,7 +431,6 @@
             <SenderName
               displayName={sender.name}
               colors={row.senderColors}
-              pronouns={sender.pronouns}
               nameClass="compact-name"
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
               onProfile={sender.nameAction === 'profile' ? sender.openProfile : undefined}
@@ -450,7 +449,6 @@
               displayName={sender.name}
               accountName={sender.persona ? sender.accountName : undefined}
               colors={row.senderColors}
-              pronouns={sender.pronouns}
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
               onProfile={sender.nameAction === 'profile' ? sender.openProfile : undefined}
               onViaProfile={sender.openAccountProfile}

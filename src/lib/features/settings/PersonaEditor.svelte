@@ -13,8 +13,6 @@
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import { nativeFilePicker } from '#lib/platform/native-file-picker.js';
-  import { parsePronouns } from '#lib/personas/pronouns.js';
-  import { MAX_PRONOUN_INPUT, pronounText } from '#lib/profile/pronouns.js';
   import Alert from '#lib/ui/primitives/Alert.svelte';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
@@ -49,7 +47,6 @@
 
   let name = $state('');
   let avatarUrl = $state<string | null>(null);
-  let pronouns = $state('');
   let colorLight = $state('');
   let colorDark = $state('');
   let triggers = $state<(PersonaTriggerView & { id: string })[]>([]);
@@ -58,9 +55,6 @@
   let error = $state<string | null>(null);
   let biography: BioContent = $state({ body: '', formatted: '' });
   let banner_url = $state('');
-  let is_animal = $state('');
-  let has_animal = $state('');
-  let animal_need = $state('');
   let hidden = $state(false);
 
   $effect(() => {
@@ -68,7 +62,6 @@
     untrack(() => {
       name = persona?.display_name ?? '';
       avatarUrl = persona?.avatar_url ?? null;
-      pronouns = pronounText(persona?.pronouns ?? []);
       colorLight = persona?.color_on_light ?? '';
       colorDark = persona?.color_on_dark ?? '';
       triggers =
@@ -76,9 +69,6 @@
       alternateAvatars = persona?.alternate_avatars ?? [];
       biography = bioContent(persona?.biography ?? '');
       banner_url = persona?.banner_url ?? '';
-      is_animal = persona?.is_animal ?? '';
-      has_animal = persona?.has_animal ?? '';
-      animal_need = persona?.animal_need ?? '';
       hidden = persona?.sort_flags?.hidden ?? false;
       error = null;
     });
@@ -191,7 +181,7 @@
           id: persona?.id ?? crypto.randomUUID(),
           display_name: displayName,
           avatar_url: avatarUrl,
-          pronouns: parsePronouns(pronouns),
+          pronouns: persona?.pronouns ?? [],
           color_on_light: hexColorOrEmpty(colorLight) || null,
           color_on_dark: hexColorOrEmpty(colorDark) || null,
           triggers: triggers
@@ -209,9 +199,9 @@
           last_used: persona?.last_used ?? null,
           biography: htmlBio ? htmlBio : null,
           banner_url: banner_url ?? null,
-          is_animal: is_animal ?? null,
-          has_animal: has_animal ?? null,
-          animal_need: animal_need ?? null,
+          is_animal: persona?.is_animal ?? null,
+          has_animal: persona?.has_animal ?? null,
+          animal_need: persona?.animal_need ?? null,
           sort_flags: { hidden },
         },
         persona?.id ?? null,
@@ -268,17 +258,6 @@
         maxlength={128}
       />
       <small>{i18n.t('personas.nameHint')}</small>
-    </label>
-
-    <label class="field">
-      <span>{i18n.t('personas.pronouns')}</span>
-      <TextInput
-        name="persona-pronouns"
-        bind:value={pronouns}
-        autocomplete="off"
-        placeholder={i18n.t('common.pronounsPlaceholder')}
-        maxlength={MAX_PRONOUN_INPUT}
-      />
     </label>
 
     <div class="colors">
@@ -472,43 +451,6 @@
           </label>
         </div>
       </div>
-    </fieldset>
-
-    <fieldset class="triggers">
-      <legend>{i18n.t('settings.animalIdentity')}</legend>
-
-      <label class="field">
-        <span>{i18n.t('settings.animalIdentityWhatIs')}</span>
-        <TextInput
-          name="persona-animal-is"
-          bind:value={is_animal}
-          autocomplete="off"
-          placeholder={i18n.t('settings.animalIdentityWhatIsPlaceholder')}
-          maxlength={128}
-        />
-      </label>
-
-      <label class="field">
-        <span>{i18n.t('settings.animalIdentityWhatHas')}</span>
-        <TextInput
-          name="persona-animal-has"
-          bind:value={has_animal}
-          autocomplete="off"
-          placeholder={i18n.t('settings.animalIdentityWhatHasPlaceholder')}
-          maxlength={128}
-        />
-      </label>
-
-      <label class="field">
-        <span>{i18n.t('settings.animalIdentityWhatNeeds')}</span>
-        <TextInput
-          name="persona-animal-need"
-          bind:value={animal_need}
-          autocomplete="off"
-          placeholder={i18n.t('settings.animalIdentityWhatNeedsPlaceholder')}
-          maxlength={128}
-        />
-      </label>
     </fieldset>
 
     <fieldset class="triggers">

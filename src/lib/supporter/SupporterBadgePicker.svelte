@@ -59,13 +59,9 @@
   let isGradient = $derived(isSupporterColors(draft.colors));
 
   function badgeLabel(variant: SupporterVariant): string {
-    if (variant === 'gold' || variant === 'custom' || variant === 'ghost' || variant === 'evil') {
-      return i18n.t(`supporter.colors.${variant}`);
-    }
-    if (variant === 'paw') {
-      return i18n.t(`supporter.designs.${variant}`);
-    }
-    return i18n.t(`settings.appIcons.${variant}`);
+    return variant === 'gold' || variant === 'custom'
+      ? i18n.t(`supporter.colors.${variant}`)
+      : i18n.t(`settings.appIcons.${variant}`);
   }
 
   async function update(patch: Partial<SupporterAppearance>): Promise<void> {

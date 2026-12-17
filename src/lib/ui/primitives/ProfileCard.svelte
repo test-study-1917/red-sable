@@ -52,7 +52,7 @@
     below?: Snippet;
     headerAction?: Snippet;
     crest?: Snippet;
-    pronouns?: Snippet;
+    badges?: Snippet;
     nameField?: Snippet;
     statusField?: Snippet;
     children?: Snippet;
@@ -67,7 +67,7 @@
     onAvatarEdit,
     avatarEditLabel,
     color,
-    pronouns,
+    badges,
     nameField,
     statusField,
     heroColor = null,
@@ -231,7 +231,7 @@
             {displayName}
           </h2>
         {/if}
-        {#if pronouns}{@render pronouns()}{/if}
+        {#if badges}{@render badges()}{/if}
         {#if headerAction}{@render headerAction()}{/if}
       </div>
       <Tooltip label={i18n.t(copied.value ? 'common.copied' : 'common.copy')}>
@@ -338,7 +338,6 @@
     --profile-ink: var(--bg-on-container);
     --profile-card-ground: var(--profile-hero);
     --profile-panel-ground: var(--profile-hero-panel);
-    --profile-pronoun-ground: var(--profile-card-ground);
     --profile-text-muted: var(--profile-hero-muted);
     --profile-icon: var(--profile-text-muted);
     --profile-chip-line: color-mix(in oklab, var(--profile-ink) 45%, var(--profile-panel-ground));

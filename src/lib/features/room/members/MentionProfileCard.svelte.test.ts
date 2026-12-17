@@ -103,7 +103,7 @@ core.userRelations.mockResolvedValue({ mutual_rooms: [], ignored: false });
 
 const user = userEvent.setup();
 
-test('shows pronouns on the profile card but not in the member list', async () => {
+test('keeps pronouns off the profile card and member list', async () => {
   const profile = {
     ...emptyProfile,
     display_name: 'Alice',
@@ -121,40 +121,7 @@ test('shows pronouns on the profile card but not in the member list', async () =
     expect(document.querySelector('.member-identity-row')).toHaveTextContent('Alice');
   });
   expect(document.querySelector('.sender-identity-pronoun')).toBeNull();
-  expect(document.querySelector('.profile-pronoun-pill')).toHaveTextContent('they/them');
-
-  try {
-    preferences.showPronouns = false;
-    await tick();
-    expect(document.querySelector('.profile-pronoun-pill')).toHaveTextContent('they/them');
-  } finally {
-    preferences.showPronouns = true;
-  }
-});
-
-test('lists every pronoun on the profile card past the pill limit', async () => {
-  const profile = {
-    ...emptyProfile,
-    display_name: 'Alice',
-    pronouns: [
-      { summary: 'she/her', language: null },
-      { summary: 'they/them', language: null },
-    ],
-  };
-  try {
-    preferences.pronounPillLimit = '1';
-    render(MentionProfileCard, {
-      userId: profile.user_id,
-      roomId: '!room:example.org',
-      member: null,
-      profile,
-    });
-    await tick();
-    const pills = document.querySelectorAll('.profile-pronoun-pill .pronoun-pill-row > *');
-    expect(Array.from(pills, (pill) => pill.textContent.trim())).toEqual(['she/her', 'they/them']);
-  } finally {
-    preferences.pronounPillLimit = '3';
-  }
+  expect(document.querySelector('.profile-pronoun-pill')).toBeNull();
 });
 
 async function press(element: Element | null | undefined): Promise<void> {
@@ -505,9 +472,9 @@ test('renders the extended profile fields', async () => {
   await tick();
 
   const meta = document.querySelectorAll('.profile-card-meta .profile-meta-item');
-  expect(document.querySelector('.profile-pronoun-pill')?.textContent.trim()).toBe('she/her');
+  expect(document.querySelector('.profile-pronoun-pill')).toBeNull();
   expect(meta[0].textContent).toContain('(Europe/Paris)');
-  expect(meta[1].textContent).toBe('Is cat, give headpats!');
+  expect(meta).toHaveLength(1);
   expect(document.querySelector('.profile-card-status')?.textContent.trim()).toBe(
     '🌙beyond the shore'
   );
@@ -565,25 +532,6 @@ test('renders a flat map field as a collapsed key/value table and anything else 
   await openExtra('net.example.nested');
   expect(document.querySelector('.profile-extra-open table')).toBeNull();
   expect(document.querySelector('.profile-extra-open')?.textContent.trim()).toBe('{"a":{"b":"c"}}');
-});
-
-test('an unset animal need defaults to headpats', async () => {
-  render(MentionProfileCard, {
-    props: {
-      userId: '@alice:example.org',
-      roomId: '!room:example.org',
-      member: null,
-      profile: {
-        ...emptyProfile,
-        animal: { is_animal: 'cat', has_animal: null, animal_need: null },
-      },
-    },
-  });
-  await tick();
-
-  expect(document.querySelector('.profile-card-meta .profile-meta-item')?.textContent).toBe(
-    'Is cat, give headpats!'
-  );
 });
 
 test('reserves the metadata row while the profile is still loading', async () => {

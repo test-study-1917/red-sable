@@ -23,13 +23,15 @@ test('typing a hex colour commits it', async () => {
 });
 
 test.each([
-  ['ukraine', 'Ukraine'],
-  ['palestine', 'Palestine'],
-  ['cuba', 'Cuba'],
-])('selects the %s donor badge', async (variant, label) => {
+  ['Custom', 'custom'],
+  ['Ukraine', 'ukraine'],
+  ['Palestine', 'palestine'],
+])('selects the %s sable badge', async (label, variant) => {
   const onChange = vi.fn();
   render(SupporterBadgePicker, { value: supporterAppearance(), onChange });
 
+  expect(document.querySelectorAll('.badge-picker > .badge-options input')).toHaveLength(4);
+  expect(screen.getByRole('radio', { name: 'Gold' })).toBeChecked();
   await userEvent.click(screen.getByRole('radio', { name: label }));
 
   expect(onChange).toHaveBeenCalledWith({ variant });

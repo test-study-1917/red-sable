@@ -16,8 +16,8 @@ beforeEach(() => {
   vi.mocked(osType).mockReturnValue('android');
   vi.mocked(invoke).mockImplementation((command) => {
     if (command === 'plugin:app-icon|get_available_icons')
-      return Promise.resolve(['propeller', 'pride']);
-    if (command === 'plugin:app-icon|get_current_icon') return Promise.resolve('pride');
+      return Promise.resolve(['ukraine', 'palestine']);
+    if (command === 'plugin:app-icon|get_current_icon') return Promise.resolve('palestine');
     return Promise.resolve(undefined);
   });
 });
@@ -40,7 +40,7 @@ async function options(trigger: HTMLElement): Promise<HTMLElement[]> {
 
 test('reads the installed icon without changing it, then restores default with null', async () => {
   const trigger = await setup();
-  expect(trigger).toHaveTextContent('Pride');
+  expect(trigger).toHaveTextContent('Palestine');
   expect(invoke).toHaveBeenCalledTimes(2);
   const choices = await options(trigger);
   expect(choices.every((choice) => choice.querySelector('.select-item-image') !== null)).toBe(true);
@@ -63,15 +63,15 @@ test('keeps the confirmed icon on failure and allows retry', async () => {
   await vi.waitFor(() => {
     expect(screen.getByRole('alert')).toBeInTheDocument();
   });
-  expect(selectorTrigger()).toHaveTextContent('Pride');
+  expect(selectorTrigger()).toHaveTextContent('Palestine');
   vi.mocked(invoke).mockResolvedValueOnce(undefined);
   const retryChoices = await options(selectorTrigger());
   await user.click(retryChoices[1]);
   await vi.waitFor(() => {
-    expect(selectorTrigger()).toHaveTextContent('Propeller');
+    expect(selectorTrigger()).toHaveTextContent('Ukraine');
   });
   expect(invoke).toHaveBeenLastCalledWith('plugin:app-icon|set_icon', {
-    request: { icon: 'propeller' },
+    request: { icon: 'ukraine' },
   });
 });
 
@@ -88,10 +88,10 @@ test('disables choices during a native change', async () => {
   await user.click(choices[1]);
   await tick();
   expect(trigger).toBeDisabled();
-  expect(trigger).toHaveTextContent('Propeller');
+  expect(trigger).toHaveTextContent('Ukraine');
   complete();
   await tick();
-  expect(trigger).toHaveTextContent('Propeller');
+  expect(trigger).toHaveTextContent('Ukraine');
 });
 
 test.each(['web', 'linux', 'macos', 'windows'])(
@@ -116,14 +116,13 @@ test('hides the picker when native discovery fails', async () => {
 test('uses the current native icon on iOS', async () => {
   vi.mocked(osType).mockReturnValue('ios');
   const trigger = await setup();
-  expect(trigger).toHaveTextContent('Pride');
+  expect(trigger).toHaveTextContent('Palestine');
   expect(document.querySelector('.app-icons.android')).toBeNull();
 });
 
 test.each([
   ['ukraine', 'Ukraine'],
   ['palestine', 'Palestine'],
-  ['cuba', 'Cuba'],
 ])('selects the %s app icon', async (icon, label) => {
   vi.mocked(invoke).mockImplementation((command) =>
     Promise.resolve(command === 'plugin:app-icon|get_available_icons' ? [icon] : null)
@@ -143,10 +142,13 @@ test.each([
 test('shows Default for an unknown native icon without resetting it', async () => {
   vi.mocked(invoke).mockImplementation((command) =>
     Promise.resolve(
-      command === 'plugin:app-icon|get_available_icons' ? ['propeller', 'pride'] : 'old-icon'
+      command === 'plugin:app-icon|get_available_icons'
+        ? ['ukraine', 'palestine', 'old-icon']
+        : 'old-icon'
     )
   );
   const trigger = await setup();
   expect(trigger).toHaveTextContent('Default');
+  await options(trigger);
   expect(invoke).toHaveBeenCalledTimes(2);
 });

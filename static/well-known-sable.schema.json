@@ -390,11 +390,6 @@
           "type": "boolean",
           "default": true
         },
-        "showEasterEggs": {
-          "title": "Show :3 instead of 1k+ on huge counts",
-          "type": "boolean",
-          "default": true
-        },
         "showPingCounts": {
           "title": "Show counts on mentions",
           "type": "boolean",
@@ -776,22 +771,18 @@
           "default": true
         },
         "filterPronounsByLanguage": {
-          "title": "Match pronouns to interface language",
           "type": "boolean",
           "default": true
         },
         "showPronouns": {
-          "title": "Show pronouns",
           "type": "boolean",
           "default": true
         },
         "showPronounPills": {
-          "title": "Show pronoun pills",
           "type": "boolean",
           "default": true
         },
         "pronounPillLimit": {
-          "title": "Pronoun pills per message",
           "enum": [
             "1",
             "2",
@@ -801,7 +792,6 @@
           "default": "3"
         },
         "pronounPillLength": {
-          "title": "Pronoun pill length",
           "enum": [
             "12",
             "16",
@@ -1053,10 +1043,6 @@
           "title": "Blur emotes until hovered",
           "type": "boolean",
           "default": false
-        },
-        "loadingAnimal": {
-          "type": "string",
-          "default": ""
         },
         "mediaAutoLoad": {
           "title": "Load media automatically",
@@ -1455,11 +1441,6 @@
           "type": "boolean",
           "default": true
         },
-        "showEasterEggs": {
-          "title": "Show :3 instead of 1k+ on huge counts",
-          "type": "boolean",
-          "default": true
-        },
         "showPingCounts": {
           "title": "Show counts on mentions",
           "type": "boolean",
@@ -1841,22 +1822,18 @@
           "default": true
         },
         "filterPronounsByLanguage": {
-          "title": "Match pronouns to interface language",
           "type": "boolean",
           "default": true
         },
         "showPronouns": {
-          "title": "Show pronouns",
           "type": "boolean",
           "default": true
         },
         "showPronounPills": {
-          "title": "Show pronoun pills",
           "type": "boolean",
           "default": true
         },
         "pronounPillLimit": {
-          "title": "Pronoun pills per message",
           "enum": [
             "1",
             "2",
@@ -1866,7 +1843,6 @@
           "default": "3"
         },
         "pronounPillLength": {
-          "title": "Pronoun pill length",
           "enum": [
             "12",
             "16",
@@ -2118,10 +2094,6 @@
           "title": "Blur emotes until hovered",
           "type": "boolean",
           "default": false
-        },
-        "loadingAnimal": {
-          "type": "string",
-          "default": ""
         },
         "mediaAutoLoad": {
           "title": "Load media automatically",

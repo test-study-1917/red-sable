@@ -204,7 +204,7 @@ test('a root shows its reply count and latest reply instead of an open button', 
   expect(onOpenThread).toHaveBeenCalledWith('$a');
 });
 
-test('thread previews show the sender profile color and pronouns', async () => {
+test('thread previews show the sender profile color without pronouns', async () => {
   core.userProfile.mockResolvedValue({
     name_color_light: '#2f5a1f',
     name_color_dark: '#9fd07c',
@@ -221,7 +221,7 @@ test('thread previews show the sender profile color and pronouns', async () => {
     expect(core.userProfile).toHaveBeenCalledWith('@ana:example.org', false, {
       signal: expect.any(AbortSignal) as AbortSignal,
     });
-    expect(screen.getByText('they/them')).toBeInTheDocument();
+    expect(screen.queryByText('they/them')).toBeNull();
   });
   expect(document.querySelector('.message')?.getAttribute('style')).toContain(
     '--name-color-on-light: #2f5a1f'

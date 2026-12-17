@@ -8,37 +8,11 @@
   import SettingsRow from '#lib/ui/primitives/SettingsRow.svelte';
 
   import defaultIcon from '#lib/supporter/app-icons/default.png';
-  import propeller from '#lib/supporter/app-icons/propeller.png';
-  import agender from '#lib/supporter/app-icons/agender.svg';
-  import bisexual from '#lib/supporter/app-icons/bisexual.svg';
-  import trans from '#lib/supporter/app-icons/trans.png';
-  import transgradient from '#lib/supporter/app-icons/transgradient.svg';
-  import intersex from '#lib/supporter/app-icons/intersex.svg';
-  import lesbian from '#lib/supporter/app-icons/lesbian.svg';
-  import mlm from '#lib/supporter/app-icons/mlm.svg';
-  import pluraljourney from '#lib/supporter/app-icons/pluraljourneygradient.svg';
-  import pride from '#lib/supporter/app-icons/pride.svg';
   import ukraine from '#lib/supporter/app-icons/ukraine.svg';
   import palestine from '#lib/supporter/app-icons/palestine.svg';
-  import cuba from '#lib/supporter/app-icons/cuba.svg';
   import '#lib/ui/primitives/settings-row.css';
 
-  const previews: Record<string, string> = {
-    primary: defaultIcon,
-    propeller,
-    agender,
-    bisexual,
-    trans,
-    transgradient,
-    intersex,
-    lesbian,
-    mlm,
-    pluraljourney,
-    pride,
-    ukraine,
-    palestine,
-    cuba,
-  };
+  const previews: Record<string, string> = { primary: defaultIcon, ukraine, palestine };
   let icons = $state.raw<string[]>([]);
   let selected = $state('primary');
   let changing = $state(false);
@@ -50,9 +24,8 @@
     let cancelled = false;
     void loadAppIcons().then((loaded) => {
       if (cancelled || !loaded) return;
-      icons = loaded.available;
-      selected =
-        loaded.current && loaded.available.includes(loaded.current) ? loaded.current : 'primary';
+      icons = loaded.available.filter((icon) => Object.hasOwn(previews, icon));
+      selected = loaded.current && icons.includes(loaded.current) ? loaded.current : 'primary';
     });
     return () => {
       cancelled = true;

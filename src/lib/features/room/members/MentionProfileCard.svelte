@@ -187,34 +187,11 @@
   let activeExtra = $state<ProfileFieldView | null>(null);
   let color = $derived(currentProfile?.hero_color ?? senderColor(userId));
   let cosmetics = $derived(roomCosmetics?.for(userId) ?? null);
-  let pronouns = $derived(
-    cosmetics?.pronouns.length ? cosmetics.pronouns : (currentProfile?.pronouns ?? [])
-  );
   let localTime = $derived.by(() => {
     const timezone = currentProfile?.timezone;
     if (!timezone) return null;
     const time = formatNowInZone(timezone);
     return time === null ? null : { time, timezone };
-  });
-  let animalText = $derived.by(() => {
-    const animal = currentProfile?.animal;
-    if (!animal) return null;
-
-    let identity: string;
-    if (animal.is_animal && animal.has_animal) {
-      identity = i18n.t('timeline.animalBoth', { is: animal.is_animal, has: animal.has_animal });
-    } else if (animal.is_animal) {
-      identity = i18n.t('timeline.animalIs', { is: animal.is_animal });
-    } else if (animal.has_animal) {
-      identity = i18n.t('timeline.animalHas', { has: animal.has_animal });
-    } else {
-      return null;
-    }
-
-    const need = animal.animal_need ?? 'headpats';
-    if (!need) return `${identity}!`;
-
-    return i18n.t('timeline.animalNeed', { identity, need });
   });
   let extra = $derived(
     (currentProfile?.extra ?? []).filter((field) => field.key !== SUPPORTER_BADGE_FIELD)
@@ -269,7 +246,7 @@
   const profileActions = new MemberProfileActions(core);
   const profileSource = new MemberProfileSource(core);
   let ignored = $derived(relations.ignored);
-  let hasMeta = $derived(Boolean(localTime || animalText || roleTag || lastSeenText));
+  let hasMeta = $derived(Boolean(localTime || roleTag || lastSeenText));
 
   $effect(() => {
     relations.sync(userId, isSelf);
@@ -404,18 +381,11 @@
   }
 </script>
 
-{#snippet pronounRow()}
-  <MentionProfileBadges {userId} {displayName} {pronouns} profile={currentProfile} {isSelf} />
+{#snippet badgeRow()}
+  <MentionProfileBadges {userId} {displayName} profile={currentProfile} {isSelf} />
 {/snippet}
 {#snippet metaRow()}
-  <MentionProfileMeta
-    loading={profileLoading}
-    {lastSeenText}
-    {localTime}
-    {roleTag}
-    {elevated}
-    {animalText}
-  />
+  <MentionProfileMeta loading={profileLoading} {lastSeenText} {localTime} {roleTag} {elevated} />
 {/snippet}
 
 {#snippet developerItems()}
@@ -681,7 +651,7 @@
         roleColorOnDark(roleTag?.color))}
     meta={profileLoading || hasMeta ? metaRow : undefined}
     below={profileBelow}
-    pronouns={pronounRow}
+    badges={badgeRow}
     children={showFailure || currentProfile?.bio ? bioPanel : undefined}
     footer={extra.length > 0 ? miscData : undefined}
     headerAction={variant === 'popover' && canMessage ? messageAction : undefined}

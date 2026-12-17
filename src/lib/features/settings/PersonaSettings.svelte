@@ -24,7 +24,6 @@
     type PluralkitMember,
   } from '#lib/personas/pluralkit.js';
   import { filterPersonas, triggerLabel } from '#lib/personas/persona.js';
-  import { formatPronouns } from '#lib/personas/pronouns.js';
   import Alert from '#lib/ui/primitives/Alert.svelte';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
@@ -34,7 +33,6 @@
   import Spinner from '#lib/ui/primitives/Spinner.svelte';
   import SearchField from '#lib/ui/primitives/SearchField.svelte';
   import TextInput from '#lib/ui/primitives/TextInput.svelte';
-  import Switch from '#lib/ui/primitives/Switch.svelte';
   import '#lib/ui/primitives/settings-row.css';
 
   import PersonaEditor from './PersonaEditor.svelte';
@@ -55,7 +53,6 @@
 
   let systemInput = $state('');
   let token = $state('');
-  let pkExtractPronouns = $state(true);
   let importing = $state(false);
   let importNotice = $state<string | null>(null);
   let exportInput = $state<HTMLInputElement>();
@@ -181,7 +178,7 @@
     const imported = await importMembers(
       () => fetchPluralkitMembers(systemId, token.trim() || null),
       'personas.importFailed',
-      { extractPronouns: pkExtractPronouns }
+      { extractPronouns: false }
     );
     if (imported) token = '';
   }
@@ -192,7 +189,7 @@
     await importMembers(
       async () => parsePluralkitExport(await file.text()),
       'personas.importFileFailed',
-      { extractPronouns: pkExtractPronouns }
+      { extractPronouns: false }
     );
   }
 
@@ -286,9 +283,6 @@
                 />
                 <div class="persona-copy">
                   <span class="persona-name">{persona.display_name}</span>
-                  {#if persona.pronouns.length > 0}
-                    <span class="persona-meta">{formatPronouns(persona.pronouns)}</span>
-                  {/if}
                   {#if persona.triggers.length > 0}
                     <span class="persona-meta">
                       {persona.triggers.map(triggerLabel).join(' · ')}
@@ -387,12 +381,6 @@
         <span>{i18n.t('personas.importToken')}</span>
         <TextInput bind:value={token} type="password" autocomplete="off" />
         <small>{i18n.t('personas.importTokenHint')}</small>
-      </label>
-      <label class="field">
-        <div>
-          <span>{i18n.t('personas.importPronouns')}</span>
-          <Switch label={i18n.t('personas.importPronouns')} bind:checked={pkExtractPronouns} />
-        </div>
       </label>
       <div class="persona-actions">
         <Button
@@ -575,12 +563,5 @@
   .field small {
     color: var(--surface-var-on-container);
     font-size: var(--font-size-small);
-  }
-
-  .field div {
-    align-items: center;
-    display: flex;
-    flex-flow: row wrap;
-    justify-content: space-between;
   }
 </style>

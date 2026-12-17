@@ -478,7 +478,7 @@ async function showFromWorker(title: string, options: NotificationOptions): Prom
   await registration?.showNotification(title, options);
 }
 
-const fallbackIcon = (): string => faviconUrl() ?? '/favicon.png';
+const fallbackIcon = (): string => faviconUrl() ?? '/icons/logo-192x192.png';
 
 function failed(what: string): (error: unknown) => void {
   return (error) => {

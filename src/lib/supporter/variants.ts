@@ -4,61 +4,10 @@ import { SUPPORTER_BADGE_FIELD } from '#lib/profile/fields.js';
 import { isHexColor } from '#lib/ui/hex-color.js';
 import { inkFor, WHITE } from '#lib/ui/primitives/readable-color.js';
 
-export const SUPPORTER_VARIANTS = [
-  'gold',
-  'custom',
-  'paw',
-  'propeller',
-  'ghost',
-  'evil',
-  'agender',
-  'agendergradient',
-  'nonbinary',
-  'nonbinarygradient',
-  'genderfluid',
-  'genderfluidgradient',
-  'asexual',
-  'asexualgradient',
-  'aromantic',
-  'aromanticgradient',
-  'aroace',
-  'aroacegradient',
-  'graysexual',
-  'graysexualgradient',
-  'polysexual',
-  'polysexualgradient',
-  'omnisexual',
-  'omnisexualgradient',
-  'genderqueer',
-  'genderqueergradient',
-  'bigender',
-  'bigendergradient',
-  'demigender',
-  'demigendergradient',
-  'pluraljourney',
-  'pluraljourneygradient',
-  'bisexual',
-  'bisexualgradient',
-  'pansexual',
-  'pansexualgradient',
-  'trans',
-  'transgradient',
-  'intersex',
-  'intersexgradient',
-  'lesbian',
-  'lesbiangradient',
-  'mlm',
-  'mlmgradient',
-  'pride',
-  'pridegradient',
-  'ukraine',
-  'palestine',
-  'cuba',
-  'ceo',
-] as const;
+export const SUPPORTER_VARIANTS = ['gold', 'custom', 'ukraine', 'palestine'] as const;
 export type SupporterVariant = (typeof SUPPORTER_VARIANTS)[number];
-export function supportsSupporterColors(variant: SupporterVariant): boolean {
-  return variant === 'custom' || variant === 'paw';
+export function supportsSupporterColors(variant: SupporterVariant): variant is 'custom' {
+  return variant === 'custom';
 }
 
 export const SUPPORTER_SHAPES = ['none', 'circle', 'heart', 'square'] as const;

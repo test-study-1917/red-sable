@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
+  import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeftIcon';
+  import IconButton from '#lib/ui/primitives/IconButton.svelte';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
+  import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
   import { Tabs } from 'bits-ui';
   import BookmarkList from './BookmarkList.svelte';
@@ -36,6 +40,20 @@
   let tab = $derived(parseInboxTab(page.url.searchParams.get('tab')));
   let filter = $derived(parseFilter(page.url.searchParams.get('filter')));
 
+  let enteredFromApp = false;
+  afterNavigate(({ from, to, type }) => {
+    if (from?.url.pathname === to?.url.pathname) return;
+    enteredFromApp = Boolean(from?.route.id) && type !== 'popstate';
+  });
+
+  function back(): void {
+    if (enteredFromApp || page.state.tabBack) {
+      history.back();
+      return;
+    }
+    void goto(resolve(preferences.showHome ? '/(app)/home' : '/(app)/direct'), { replace: true });
+  }
+
   function selectTab(value: string): void {
     const url = new URL(page.url.href);
     url.searchParams.delete('tab');
@@ -54,6 +72,11 @@
 </script>
 
 <AppPageShell title={i18n.t('nav.inbox')} density="compact">
+  {#snippet leading()}
+    <IconButton label={i18n.t('common.back')} variant="ghost" onclick={back}>
+      <ArrowLeftIcon class="mirror-rtl" />
+    </IconButton>
+  {/snippet}
   <Tabs.Root bind:value={tab} onValueChange={selectTab} class="inbox">
     <Tabs.List class="inbox-tabs" aria-label={i18n.t('nav.inbox')}>
       <Tabs.Trigger value="notifications" class="inbox-tab">

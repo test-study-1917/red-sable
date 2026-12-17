@@ -48,21 +48,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test('saving writes pronouns to the same profile field as Settings', async () => {
+test('changing the display name leaves extended profile fields alone', async () => {
   const { profile, core, onNavigateHome } = controller();
   profile.setDisplayName('New');
-  profile.setPronouns('they/them, fr:iel');
 
   await profile.save();
 
-  expect(core.setProfileField).toHaveBeenCalledWith('io.fsky.nyx.pronouns', [
-    { summary: 'they/them', language: 'en' },
-    { summary: 'iel', language: 'fr' },
-  ]);
+  expect(core.setProfileField).not.toHaveBeenCalled();
   expect(onNavigateHome).toHaveBeenCalledOnce();
 });
 
-test('no pronouns typed leaves the field alone', async () => {
+test('saving an empty profile writes no extra fields', async () => {
   const { profile, core } = controller();
 
   await profile.save();
@@ -107,7 +103,6 @@ test('an existing profile fills the form and saving it untouched writes nothing'
   await profile.load();
 
   expect(profile.displayName).toBe('Existing');
-  expect(profile.pronouns).toBe('she/her');
   expect(profile.nameColor).toBe('#112233');
   expect(profile.status).toBe('around');
   expect(profile.shownAvatar).toBe('mxc://example.org/avatar');

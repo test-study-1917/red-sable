@@ -178,7 +178,7 @@ test('a per-message profile takes the sender position and names the account behi
   await tick();
 
   expect(document.querySelector('header .sender')?.textContent.trim()).toBe('Kris');
-  expect(document.querySelector('header .sender-identity-pronoun')?.textContent).toBe('they/them');
+  expect(document.querySelector('header .sender-identity-pronoun')).toBeNull();
 
   const via = document.querySelector('header .sender-identity-via');
   expect(via?.textContent).toContain('Alice');
@@ -201,7 +201,7 @@ test('without a persona the hover-only via keeps the account MXID', async () => 
   expect(via?.textContent).toContain('@alice:example.org');
 });
 
-test('shows every pronoun set from the sender account profile', async () => {
+test('ignores structured pronouns from the sender account profile', async () => {
   core.userProfile.mockResolvedValue({
     pronouns: [
       { summary: 'she/her', language: null },
@@ -212,127 +212,9 @@ test('shows every pronoun set from the sender account profile', async () => {
     props: { core, item: { item: item(false), collapsed: false } },
   });
   await vi.waitFor(() => {
-    expect(document.querySelectorAll('header .sender-identity-pronoun')).toHaveLength(2);
+    expect(core.userProfile).toHaveBeenCalled();
   });
-});
-
-test('lifts trailing pronouns out of the display name into a pill', async () => {
-  core.userProfile.mockResolvedValue({ pronouns: [] });
-  render(TimelineItemHarness, {
-    props: {
-      core,
-      item: { item: { ...item(false), sender_name: 'sugary (she/it)' }, collapsed: false },
-    },
-  });
-  await vi.waitFor(() => {
-    const name = document.querySelector('header .sender-identity-name');
-    expect(name?.textContent).toBe('sugary');
-    const pills = document.querySelectorAll('header .sender-identity-pronoun');
-    expect(pills).toHaveLength(1);
-    expect(pills[0].textContent).toBe('she/it');
-  });
-});
-
-test('adds the display name pronouns after the structured sets', async () => {
-  core.userProfile.mockResolvedValue({
-    pronouns: [{ summary: 'they/them', language: null }],
-  });
-  render(TimelineItemHarness, {
-    props: {
-      core,
-      item: { item: { ...item(false), sender_name: 'sugary (she/it)' }, collapsed: false },
-    },
-  });
-  await vi.waitFor(() => {
-    const name = document.querySelector('header .sender-identity-name');
-    expect(name?.textContent).toBe('sugary');
-    const pills = document.querySelectorAll('header .sender-identity-pronoun');
-    expect([...pills].map((pill) => pill.textContent)).toEqual(['they/them', 'she/it']);
-  });
-});
-
-test.each(['showPronouns', 'showPronounPills'] as const)(
-  'keeps the display name suffix when %s is disabled',
-  async (preference) => {
-    setPreference(preference, false);
-    core.userProfile.mockResolvedValue({
-      pronouns: [{ summary: 'they/them', language: null }],
-    });
-    render(TimelineItemHarness, {
-      props: {
-        core,
-        item: { item: { ...item(false), sender_name: 'sugary (she/it)' }, collapsed: false },
-      },
-    });
-    await tick();
-    expect(document.querySelector('header .sender-identity-name')?.textContent).toBe(
-      'sugary (she/it)'
-    );
-    expect(document.querySelectorAll('header .sender-identity-pronoun')).toHaveLength(0);
-    setPreference(preference, true);
-    await vi.waitFor(() => {
-      expect(document.querySelector('header .sender-identity-name')?.textContent).toBe('sugary');
-      expect(document.querySelectorAll('header .sender-identity-pronoun')).toHaveLength(2);
-    });
-  }
-);
-
-test('shows only the sets tagged with the reader language', async () => {
-  core.userProfile.mockResolvedValue({
-    pronouns: [
-      { summary: 'she/her', language: 'en' },
-      { summary: 'elle', language: 'fr' },
-    ],
-  });
-  render(TimelineItemHarness, {
-    props: { core, item: { item: item(false), collapsed: false } },
-  });
-  await vi.waitFor(() => {
-    const pills = document.querySelectorAll('header .sender-identity-pronoun');
-    expect(pills).toHaveLength(1);
-    expect(pills[0].textContent).toBe('she/her');
-  });
-});
-
-test('shows every set once the language filter is switched off', async () => {
-  setPreference('filterPronounsByLanguage', false);
-  core.userProfile.mockResolvedValue({
-    pronouns: [
-      { summary: 'she/her', language: 'en' },
-      { summary: 'elle', language: 'fr' },
-    ],
-  });
-  render(TimelineItemHarness, {
-    props: { core, item: { item: item(false), collapsed: false } },
-  });
-  await vi.waitFor(() => {
-    expect(document.querySelectorAll('header .sender-identity-pronoun')).toHaveLength(2);
-  });
-  setPreference('filterPronounsByLanguage', true);
-  await vi.waitFor(() => {
-    expect(document.querySelectorAll('header .sender-identity-pronoun')).toHaveLength(1);
-  });
-});
-
-test('caps the pills at three and counts the rest', async () => {
-  core.userProfile.mockResolvedValue({
-    pronouns: [
-      { summary: 'she/her', language: 'en' },
-      { summary: 'they/them', language: 'en' },
-      { summary: 'he/him', language: 'en' },
-      { summary: 'it/its', language: 'en' },
-    ],
-  });
-  render(TimelineItemHarness, {
-    props: { core, item: { item: item(false), collapsed: false } },
-  });
-  await vi.waitFor(() => {
-    const pills = document.querySelectorAll('header .sender-identity-pronoun');
-    expect(pills).toHaveLength(4);
-    expect(pills[3].textContent).toBe('+1');
-  });
-  await userEvent.hover(document.querySelectorAll('header .sender-identity-pronoun')[3]);
-  expect(await screen.findByText('it/its (en)')).toBeInTheDocument();
+  expect(document.querySelector('header .sender-identity-pronoun')).toBeNull();
 });
 
 test('shows the live member name over the one captured on the item', async () => {
@@ -365,7 +247,7 @@ test('shows the live member name over the one captured on the item', async () =>
   expect(document.body.textContent).not.toContain('Old Alice');
 });
 
-test('preserves cleared room names and avatars', async () => {
+test('preserves cleared room names and avatars', () => {
   core.userProfile.mockResolvedValue({
     display_name: 'Old Alice',
     pronouns: [{ summary: 'they/them', language: null }],
@@ -394,11 +276,6 @@ test('preserves cleared room names and avatars', async () => {
         })),
       },
     },
-  });
-  await vi.waitFor(() => {
-    expect(document.querySelector('header .sender-identity-pronoun')).toHaveTextContent(
-      'they/them'
-    );
   });
 
   expect(document.querySelector('header .sender-identity-name')).toHaveTextContent(
@@ -532,11 +409,9 @@ test.each([
       supporter_awards: null,
       legacy_fields: [],
     });
-    await vi.waitFor(() => {
-      expect(document.querySelector('header .sender-identity-pronoun')).toHaveTextContent(
-        'they/them'
-      );
-    });
+    await request.promise;
+    await tick();
+    expect(document.querySelector('header .sender-identity-pronoun')).toBeNull();
     expect(document.querySelector('.member-identity-row .sender-identity-pronoun')).toBeNull();
     expect(document.querySelector('header .sender-identity-name')).toHaveTextContent(expectedName);
     expect(document.querySelector('.member-name')).toHaveTextContent(expectedName);

@@ -20,7 +20,6 @@
     supporterColor,
     supportsSupporterColors,
     type SupporterAppearance,
-    type SupporterVariant,
   } from './variants.js';
 
   type Props = Partial<SupporterAppearance> & {
@@ -56,103 +55,23 @@
     }
     return shortened;
   });
-  const palettes: Record<SupporterVariant, [string, string]> = {
+  const palettes = {
     gold: ['var(--supporter-gold)', 'var(--supporter-gold)'],
-    custom: ['var(--supporter-gold)', 'var(--supporter-gold)'],
-    paw: ['var(--supporter-purple)', 'var(--supporter-purple)'],
-    propeller: ['var(--supporter-yellow)', 'var(--supporter-red)'],
-    ghost: ['var(--supporter-white)', 'var(--supporter-silver)'],
-    evil: ['var(--supporter-red)', 'var(--supporter-evil)'],
-    agender: ['var(--supporter-agender-green)', 'var(--supporter-agender-gray)'],
-    agendergradient: ['var(--supporter-agender-green)', 'var(--supporter-agender-gray)'],
-    nonbinary: ['var(--supporter-nonbinary-yellow)', 'var(--supporter-nonbinary-purple)'],
-    nonbinarygradient: ['var(--supporter-nonbinary-yellow)', 'var(--supporter-nonbinary-purple)'],
-    genderfluid: ['var(--supporter-genderfluid-pink)', 'var(--supporter-genderfluid-blue)'],
-    genderfluidgradient: ['var(--supporter-genderfluid-pink)', 'var(--supporter-genderfluid-blue)'],
-    asexual: ['var(--supporter-asexual-black)', 'var(--supporter-asexual-purple)'],
-    asexualgradient: ['var(--supporter-asexual-black)', 'var(--supporter-asexual-purple)'],
-    aromantic: ['var(--supporter-aromantic-green)', 'var(--supporter-aromantic-gray)'],
-    aromanticgradient: ['var(--supporter-aromantic-green)', 'var(--supporter-aromantic-gray)'],
-    aroace: ['var(--supporter-aroace-orange)', 'var(--supporter-aroace-navy)'],
-    aroacegradient: ['var(--supporter-aroace-orange)', 'var(--supporter-aroace-navy)'],
-    graysexual: ['var(--supporter-graysexual-purple)', 'var(--supporter-graysexual-gray)'],
-    graysexualgradient: ['var(--supporter-graysexual-purple)', 'var(--supporter-graysexual-gray)'],
-    polysexual: ['var(--supporter-polysexual-pink)', 'var(--supporter-polysexual-blue)'],
-    polysexualgradient: ['var(--supporter-polysexual-pink)', 'var(--supporter-polysexual-blue)'],
-    omnisexual: [
-      'var(--supporter-omnisexual-light-pink)',
-      'var(--supporter-omnisexual-light-blue)',
-    ],
-    omnisexualgradient: [
-      'var(--supporter-omnisexual-light-pink)',
-      'var(--supporter-omnisexual-light-blue)',
-    ],
-    genderqueer: ['var(--supporter-genderqueer-purple)', 'var(--supporter-genderqueer-green)'],
-    genderqueergradient: [
-      'var(--supporter-genderqueer-purple)',
-      'var(--supporter-genderqueer-green)',
-    ],
-    bigender: ['var(--supporter-bigender-pink)', 'var(--supporter-bigender-blue)'],
-    bigendergradient: ['var(--supporter-bigender-pink)', 'var(--supporter-bigender-blue)'],
-    demigender: ['var(--supporter-demigender-gray)', 'var(--supporter-demigender-yellow)'],
-    demigendergradient: ['var(--supporter-demigender-gray)', 'var(--supporter-demigender-yellow)'],
-    pluraljourney: ['var(--supporter-pluraljourney-purple)', 'var(--supporter-black)'],
-    pluraljourneygradient: ['var(--supporter-pluraljourney-purple)', 'var(--supporter-black)'],
-    bisexual: ['var(--supporter-bisexual-pink)', 'var(--supporter-bisexual-blue)'],
-    bisexualgradient: ['var(--supporter-bisexual-pink)', 'var(--supporter-bisexual-blue)'],
-    pansexual: ['var(--supporter-pansexual-pink)', 'var(--supporter-pansexual-blue)'],
-    pansexualgradient: ['var(--supporter-pansexual-pink)', 'var(--supporter-pansexual-blue)'],
-    trans: ['var(--supporter-trans-blue)', 'var(--supporter-trans-pink)'],
-    transgradient: ['var(--supporter-trans-blue)', 'var(--supporter-trans-pink)'],
-    intersex: ['var(--supporter-intersex-yellow)', 'var(--supporter-intersex-purple)'],
-    intersexgradient: ['var(--supporter-intersex-yellow)', 'var(--supporter-intersex-purple)'],
-    lesbian: ['var(--supporter-lesbian-dark-orange)', 'var(--supporter-lesbian-dark-magenta)'],
-    lesbiangradient: [
-      'var(--supporter-lesbian-dark-orange)',
-      'var(--supporter-lesbian-dark-magenta)',
-    ],
-    mlm: ['var(--supporter-mlm-green)', 'var(--supporter-mlm-indigo)'],
-    mlmgradient: ['var(--supporter-mlm-green)', 'var(--supporter-mlm-indigo)'],
-    pride: ['var(--supporter-rainbow-red)', 'var(--supporter-rainbow-violet)'],
-    pridegradient: ['var(--supporter-rainbow-red)', 'var(--supporter-rainbow-violet)'],
     ukraine: ['var(--supporter-ukraine-blue)', 'var(--supporter-ukraine-yellow)'],
     palestine: ['var(--supporter-palestine-red)', 'var(--supporter-palestine-green)'],
-    cuba: ['var(--supporter-cuba-blue)', 'var(--supporter-cuba-red)'],
-    ceo: ['var(--supporter-gold)', 'var(--supporter-gold)'],
   };
   let customStyle = $derived.by(() => {
     const [start, end] = supportsSupporterColors(variant)
       ? isSupporterColors(colors)
         ? [supporterColor(colors[0]), supporterColor(colors.at(-1))]
         : [supporterColor(color), supporterColor(color)]
-      : (palettes[variant] ?? palettes.gold);
+      : palettes[variant];
     const ground = cardColor;
-    const button = customCardColors
-      ? buttonColor
-      : variant === 'pride' || variant === 'pridegradient'
-        ? end
-        : start;
+    const button = customCardColors ? buttonColor : start;
     const ink =
       customCardColors || supportsSupporterColors(variant)
         ? supporterButtonText(button)
-        : [
-              'bisexual',
-              'bisexualgradient',
-              'asexual',
-              'asexualgradient',
-              'graysexual',
-              'graysexualgradient',
-              'demigender',
-              'demigendergradient',
-              'lesbian',
-              'lesbiangradient',
-              'mlm',
-              'mlmgradient',
-              'pride',
-              'pridegradient',
-              'ukraine',
-              'cuba',
-            ].includes(variant)
+        : variant === 'ukraine'
           ? 'var(--supporter-white)'
           : variant === 'palestine'
             ? 'var(--supporter-black)'

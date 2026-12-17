@@ -75,7 +75,7 @@
   width: var(--control-height-large);
 
   .unread-badge {
-    inset-inline-end: 0.125rem;
+    inset-inline-start: 0;
     position: absolute;
     top: 0.125rem;
   }
