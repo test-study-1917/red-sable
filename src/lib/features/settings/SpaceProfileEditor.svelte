@@ -2,17 +2,10 @@
   import { roomPermissionsFor } from '#lib/rooms/room-permissions.svelte.js';
   import { onDestroy, untrack } from 'svelte';
 
-  import type {
-    FieldEdit,
-    PronounView,
-    ProfileView,
-    RoomPowerLevelsView,
-  } from '#src/generated/protocol';
+  import type { FieldEdit, ProfileView, RoomPowerLevelsView } from '#src/generated/protocol';
   import { useCoreClient } from '#lib/core/context.js';
   import { setMemberLook } from '#lib/core/api/members.js';
-  import { COSMETIC_EVENT_TYPES, pronounSets } from '#lib/features/composer/slash-commands.js';
   import { MAX_DISPLAY_NAME_LENGTH } from '#lib/profile/fields.js';
-  import { MAX_PRONOUN_INPUT } from '#lib/profile/pronouns.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { nativeFilePicker } from '#lib/platform/native-file-picker.js';
   import MentionProfileCard from '#lib/features/room/members/MentionProfileCard.svelte';
@@ -23,7 +16,6 @@
   import Button from '#lib/ui/primitives/Button.svelte';
   import ProfileCard from '#lib/ui/primitives/ProfileCard.svelte';
   import TextInput from '#lib/ui/primitives/TextInput.svelte';
-  import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import TimelineItem from '#lib/features/room/timeline/TimelineItem.svelte';
   import { previewMessage } from '#lib/features/room/timeline/preview-message.js';
   import { requestCrop } from '#lib/ui/image-crop/crop-request.svelte.js';
@@ -42,7 +34,6 @@
 
   interface Draft {
     name: string;
-    pronouns: string;
     light: string;
     dark: string;
     avatar: string | null;
@@ -53,7 +44,7 @@
   const roomPermissions = roomPermissionsFor(core);
   const roomList = useRoomList();
 
-  const blank: Draft = { name: '', pronouns: '', light: '', dark: '', avatar: null };
+  const blank: Draft = { name: '', light: '', dark: '', avatar: null };
   let draft = $state<Draft>({ ...blank });
   let base = $state.raw<Draft>({ ...blank });
   let avatarFile = $state<File | null>(null);
@@ -69,29 +60,15 @@
   let space = $derived(roomList.byId(spaceId));
   let ownLevel = $derived(permissions?.own_power_level ?? 0);
   let canSetColor = $derived(canSendState(levels, ownLevel, 'm.room.member'));
-  let canSetPronouns = $derived(canSendState(levels, ownLevel, COSMETIC_EVENT_TYPES.pronoun));
   let dirty = $derived(
     avatarFile !== null || JSON.stringify($state.snapshot(draft)) !== JSON.stringify(base)
   );
   let profileName = $derived(profile.display_name);
   let shownAvatar = $derived(avatarPreview ?? draft.avatar ?? profile.avatar_url);
-  let pronounViews = $derived<PronounView[]>(
-    draft.pronouns
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter((entry) => entry !== '')
-      .map((entry) => {
-        const [first = '', second] = entry.split(':');
-        return second === undefined
-          ? { summary: entry, language: null }
-          : { summary: second.trim(), language: first.trim() || null };
-      })
-  );
   let previewProfile = $derived<ProfileView>({
     ...profile,
     display_name: draft.name.trim() || profile.display_name,
     avatar_url: shownAvatar,
-    pronouns: pronounViews.length ? pronounViews : profile.pronouns,
     name_color_light: draft.light || profile.name_color_light,
     name_color_dark: draft.dark || profile.name_color_dark,
   });
@@ -100,7 +77,7 @@
   const previewCosmetics = $derived<SenderCosmetics>({
     colorOnLight: previewProfile.name_color_light,
     colorOnDark: previewProfile.name_color_dark,
-    pronouns: previewProfile.pronouns,
+    pronouns: [],
   });
 
   const previewItem = $derived(
@@ -144,9 +121,6 @@
       levels = nextLevels;
       const next: Draft = {
         name: look.display_name === profile.display_name ? '' : (look.display_name ?? ''),
-        pronouns: look.pronouns
-          .map((set) => `${set.language ? `${set.language}:` : ''}${set.summary}`)
-          .join(', '),
         light: look.color_on_light ?? '',
         dark: look.color_on_dark ?? '',
         avatar: look.avatar_url === profile.avatar_url ? null : look.avatar_url,
@@ -189,13 +163,6 @@
             color_on_light: field(hexColorOrEmpty(draft.light)),
             color_on_dark: field(hexColorOrEmpty(draft.dark)),
           }),
-        });
-      }
-      if (draft.pronouns !== base.pronouns) {
-        await core.rpc.members.setPronouns({
-          room_id: spaceId,
-          pronouns: pronounSets(draft.pronouns),
-          in_parent_space: false,
         });
       }
       draft = { ...draft, avatar };
@@ -310,36 +277,6 @@
               />
             </div>
           {/snippet}
-          {#snippet pronouns()}
-            <div class="caption-field">
-              <label class="caption" for="space-pronouns">{i18n.t('settings.pronouns')}</label>
-              {#if canSetPronouns}
-                <TextInput
-                  id="space-pronouns"
-                  class="inline-edit hero-pronouns"
-                  bind:value={draft.pronouns}
-                  disabled={loading}
-                  placeholder={i18n.t('room.cosmeticsPronounsPlaceholder')}
-                  maxlength={MAX_PRONOUN_INPUT}
-                />
-              {:else}
-                <Tooltip label={i18n.t('room.cosmeticsNotAllowed')}>
-                  {#snippet trigger({ props })}
-                    <span {...props} class="pronouns-tooltip-trigger">
-                      <TextInput
-                        id="space-pronouns"
-                        class="inline-edit hero-pronouns"
-                        bind:value={draft.pronouns}
-                        disabled
-                        placeholder={i18n.t('room.cosmeticsPronounsPlaceholder')}
-                        maxlength={MAX_PRONOUN_INPUT}
-                      />
-                    </span>
-                  {/snippet}
-                </Tooltip>
-              {/if}
-            </div>
-          {/snippet}
           {#snippet actions()}
             <label class="file-button btn btn-secondary btn-small">
               <input
@@ -418,11 +355,6 @@
 {/if}
 
 <style>
-  .pronouns-tooltip-trigger {
-    display: block;
-    width: 100%;
-  }
-
   .preview-panel {
     display: flex;
     flex-direction: column;

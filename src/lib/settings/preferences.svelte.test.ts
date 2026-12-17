@@ -17,10 +17,6 @@ test.each([
   expect(sanitize({ mediaAutoLoad: stored }, preferences).mediaAutoLoad).toBe(expected);
 });
 
-test('keeps the cached loading animal', () => {
-  expect(sanitize({ loadingAnimal: 'otter' }, preferences).loadingAnimal).toBe('otter');
-});
-
 test('keeps quick CSS', () => {
   expect(sanitize({ quickCss: '.btn { color: red; }' }, preferences).quickCss).toBe(
     '.btn { color: red; }'

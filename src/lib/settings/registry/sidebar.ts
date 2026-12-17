@@ -9,7 +9,6 @@ import ImageIcon from 'phosphor-svelte/lib/ImageIcon';
 import MegaphoneIcon from 'phosphor-svelte/lib/MegaphoneIcon';
 import PaletteIcon from 'phosphor-svelte/lib/PaletteIcon';
 import SidebarSimpleIcon from 'phosphor-svelte/lib/SidebarSimpleIcon';
-import SmileyIcon from 'phosphor-svelte/lib/SmileyIcon';
 import SquaresFourIcon from 'phosphor-svelte/lib/SquaresFourIcon';
 import ThreadIcon from 'phosphor-svelte/lib/ScribbleLoopIcon';
 import TreeStructureIcon from 'phosphor-svelte/lib/TreeStructureIcon';
@@ -164,13 +163,6 @@ export const sidebarCategory: SettingsCategory = {
       section: 'unread-badges',
       icon: ChatsCircleIcon,
       name: 'settings.badgeCountDMsOnly',
-      type: 'boolean',
-    },
-    {
-      key: 'showEasterEggs',
-      section: 'unread-badges',
-      icon: SmileyIcon,
-      name: 'settings.showEasterEggs',
       type: 'boolean',
     },
     {

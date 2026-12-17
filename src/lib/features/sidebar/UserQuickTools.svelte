@@ -10,6 +10,7 @@
   } from '#lib/features/settings/settings-navigation.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { paletteState } from '#lib/ui/shortcuts/palette-state.svelte.js';
+  import UnreadBadge from '#lib/ui/primitives/UnreadBadge.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import BellIcon from 'phosphor-svelte/lib/BellIcon';
   import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
@@ -35,7 +36,6 @@
   let unreadRoomActivity = $derived(
     inboxCounts?.room_messages || (preferences.inboxRoomEvents && inboxCounts?.room_events)
   );
-  let showInboxDot = $derived(inboxCounts?.direct || unreadRoomActivity);
   $effect(() => {
     inboxCounts = null;
     if (!core.session) return;
@@ -132,11 +132,11 @@
 </script>
 
 {#snippet inboxBadge(label: string)}
-  {#if label === 'nav.inbox' && (inboxTotal > 0 || showInboxDot)}
-    <span class="inbox-badge" aria-hidden="true">
-      {#if inboxTotal > 0}<span class="inbox-count">{inboxTotal}</span>{/if}
-      {#if showInboxDot}<span class="inbox-dot"></span>{/if}
-    </span>
+  {#if label === 'nav.inbox' && inboxTotal > 0}
+    <UnreadBadge
+      counts={{ unread: inboxTotal, notifying: inboxTotal, highlight: 0 }}
+      aria-hidden="true"
+    />
   {/if}
 {/snippet}
 
@@ -264,39 +264,6 @@
 {/if}
 
 <style>
-  .inbox-badge {
-    align-items: center;
-    display: flex;
-    gap: var(--space-100);
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    pointer-events: none;
-    position: absolute;
-    z-index: 2;
-  }
-
-  .inbox-count,
-  .inbox-dot {
-    background: var(--crit-main);
-    border-radius: var(--radii-pill);
-    box-shadow: 0 0 0 2px var(--surface-container);
-  }
-
-  .inbox-count {
-    color: var(--crit-on-main);
-    font-size: var(--font-size-small);
-    font-variant-numeric: tabular-nums;
-    font-weight: var(--font-weight-medium);
-    line-height: 1.1rem;
-    padding-inline: var(--space-100);
-    white-space: nowrap;
-  }
-
-  .inbox-dot {
-    block-size: 0.5rem;
-    inline-size: 0.5rem;
-  }
-
   .quick-tool {
     position: relative;
   }

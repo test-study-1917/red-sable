@@ -185,18 +185,8 @@ targets:
       properties:
         # APP-ICON ALIASES START
         TauriAppIconAliases:
-          propeller: AppIconPropeller
-          agender: AppIconAgender
-          bisexual: AppIconBisexual
-          trans: AppIconTrans
-          transgradient: AppIconTransgradient
-          intersex: AppIconIntersex
-          lesbian: AppIconLesbian
-          mlm: AppIconMlm
-          pride: AppIconPride
           ukraine: AppIconUkraine
           palestine: AppIconPalestine
-          cuba: AppIconCuba
         # APP-ICON ALIASES END
         LSRequiresIPhoneOS: true
         # Native animations only; WKWebView has a separate frame-rate cap.
@@ -279,7 +269,7 @@ targets:
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconPropeller AppIconAgender AppIconBisexual AppIconTrans AppIconTransgradient AppIconIntersex AppIconLesbian AppIconMlm AppIconPride AppIconUkraine AppIconPalestine AppIconCuba
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconUkraine AppIconPalestine
       groups: [app]
     dependencies:
       - target: SableNotificationService

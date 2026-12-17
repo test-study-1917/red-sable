@@ -1,8 +1,6 @@
 <script lang="ts">
   import type { SearchHitView } from '#src/generated/protocol';
 
-  import { splitDisplayNamePronouns, withDisplayNamePronouns } from '#lib/personas/pronouns.js';
-  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { formatFullTimestamp, formatMessageTimestamp } from '#lib/ui/date-time.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
@@ -28,11 +26,6 @@
   let sender = $derived(senders.identity(hit.sender));
   let profile = $derived(senders.profile(hit.sender));
   let name = $derived(sender.displayName);
-  let parsedName = $derived(
-    preferences.showPronouns && preferences.showPronounPills
-      ? splitDisplayNamePronouns(name)
-      : { name, pronouns: [] }
-  );
 </script>
 
 <span class="hit-fallback">
@@ -40,11 +33,8 @@
   <span class="hit-text">
     <span class="hit-meta">
       <SenderName
-        displayName={parsedName.name}
+        displayName={name}
         colors={senderDisplayColors(hit.sender, profile, null, hit.sender === userId)}
-        pronouns={preferences.showPronouns && preferences.showPronounPills
-          ? withDisplayNamePronouns(profile?.pronouns ?? [], parsedName.pronouns)
-          : []}
       />
       <Tooltip label={fullTimestamp}>
         {#snippet trigger({ props })}

@@ -23,9 +23,9 @@ test.each(['ios', 'android'] as const)('lists the icons on %s', async (platform)
   vi.mocked(isTauri).mockReturnValue(true);
   vi.mocked(osType).mockReturnValue(platform);
   vi.mocked(invoke).mockImplementation((command) =>
-    Promise.resolve(command === 'plugin:app-icon|get_available_icons' ? ['pride'] : 'pride')
+    Promise.resolve(command === 'plugin:app-icon|get_available_icons' ? ['palestine'] : 'palestine')
   );
-  expect(await loadAppIcons()).toEqual({ available: ['pride'], current: 'pride' });
+  expect(await loadAppIcons()).toEqual({ available: ['palestine'], current: 'palestine' });
 });
 
 test('a missing plugin hides the picker', async () => {

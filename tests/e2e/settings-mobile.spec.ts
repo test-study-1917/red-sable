@@ -42,10 +42,10 @@ test('mobile: the page title opens a sheet that jumps to a section', async ({
 
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: 'On this page: Timeline' });
-  await sheet.getByRole('button', { name: 'Members & pronouns' }).click();
+  await sheet.getByRole('button', { name: 'Members' }).click();
 
   await expect(sheet).toBeHidden();
-  const heading = page.getByRole('heading', { name: 'Members & pronouns' });
+  const heading = page.getByRole('heading', { name: 'Members' });
   await expect(heading).toBeInViewport();
   const scroller = page.locator('.settings-scroll');
   expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);

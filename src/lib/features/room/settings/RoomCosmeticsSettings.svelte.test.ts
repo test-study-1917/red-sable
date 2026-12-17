@@ -16,7 +16,6 @@ vi.mock('#lib/i18n.js', () => import('#lib/test-support/i18n.js'));
 import { core as baseCore } from '#lib/core/__mocks__/context.js';
 
 import { MAX_DISPLAY_NAME_LENGTH } from '#lib/profile/fields.js';
-import { MAX_PRONOUN_INPUT } from '#lib/profile/pronouns.js';
 
 import RoomCosmeticsSettings from './RoomCosmeticsSettings.svelte';
 
@@ -120,7 +119,7 @@ test('reset writes the member event once and drops the colours with it', async (
   });
 });
 
-test('the room nickname and pronouns share the profile editor limits', async () => {
+test('the room nickname keeps the profile limit without a pronoun field', async () => {
   core.userProfile.mockResolvedValue({ display_name: 'Me', avatar_url: null });
   render(RoomCosmeticsSettings, { room, permissions: null, levels: null });
 
@@ -128,10 +127,7 @@ test('the room nickname and pronouns share the profile editor limits', async () 
     'maxlength',
     String(MAX_DISPLAY_NAME_LENGTH)
   );
-  expect(screen.getByRole('textbox', { name: 'room.cosmeticsPronouns' })).toHaveAttribute(
-    'maxlength',
-    String(MAX_PRONOUN_INPUT)
-  );
+  expect(screen.queryByRole('textbox', { name: 'room.cosmeticsPronouns' })).toBeNull();
 });
 
 test('a picture chosen for the room is saved as its chat background', async () => {

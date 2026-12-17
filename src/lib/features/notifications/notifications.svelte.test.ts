@@ -655,7 +655,7 @@ test('a first sweep retires every read room in one call', () => {
 });
 
 test.each([
-  [null, '/favicon.png'],
+  [null, '/icons/logo-192x192.png'],
   ['https://cdn.example/icon.png', 'https://cdn.example/icon.png'],
 ])('a message without an avatar shows the %s favicon as its icon', async (configured, icon) => {
   const show = vi.fn();

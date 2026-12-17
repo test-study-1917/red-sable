@@ -164,7 +164,6 @@
         <ProfileCard
           {userId}
           displayName={profile.displayName}
-          pronouns={profile.pronouns}
           nameColor={profile.nameColor}
           status={profile.status}
           bannerPreview={profile.shownBanner}
@@ -173,9 +172,6 @@
           error={index === activeIndex ? profile.error : null}
           onDisplayName={(value: string) => {
             profile.setDisplayName(value);
-          }}
-          onPronouns={(value: string) => {
-            profile.setPronouns(value);
           }}
           onNameColor={(value: string) => {
             profile.setNameColor(value);

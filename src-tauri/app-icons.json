@@ -16,51 +16,6 @@
   },
   "icons": [
     {
-      "id": "propeller",
-      "source": "icons/app-icons/propeller.png",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "agender",
-      "source": "icons/app-icons/agender.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "bisexual",
-      "source": "icons/app-icons/bisexual.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "trans",
-      "source": "icons/app-icons/trans.png",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "transgradient",
-      "source": "icons/app-icons/trans-gradient.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "intersex",
-      "source": "icons/app-icons/intersex.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "lesbian",
-      "source": "icons/app-icons/lesbian.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "mlm",
-      "source": "icons/app-icons/mlm.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "pride",
-      "source": "icons/app-icons/pride.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
       "id": "ukraine",
       "source": "icons/app-icons/ukraine.svg",
       "backgroundColor": "#1A1C28"
@@ -68,11 +23,6 @@
     {
       "id": "palestine",
       "source": "icons/app-icons/palestine.svg",
-      "backgroundColor": "#1A1C28"
-    },
-    {
-      "id": "cuba",
-      "source": "icons/app-icons/cuba.svg",
       "backgroundColor": "#1A1C28"
     }
   ]

@@ -6,7 +6,7 @@ Features:
 - Push without Google Play Services, through UnifiedPush
 - Voice and video calls over MatrixRTC
 - Spaces, threads and forum rooms, with threads in a side panel
-- Personas: a different name, avatar and pronouns per message, with PluralKit-style commands
+- Personas: a different name and avatar per message, with PluralKit-style commands
 - Customisable app icons, themes, and a configurable GIF provider
 - Make your own theme in the theme creator
 - Polls and location sharing
