@@ -422,7 +422,7 @@ fn state_value(event: RawAnySyncOrStrippedState) -> Option<Value> {
     }
 }
 
-async fn cached_state(room: &Room, kind: &str) -> Vec<Value> {
+pub(super) async fn cached_state(room: &Room, kind: &str) -> Vec<Value> {
     room.get_state_events(kind.into())
         .await
         .unwrap_or_default()
@@ -475,8 +475,8 @@ async fn withdraw_closed(room: &Room, watched: &mut WatchedRoom) {
         {
             continue;
         }
-        let stable = invite.event["content"].get("sticky_key").is_some();
-        let content = serde_json::json!({if stable { "sticky_key" } else { "msc4354_sticky_key" }: invite.slot});
+        let content =
+            serde_json::json!({"msc4354_sticky_key": invite.slot, "sticky_key": invite.slot});
         let duration = invite
             .event
             .get("sticky")

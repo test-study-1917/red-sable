@@ -34,6 +34,7 @@ test('every failure has its own message', () => {
       'e2ee-unsupported',
       'e2ee-failed',
       'local-network-blocked',
+      'not-allowed',
       'setup-failed',
     ] as const
   ).map(callFailureKey);
