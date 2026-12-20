@@ -274,15 +274,15 @@ mod tests {
             .register_media(uri.to_string(), 0, 0, None)
             .await
             .unwrap();
-        let served = core
+        let response = core
             .served_media(&registered.handle)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(served.bytes, image);
-        assert_eq!(served.headers[0].1, "image/gif");
+        assert_eq!(response.bytes, image);
+        assert_eq!(response.headers[0].1, "image/gif");
         assert!(
-            served
+            response
                 .headers
                 .contains(&("cache-control", "no-store".to_owned()))
         );
@@ -304,11 +304,11 @@ mod tests {
                 .is_none()
         );
         assert_eq!(first.state().served_media.lock().retained, 0);
-        assert!(
-            core.register_media("https://example.org/image".into(), 0, 0, None)
-                .await
-                .is_err()
-        );
+        let error = core
+            .register_media("https://example.org/image".into(), 0, 0, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.code, RpcCode::InvalidMedia));
     }
 
     #[test]
