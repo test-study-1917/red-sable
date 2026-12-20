@@ -135,7 +135,8 @@
     muted
     playsinline
     draggable="false"
-    style:transform={`translate(${String(offset.x)}px, ${String(offset.y)}px) scale(${String(zoom)})`}
+    style:--zoom={zoom}
+    style:transform={`translate(${String(offset.x)}px, ${String(offset.y)}px)`}
     onloadedmetadata={measureVideo}
     onresize={measureVideo}
     {@attach attachVideo}
@@ -158,7 +159,10 @@
 
 <style>
   .screen-share-viewport {
+    align-items: center;
+    display: flex;
     inset: 0;
+    justify-content: center;
     overflow: hidden;
     position: absolute;
   }
@@ -178,10 +182,11 @@
     cursor: grabbing;
   }
 
+  /* LiveKit selects the video layer from the element's layout size, before transforms. */
   video {
-    block-size: 100%;
-    display: block;
-    inline-size: 100%;
+    block-size: calc(100% * var(--zoom));
+    flex: none;
+    inline-size: calc(100% * var(--zoom));
     object-fit: contain;
   }
 

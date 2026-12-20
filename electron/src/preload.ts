@@ -64,6 +64,9 @@ contextBridge.exposeInMainWorld('sableElectron', {
   autostartAvailable: process.argv.includes('--sable-autostart'),
   setBadge: (count: number, overlay: string | null) =>
     ipcRenderer.invoke('sable-badge', count, overlay) as Promise<void>,
+  keepDisplayAwake: (on: boolean) => {
+    ipcRenderer.send('sable-keep-display-awake', on);
+  },
   requestAttention: () => {
     ipcRenderer.send('sable-request-attention');
   },
