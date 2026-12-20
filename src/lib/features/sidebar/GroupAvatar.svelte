@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type { GroupMemberView } from '#src/generated/protocol';
 
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -12,7 +13,7 @@
       size="tiny"
       id={member.user_id}
       src={member.avatar_url}
-      name={member.name ?? member.user_id}
+      name={redactName(member.name, member.user_id)}
       uniform
     />
   {/each}

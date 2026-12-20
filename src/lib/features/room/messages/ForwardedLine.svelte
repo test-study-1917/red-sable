@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { redact } from '#lib/privacy/redact.js';
+  import { redactName } from '#lib/privacy/redact.js';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFatIcon';
 
   import type { ForwardedView, MemberView } from '#src/generated/protocol';
@@ -29,15 +29,19 @@
   );
   let label = $derived.by(() => {
     if (forwarded.sender) {
-      const name = memberName(members, forwarded.sender);
       return i18n.t('timeline.forwardedFromUser', {
-        user: name === forwarded.sender ? redact(name) : name,
+        user: memberName(members, forwarded.sender),
       });
     }
     if (sameRoom) return i18n.t('timeline.forwardedFromEarlier');
-    if (origin) return i18n.t('timeline.forwardedFromRoom', { room: origin.display_name });
+    if (origin)
+      return i18n.t('timeline.forwardedFromRoom', {
+        room: redactName(origin.display_name, origin.room_id),
+      });
     if (forwarded.room_name) {
-      return i18n.t('timeline.forwardedFromRoom', { room: forwarded.room_name });
+      return i18n.t('timeline.forwardedFromRoom', {
+        room: redactName(forwarded.room_name, forwarded.room_id ?? ''),
+      });
     }
     if (forwarded.room_id !== null) return i18n.t('timeline.forwardedFromAnotherRoom');
     return i18n.t('timeline.forwarded');

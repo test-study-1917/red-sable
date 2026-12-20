@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { redact } from '#lib/privacy/redact.js';
+  import { redactName } from '#lib/privacy/redact.js';
   import type { Snippet } from 'svelte';
   import type { ClassValue } from 'svelte/elements';
   import type { MemberView } from '#src/generated/protocol';
@@ -45,7 +45,7 @@
   const profile = new UserProfile(core, () => userId);
   let member = $derived(findMember(members, userId));
   let shown = $derived(member ?? profile.current);
-  let displayName = $derived(shown?.display_name ?? redact(userId));
+  let displayName = $derived(redactName(shown?.display_name, userId));
   let avatarUrl = $derived(shown?.avatar_url ?? null);
   let colors = $derived(senderColors(userId, profile.current, { roleColor: powerTag?.color }));
   let profileLabel = $derived(i18n.t('timeline.senderProfile', { name: displayName }));

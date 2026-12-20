@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import type { PublicRoomView } from '#src/generated/protocol';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -117,7 +118,7 @@
   }
 
   function label(room: PublicRoomView): string {
-    return room.name ?? room.canonical_alias ?? room.room_id;
+    return redactName(room.name, room.canonical_alias ?? room.room_id);
   }
 
   async function open(room: PublicRoomView): Promise<void> {
@@ -276,7 +277,7 @@
               >
               {#if room.canonical_alias}
                 <span class="divider" aria-hidden="true">|</span><span class="alias"
-                  >{room.canonical_alias}</span
+                  >{redact(room.canonical_alias)}</span
                 >
               {/if}
             </span>

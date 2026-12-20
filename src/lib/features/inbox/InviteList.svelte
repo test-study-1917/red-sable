@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { redact } from '#lib/privacy/redact.js';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeIcon';
   import LockSimpleIcon from 'phosphor-svelte/lib/LockSimpleIcon';
@@ -58,7 +58,7 @@
   );
   let groups = $derived.by(() => {
     const triaged = invites.map((room) =>
-      triageInvite(room, triage.get(room.room_id), (userId) => names.name(userId))
+      triageInvite(room, triage.get(room.room_id), (userId) => names.rawName(userId))
     );
     return INVITE_GROUPS.map((group) => ({
       group,
@@ -232,7 +232,7 @@
       {#each blockSenders as sender (sender)}
         <li>
           <span class="sender-name">{names.name(sender)}</span>
-          <span class="sender-id">{sender}</span>
+          <span class="sender-id">{redact(sender)}</span>
         </li>
       {/each}
     </ul>
@@ -252,7 +252,7 @@
 
 {#snippet card(invite: TriagedInvite)}
   {@const room = invite.room}
-  {@const name = room.display_name}
+  {@const name = redactName(room.display_name, room.room_id)}
   {@const from = invite.inviter}
   {@const fromName = from ? names.name(from) : null}
   {@const busy = answers.isAnswering(room.room_id)}
@@ -296,7 +296,7 @@
               }}
             >
               {i18n.t('inbox.invitedBy', { name: fromName })}
-              <span>({from})</span>
+              <span>({redact(from)})</span>
             </button>
           {/if}
           {#if room.canonical_alias}

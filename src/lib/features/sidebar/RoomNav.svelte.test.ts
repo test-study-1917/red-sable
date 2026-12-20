@@ -159,6 +159,7 @@ beforeEach(() => {
 
 afterEach(() => {
   mediaViewerState.close();
+  setPreference('streamerMode', false);
   setPreference('showHome', false);
   setPreference('roomSort', 'recent');
   setPreference('directSort', 'recent');
@@ -871,6 +872,7 @@ async function expectBanner(source: string, name: string): Promise<void> {
   await user.click(await screen.findByRole('button', { name: `common.viewBanner:${name}` }));
   expect(mediaViewerState.standaloneItem).toMatchObject({ source, filename: name });
   mediaViewerState.close();
+  setPreference('streamerMode', false);
 }
 
 test.each([
@@ -1190,6 +1192,43 @@ test('switching the voice participant layout moves the avatars and keeps the ful
   const list = screen.getByRole('list', { name: 'nav.voiceLive:4' });
   expect(within(list).getAllByRole('button')).toHaveLength(4);
   expect(row('Voice').querySelector('.voice-face')).toBeNull();
+});
+
+test('streamer mode masks sidebar invites and unnamed call participants without hiding display names', async () => {
+  observeImmediately();
+  core.userProfile.mockImplementation((userId: string) =>
+    Promise.resolve({
+      display_name: userId === '@ada:example.test' ? 'Ada' : null,
+      avatar_url: null,
+    })
+  );
+  const invite = makeRoom({
+    room_id: '!invited:example.test',
+    state: 'invited',
+    name: null,
+    latest_event: latest('invitation', 1, { sender: '@ada:example.test' }),
+  });
+  const voice = makeRoom({
+    room_id: '!voice:example.test',
+    name: 'Voice',
+    room_kind: 'voice',
+    call_participants: ['@bob:hs.test'],
+  });
+  roomsFixture.rooms = [invite, voice];
+  listSections(sectionView('home', { rooms: [voice.room_id], invites: [invite.room_id] }));
+  const { container } = await mountNav();
+  expect(await screen.findByText('@ada:example.test')).toBeVisible();
+  expect(await screen.findByText('@bob:hs.test')).toBeVisible();
+  setPreference('streamerMode', true);
+  await tick();
+  expect(container.textContent).not.toMatch(/example.test|hs.test/);
+  expect(container.querySelector('.invite-name')).toHaveTextContent('!••••••••');
+  expect(container.querySelector('.invite-text')).toHaveTextContent('Ada');
+  expect(container.querySelector('.call-participant')).toHaveTextContent('@••••••••');
+  setPreference('streamerMode', false);
+  await tick();
+  expect(screen.getByText('@ada:example.test')).toBeVisible();
+  expect(screen.getByText('@bob:hs.test')).toBeVisible();
 });
 
 test('a participant sharing their screen is tagged live to people outside the call', async () => {

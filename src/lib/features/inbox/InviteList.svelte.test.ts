@@ -2,6 +2,7 @@
 
 import { render, screen } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import type { RoomListItemView } from '#src/generated/protocol';
@@ -25,6 +26,7 @@ vi.mock('#lib/rooms/presence.svelte.js', async () => {
   return { ...actual, usePresenceStore: () => ({ get: () => null }) };
 });
 
+import { preferences } from '#lib/settings/preferences.svelte.js';
 import { dismissedInvites } from '#lib/rooms/dismissed-invites.svelte.js';
 
 import InviteList from './InviteList.svelte';
@@ -48,6 +50,7 @@ function invite(roomId: string, name: string): RoomListItemView {
 }
 
 afterEach(() => {
+  preferences.streamerMode = false;
   dismissedInvites.stop();
   rooms.length = 0;
 });
@@ -156,6 +159,33 @@ test('an invite from someone you know has neither badge', async () => {
   });
   expect(screen.queryByText('No rooms in common')).toBeNull();
   expect(screen.queryByText('Direct message')).toBeNull();
+});
+
+test('privacy hides invite fallback names while keeping the real IDs for acceptance', async () => {
+  const roomId = '!private:example.org';
+  const sender = '@stranger:elsewhere.org';
+  rooms.push(invite(roomId, roomId));
+  triaged([[roomId, sender, true]]);
+  const join = vi.fn(({ address }: { address: string }) => Promise.resolve(address));
+  Object.assign(core.rpc.rooms, { join });
+  Object.assign(core, {
+    userProfile: () => Promise.resolve({ user_id: sender, display_name: null }),
+  });
+  dismissedInvites.start(core as unknown as CoreClient);
+  preferences.streamerMode = true;
+  const { container } = render(InviteList);
+  expect(await screen.findByText('(@••••••••)')).toBeVisible();
+  expect(container.textContent).not.toMatch(/stranger|elsewhere.org|private:example/);
+  expect(names()).toEqual(['!••••••••']);
+  preferences.streamerMode = false;
+  await tick();
+  expect(screen.getByText('(@stranger:elsewhere.org)')).toBeVisible();
+  preferences.streamerMode = true;
+  await tick();
+  await userEvent.click(screen.getByRole('button', { name: 'Accept' }));
+  await vi.waitFor(() => {
+    expect(join.mock.calls[0]?.[0].address).toBe(roomId);
+  });
 });
 
 test('clicking the inviter opens their profile', async () => {

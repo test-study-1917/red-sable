@@ -1,5 +1,6 @@
 import type { MemberView, PerMessageProfileView, ProfileView } from '#src/generated/protocol';
 
+import { redactName } from '#lib/privacy/redact.js';
 import { profileOverrides } from '#lib/profile/profile-overrides.svelte.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { useRoomCosmetics, type SenderCosmetics } from '#lib/rooms/room-cosmetics.svelte.js';
@@ -106,7 +107,7 @@ export function findMember(
 }
 
 export function memberName(members: readonly MemberView[], userId: string): string {
-  return findMember(members, userId)?.display_name ?? userId;
+  return redactName(findMember(members, userId)?.display_name, userId);
 }
 
 export function memberAvatar(members: readonly MemberView[], userId: string): string | null {

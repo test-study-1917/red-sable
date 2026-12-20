@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import LeaveRoomDialog from '#lib/features/room/LeaveRoomDialog.svelte';
   import RoomSettingsDialog from '#lib/features/room/settings/RoomSettingsDialog.svelte';
 
@@ -296,7 +297,7 @@
   }
 
   function spaceName(name: string | null, roomId: string): string {
-    return name ?? roomId;
+    return redactName(name, roomId);
   }
 
   function outlined(item: RailItem): boolean {

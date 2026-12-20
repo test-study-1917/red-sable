@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type {
     EditVersionView,
     ImageSourcePackView,
@@ -177,7 +178,7 @@
         bind:open={() => true, setOpen}
         {management}
         userId={item.sender}
-        name={item.sender_name ?? item.sender}
+        name={redactName(item.sender_name, item.sender)}
       />
       <!-- eslint-enable no-restricted-properties -->
     {/if}

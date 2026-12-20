@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
   import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
@@ -18,7 +19,7 @@
     closed: boolean;
     voiceStates?: ReadonlyMap<string, CallVoiceState>;
     profiles: PeerProfiles;
-    onVolume: (event: MouseEvent, userId: string, name: string) => void;
+    onVolume: (event: MouseEvent, userId: string, rowKey: string) => void;
     onParticipant: (event: MouseEvent, userId: string) => void;
   }
 
@@ -48,12 +49,12 @@
     {@const profile = profiles.get(userId)}
     {@const voice = voiceStates?.get(rowKeys[index] ?? userId)}
     {@const sharing = voice ? voice.screen : screenSharers.includes(userId)}
-    {@const name = profile?.display_name ?? userId}
+    {@const name = redactName(profile?.display_name, userId)}
     {@const displayName = numberedName(name, rowKeys[index] ?? userId)}
     <li
       class={{ speaking: voice?.speaking && !voice.muted }}
       oncontextmenu={voice && userId !== core.session?.user_id
-        ? (event) => onVolume(event, userId, displayName)
+        ? (event) => onVolume(event, userId, rowKeys[index] ?? userId)
         : undefined}
       {@attach whenVisible(() => {
         profiles.request(userId);

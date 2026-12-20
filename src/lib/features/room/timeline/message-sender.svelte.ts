@@ -10,7 +10,7 @@ import { splitDisplayNamePronouns } from '#lib/personas/pronouns.js';
 import type { SenderCosmetics } from '#lib/rooms/room-cosmetics.svelte.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 
-import { findMember, memberName, personaWithColor } from '../members/members.js';
+import { findMember, personaWithColor } from '../members/members.js';
 
 export interface MessageSenderOptions {
   item: TimelineItemView;
@@ -71,7 +71,9 @@ export class MessageSender {
     const { item, members } = this.#options();
     if (!item.forwarded) return splitDisplayNamePronouns(this.name).name;
     return splitDisplayNamePronouns(
-      this.emoteSender ? memberName(members, this.emoteSender) : i18n.t('timeline.unknownSender')
+      this.emoteSender
+        ? (findMember(members, this.emoteSender)?.display_name ?? this.emoteSender)
+        : i18n.t('timeline.unknownSender')
     ).name;
   });
 

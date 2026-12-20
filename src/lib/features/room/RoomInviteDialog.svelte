@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { onDestroy, untrack } from 'svelte';
   import type {
     HistoryVisibilityView,
@@ -168,7 +169,7 @@
     <h2>{i18n.t('room.inviteTitle')}</h2>
 
     <p class="explain">
-      {i18n.t('room.inviteBody', { name: room?.name ?? room?.room_id ?? '' })}
+      {i18n.t('room.inviteBody', { name: redactName(room?.name, room?.room_id ?? '') })}
     </p>
 
     <FormField fieldId="room-invite-user" label={i18n.t('common.invitePeople')}>
@@ -209,10 +210,10 @@
     {:else if invited}
       <Alert variant={invited.history === 'failed' ? 'warning' : 'success'} role="status">
         {#if invited.history === 'failed'}
-          {i18n.t('room.inviteSentHistoryFailed', { user: invited.userId })}
+          {i18n.t('room.inviteSentHistoryFailed', { user: redact(invited.userId) })}
         {:else}
           {i18n.t(invited.history === 'shared' ? 'room.inviteSentWithHistory' : 'room.inviteSent', {
-            user: invited.userId,
+            user: redact(invited.userId),
           })}
         {/if}
       </Alert>
