@@ -154,7 +154,7 @@ impl Core {
         request: SendAttachmentRequest,
         payload: Vec<u8>,
     ) -> Result<(), RpcError> {
-        self.signed_in()?.send_attachment(request, payload).await
+        Box::pin(self.signed_in()?.send_attachment(request, payload)).await
     }
 
     /// # Errors
