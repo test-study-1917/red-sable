@@ -2,12 +2,14 @@
 
 import { render, screen, within } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 
+vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('#lib/core/context.js');
 
-vi.mock('#lib/rooms/room-list.svelte.js', () => ({
-  useRoomList: () => ({ rooms: [] }),
+vi.mock('#lib/rooms/room-list.svelte.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useRoomList: () => ({ rooms: [], roomSpaces: () => undefined, byId: () => undefined }),
 }));
 
 vi.mock('#lib/personas/personas.svelte.js', () => ({
@@ -44,6 +46,9 @@ vi.mock('#lib/features/room/messages/message-scope.svelte.js', async () => {
   };
 });
 
+import { core } from '#lib/core/__mocks__/context.js';
+import { ForumThreads } from './forum-threads.svelte.js';
+import ForumPage from './ForumPage.svelte';
 import ForumThreadItemHarness from './ForumThreadItemHarness.test.svelte';
 import { collectForumThreads, type ForumThread } from './forum-threads';
 import ForumThreadList from './ForumThreadListHarness.test.svelte';
@@ -350,3 +355,68 @@ test('Shift expands only the hovered card toolbar', async () => {
   await user.unhover(card());
   expect(copyLink()).not.toBeInTheDocument();
 });
+
+test.each(['title', 'title and body', 'retry'])(
+  'submitting a forum edit keeps the queued %s',
+  async (change) => {
+    const user = userEvent.setup({ delay: null });
+    vi.spyOn(ForumThreads.prototype, 'start').mockImplementation(function (this: ForumThreads) {
+      this.roomTimeline.items = [
+        {
+          ...root,
+          forum_title: 'Original title',
+          content: {
+            kind: 'message',
+            body: 'Original body',
+            html: 'Original body',
+            msgtype: 'text',
+            edited: false,
+            jumbo: null,
+          },
+        },
+      ];
+      return Promise.resolve();
+    });
+    vi.spyOn(ForumThreads.prototype, 'stop').mockResolvedValue();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      core.rpc.messages.edit.mockReset();
+      core.rpc.messages.send.mockClear();
+    });
+    const response = Promise.withResolvers<null>();
+    core.rpc.messages.edit.mockReturnValueOnce(response.promise).mockResolvedValueOnce(null);
+    render(ForumPage, { roomId: '!forum:example.org' });
+    await user.pointer({ keys: '[MouseRight]', target: await screen.findByRole('article') });
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit message' }));
+    const title = await screen.findByDisplayValue('Original title');
+    const editor = screen.getByRole('combobox');
+    await user.clear(title);
+    await user.type(title, 'Better title');
+    editor.focus();
+    if (change !== 'title') await user.paste(' updated');
+    const body = change === 'title' ? 'Original body' : 'Original body updated';
+    expect(editor.textContent).toBe(body);
+    await user.keyboard('{Enter}');
+    const edit = { event_id: root.event_id, body, forum_title: 'Better title' };
+    await vi.waitFor(() => {
+      expect(core.rpc.messages.edit.mock.calls[0]?.[0]).toMatchObject(edit);
+    });
+    expect(editor.textContent).toBe('');
+    expect(title).toHaveValue('');
+    if (change === 'retry') {
+      response.reject(new Error('offline'));
+      await screen.findByRole('alert');
+      expect(title).toHaveValue('Better title');
+      expect(editor.textContent).toBe(body);
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+      await vi.waitFor(() => {
+        expect(core.rpc.messages.edit.mock.calls[1]?.[0]).toMatchObject(edit);
+      });
+    }
+    if (change !== 'retry') response.resolve(null);
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('combobox')).toBeNull();
+    });
+    expect(core.rpc.messages.send).not.toHaveBeenCalled();
+  }
+);
