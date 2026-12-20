@@ -143,7 +143,7 @@ export default mergeConfig(
                   enabled: true,
                   headless: true,
                   provider: playwright({
-                    contextOptions: { reducedMotion: 'reduce' },
+                    contextOptions: { locale: 'en-US', reducedMotion: 'reduce' },
                     launchOptions: {
                       args: ['--disable-features=WebRtcHideLocalIpsWithMdns'],
                     },
@@ -155,7 +155,11 @@ export default mergeConfig(
                       name: 'browser-touch',
                       include: TOUCH_BROWSER_TESTS,
                       provider: playwright({
-                        contextOptions: { reducedMotion: 'reduce', hasTouch: true },
+                        contextOptions: {
+                          locale: 'en-US',
+                          reducedMotion: 'reduce',
+                          hasTouch: true,
+                        },
                       }),
                     },
                   ],
