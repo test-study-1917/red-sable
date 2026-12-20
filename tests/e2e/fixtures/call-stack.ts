@@ -8,8 +8,9 @@ const execFileAsync = promisify(execFile);
 
 const HOMESERVER_IMAGE = 'ghcr.io/continuwuity/continuwuity:latest';
 const LIVEKIT_IMAGE = 'livekit/livekit-server:v1.13.11';
-const JWT_IMAGE = 'ghcr.io/element-hq/lk-jwt-service:latest';
-const PROXY_IMAGE = 'caddy:2';
+// The isolated test server uses OpenID, not an application service registration.
+const JWT_IMAGE = 'ghcr.io/element-hq/lk-jwt-service:0.8.0';
+const PROXY_IMAGE = 'caddy:2-alpine';
 
 const NETWORK = 'sable-e2e-call';
 const SERVER_NAME = 'hs.test';
