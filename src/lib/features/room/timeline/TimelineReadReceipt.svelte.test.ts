@@ -80,8 +80,8 @@ test('a queued receipt is discarded when switching to focused history', async ()
   timeline.mode = { kind: 'focused', eventId: '$latest' };
   await tick();
   await vi.advanceTimersByTimeAsync(500);
-  expect(read).not.toHaveBeenCalled();
   instance.unmount();
+  expect(read).not.toHaveBeenCalled();
   vi.useRealTimers();
 });
 
@@ -197,6 +197,42 @@ test('does not flush a queued receipt after unmount', async () => {
 
   expect(read).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
+});
+
+test('leaving before the coalesce delay still sends the queued receipt', async () => {
+  vi.useFakeTimers();
+  const timeline = new RoomTimeline({} as CoreClient);
+  timeline.items = [itemWithId('a'), itemWithId('b')];
+  const read = vi.fn().mockResolvedValue(undefined);
+  const instance = render(TimelineReadReceipt, {
+    props: { timeline, visibleEventId: '$b', onRead: read },
+  });
+
+  await tick();
+  await vi.advanceTimersByTimeAsync(100);
+  instance.unmount();
+  await vi.advanceTimersByTimeAsync(1000);
+
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith('$b');
+});
+
+test('leaving a hidden window does not send the queued receipt', async () => {
+  vi.useFakeTimers();
+  const timeline = new RoomTimeline({} as CoreClient);
+  timeline.items = [itemWithId('a'), itemWithId('b')];
+  const read = vi.fn().mockResolvedValue(undefined);
+  const instance = render(TimelineReadReceipt, {
+    props: { timeline, visibleEventId: '$b', onRead: read },
+  });
+
+  await tick();
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  document.dispatchEvent(new Event('visibilitychange'));
+  instance.unmount();
+  await vi.advanceTimersByTimeAsync(1000);
+
+  expect(read).not.toHaveBeenCalled();
 });
 
 test('keeps the newest queued receipt when the viewport moves backward', async () => {
@@ -316,7 +352,7 @@ test('blocking receipts discards a previously queued receipt', async () => {
   props.enabled = false;
   await tick();
   await vi.advanceTimersByTimeAsync(500);
-  expect(read).not.toHaveBeenCalled();
   instance.unmount();
+  expect(read).not.toHaveBeenCalled();
   vi.useRealTimers();
 });

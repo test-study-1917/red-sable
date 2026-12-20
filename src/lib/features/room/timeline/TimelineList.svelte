@@ -107,7 +107,7 @@
     onRequestFuture: () => Promise<boolean>;
     onRetryLoad?: () => Promise<void>;
     threadRootId?: string | null;
-    onRead: (eventId: string, fullyRead: boolean) => Promise<void>;
+    onRead: (eventId: string, fullyRead: boolean, roomId?: string) => Promise<void>;
     onFullyRead?: (roomId: string, eventId: string) => void;
     hasUnread?: boolean;
     /** Unread mentions of the reader in this timeline, oldest first. */
@@ -1031,7 +1031,7 @@
   async function markRead(eventId: string): Promise<void> {
     if (windowState.pinned) followingRead = true;
     const fullyRead = !holdAtLatest && eventId === latestEventId(timeline.items);
-    await onRead(eventId, fullyRead);
+    await onRead(eventId, fullyRead, readRoomId);
     if (!holdAtLatest) readPosition.advance(eventId);
     if (fullyRead) readPosition.markFullyRead(eventId);
     if (disposed) {
