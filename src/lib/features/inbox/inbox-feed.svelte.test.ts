@@ -1,8 +1,8 @@
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 
 import type { InboxItemView } from '#src/generated/protocol';
 
-import { InboxFeed, type InboxFeedCommands } from './inbox-feed.svelte';
+import { InboxFeed, InboxRefresh, type InboxFeedCommands } from './inbox-feed.svelte';
 
 function item(eventId: string): InboxItemView {
   return {
@@ -26,6 +26,40 @@ function item(eventId: string): InboxItemView {
     reply: false,
   };
 }
+
+test('a burst of inbox changes refreshes once after a slow read and never after disposal', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const first = Promise.withResolvers<null>();
+  const load = vi.fn(async () => {
+    await first.promise;
+  });
+  const refresh = new InboxRefresh(load);
+
+  refresh.request();
+  for (let index = 0; index < 20; index++) refresh.request();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(load).toHaveBeenCalledOnce();
+  expect(refresh.current).toBe(false);
+
+  first.resolve(null);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(refresh.current).toBe(true);
+
+  refresh.request();
+  refresh.request();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(load).toHaveBeenCalledTimes(3);
+
+  refresh.request();
+  refresh.dispose();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(refresh.current).toBe(false);
+});
 
 test('a slower earlier query never overwrites a newer one', async () => {
   let resolveFirst: (value: { items: InboxItemView[]; has_more: boolean }) => void = () => {};
