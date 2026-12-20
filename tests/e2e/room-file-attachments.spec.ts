@@ -37,15 +37,18 @@ test('mobile: file rows download and jump without opening the viewer', async ({
   await installRoomCore('ready');
   await app.openRoom('!room:example.test');
 
-  await page.locator('.room-header').getByRole('button', { name: 'More options' }).click();
-  await page.getByRole('menuitem', { name: en.timeline.attachmentsTitle }).click();
-  const panel = page.getByRole('dialog', { name: en.timeline.attachmentsTitle });
-  await panel.getByRole('tab', { name: en.timeline.attachmentsFiles }).click();
-  const download = panel.getByRole('button', { name: `${en.common.download}: ${filename}` });
-  const jump = panel.getByRole('button', { name: `${en.common.jumpToMessage}: ${filename}` });
+  await page
+    .locator('.room-header')
+    .getByRole('button', { name: /^General/ })
+    .click();
+  const panel = page.getByRole('dialog', { name: 'General', exact: true });
+  await panel.getByRole('tab', { name: en.room.detailsFilesTitle }).click();
+  const row = panel.getByRole('listitem').filter({ hasText: filename });
+  const download = row.getByRole('button', { name: `${en.common.download}: ${filename}` });
+  const jump = row.getByRole('button', { name: `${en.common.jumpToMessage}: ${filename}` });
   await expect(download).toBeInViewport();
   await expect(jump).toBeInViewport();
-  const fileButtons = panel.getByRole('listitem').getByRole('button');
+  const fileButtons = row.getByRole('button');
   await expect(fileButtons).toHaveCount(3);
   for (const button of await fileButtons.all()) {
     await expect(button).toHaveCSS('scroll-margin-block-start', '48px');
