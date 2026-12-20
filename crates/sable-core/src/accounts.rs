@@ -1505,7 +1505,6 @@ impl Core {
 
         signed_in.watch_ephemeral(generation);
         signed_in.watch_account_data(generation);
-        signed_in.watch_incoming_calls(generation);
         signed_in.watch_incoming_verifications();
 
         signed_in.watch_session_changes(session_changes, generation);

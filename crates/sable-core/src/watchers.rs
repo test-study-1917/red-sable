@@ -276,6 +276,7 @@ impl SignedIn {
     }
 
     pub(crate) async fn watch_notifications(&self, generation: u64) {
+        let calls = self.watch_incoming_calls(generation);
         let client = self.client();
         let session = self.downgrade();
         let handle = client.add_event_handler(
@@ -309,7 +310,7 @@ impl SignedIn {
         *route.lock() = Some(sender.clone());
         let redecrypted = sender.clone();
         let route_guard = NotificationWorkerRoute { route, sender };
-        self.watch_redecrypted_notifications(redecrypted, generation);
+        self.watch_redecrypted_notifications(redecrypted, calls, generation);
 
         let core = self.clone();
         let client = client.clone();
@@ -328,7 +329,12 @@ impl SignedIn {
         );
     }
 
-    fn watch_redecrypted_notifications(&self, notifications: NotificationSender, generation: u64) {
+    fn watch_redecrypted_notifications(
+        &self,
+        notifications: NotificationSender,
+        calls: crate::calls::IncomingCalls,
+        generation: u64,
+    ) {
         let client = self.client();
         let Some(event_cache) = client.event_cache() else {
             return;
@@ -355,6 +361,8 @@ impl SignedIn {
                         let Ok(Some(event)) = cache.find_event(&event_id).await else {
                             continue;
                         };
+                        // The SDK does not replay live handlers after a late Megolm key.
+                        calls.enqueue(&room, event.raw()).await;
                         let actions = match event.push_actions() {
                             Some(actions) => actions.to_vec(),
                             None => room
