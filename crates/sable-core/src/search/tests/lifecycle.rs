@@ -545,6 +545,8 @@ async fn test_a_limited_sync_leaves_a_hole_the_crawler_fills_forward() {
         .collect();
     index_crawled(&core, &client, &room_id, old).await;
     assert_eq!(hits(&core, &room_id, "words"), 10);
+    let crawl = &session.state().search_crawl;
+    crawl.lock().settle(room_id.clone(), true);
 
     server
         .sync_room(
@@ -580,19 +582,68 @@ async fn test_a_limited_sync_leaves_a_hole_the_crawler_fills_forward() {
     server
         .mock_room_messages()
         .match_from("forward")
-        .ok(RoomMessagesResponseTemplate::default().events(vec![
-            raw_event(&message("$gap11", now + 11, "gapped eleven")),
-            raw_event(&message("$gap49", now + 49, "gapped forty nine")),
-            raw_event(&message("$live50", now + 50, "live50 words")),
-        ]))
+        .ok(RoomMessagesResponseTemplate::default().end_token("forward-two"))
+        .mock_once()
+        .mount()
+        .await;
+    session.crawl_once(&room_id).await.expect("empty page");
+    session.save_changed_checkpoints().await;
+    assert_eq!(crawl.lock().share_boundary(&room_id), (None, None));
+    server
+        .mock_room_messages()
+        .match_from("forward-two")
+        .ok(RoomMessagesResponseTemplate::default()
+            .events(vec![
+                raw_event(&message("$gap11", now + 11, "gapped eleven")),
+                raw_event(&message("$gap49", now + 49, "gapped forty nine")),
+                raw_event(&message("$live50", now + 50, "live50 words")),
+            ])
+            .end_token("past-gap"))
         .mock_once()
         .mount()
         .await;
 
     session.crawl_once(&room_id).await.expect("fill");
+    session.save_changed_checkpoints().await;
+    assert_eq!(crawl.lock().share_boundary(&room_id), (Some(0), None));
 
     assert_eq!(hits(&core, &room_id, "gapped"), 2);
     assert_eq!(hits(&core, &room_id, "live50"), 1);
+    assert!(
+        !session
+            .state()
+            .search_crawl
+            .lock()
+            .holes
+            .contains_key(&room_id)
+    );
+}
+
+#[async_test]
+async fn test_a_forward_hole_stops_at_a_repeated_token() {
+    use crate::search::persist::Hole;
+    use matrix_sdk::ruma::event_id;
+    use matrix_sdk::test_utils::mocks::RoomMessagesResponseTemplate;
+
+    let (server, _client, room_id, core) = core_with_room("search-stalled-hole").await;
+    let session = core.signed_in().unwrap();
+    session.state().search_crawl.lock().holes.insert(
+        room_id.clone(),
+        Hole {
+            anchor: event_id!("$before").to_owned(),
+            until: event_id!("$after").to_owned(),
+            token: Some("stalled".into()),
+        },
+    );
+    server
+        .mock_room_messages()
+        .match_from("stalled")
+        .ok(RoomMessagesResponseTemplate::default().end_token("stalled"))
+        .mock_once()
+        .mount()
+        .await;
+
+    session.crawl_once(&room_id).await.unwrap();
     assert!(
         !session
             .state()

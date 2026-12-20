@@ -18,7 +18,7 @@ use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId};
 use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
-use super::super::{History, MAX_SEGMENT_JSON, SegmentPayload, settled_history, sha256};
+use super::super::{History, MAX_SEGMENT_JSON, SegmentPayload};
 use super::{RESYNC_AFTER, age};
 use crate::SignedIn;
 use crate::protocol::{RpcCode, RpcError, SearchPeerCopyView};
@@ -309,11 +309,11 @@ impl SignedIn {
         // we just send whatever they ask us for.
         match message {
             Message::RequestRoom { room } => {
-                *state = if joined(client, &room) {
-                    self.peer_snapshot(room.clone()).await
-                } else {
-                    None
-                };
+                // Release the previous room before loading another snapshot.
+                *state = None;
+                if joined(client, &room) {
+                    *state = self.peer_snapshot(room.clone()).await;
+                }
                 let (parts, cover) = match state {
                     Some(snapshot) => (snapshot.parts.clone(), snapshot.cover.clone()),
                     None => (Vec::new(), None),
@@ -323,7 +323,14 @@ impl SignedIn {
             Message::RequestPart { room, part } => {
                 let snapshot = state
                     .as_ref()
-                    .filter(|snapshot| snapshot.room == room)
+                    .filter(|snapshot| snapshot.room == room && joined(client, &room))
+                    .filter(|_| {
+                        self.state()
+                            .search_crawl
+                            .lock()
+                            .history_cleared_at(&room)
+                            .is_none()
+                    })
                     .ok_or(CopyError::Unexpected("get"))?;
                 let json = snapshot
                     .parts
@@ -347,7 +354,10 @@ impl SignedIn {
         message: Message,
     ) -> Result<Option<Message>, CopyError> {
         let response = match (message, &mut *state) {
-            (Message::RoomList { rooms }, state @ DownloadState::WaitingForRoomList) => {
+            (Message::RoomList { mut rooms }, state @ DownloadState::WaitingForRoomList) => {
+                let crawl = self.state().search_crawl.lock();
+                rooms.retain(|room| crawl.history_cleared_at(room).is_none());
+                drop(crawl);
                 if let Some((download_state, first_room_to_request)) =
                     RoomDownloadState::new(rooms.into())
                 {
@@ -486,9 +496,23 @@ impl SignedIn {
 
     async fn peer_snapshot(&self, room: OwnedRoomId) -> Option<SenderState> {
         self.save_changed_checkpoints().await;
-        let history = settled_history(&self.search_store().await, &room).await?;
-        let (boundary, resume) = self.state().search_crawl.lock().share_boundary(&room);
-        let floor = self.state().search_index.lock().await.floor_of(&room).await;
+        let index = self.state().search_index.lock().await;
+        let (boundary, resume) = {
+            let crawl = self.state().search_crawl.lock();
+            if crawl.history_cleared_at(&room).is_some() {
+                return None;
+            }
+            crawl.share_boundary(&room)
+        };
+        let floor = index.floor_of(&room).await;
+        let snapshot = index.store().snapshot(&room).await.ok()?;
+        drop(index);
+        let history = History::new(
+            snapshot.documents,
+            snapshot.classified,
+            snapshot.edits,
+            snapshot.redacted,
+        );
         let from = boundary
             .or_else(|| history.weights.first().map(|&(ts, _)| ts))
             .unwrap_or(0)
@@ -510,14 +534,10 @@ impl SignedIn {
         let parts = spans
             .into_iter()
             .map(|(start, end)| {
-                let json = history
-                    .part(start, end)
-                    .json()
-                    .filter(|json| json.len() <= MAX_SEGMENT_JSON)?;
                 Some(Part {
                     start,
                     end,
-                    sha256: sha256(&json),
+                    sha256: history.part(start, end).digest()?,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -559,6 +579,14 @@ impl SignedIn {
         if self.has_ended() {
             return Err(CopyError::Session(RpcCode::NotLoggedIn.into()));
         }
+        if session_state
+            .search_crawl
+            .lock()
+            .history_cleared_at(room)
+            .is_some()
+        {
+            return Ok(());
+        }
         index
             .import_redactions(
                 room,
@@ -586,6 +614,16 @@ impl SignedIn {
             .restoring
             .remove(&room);
 
+        let _scan = self.state().history_scan.lock().await;
+        if self
+            .state()
+            .search_crawl
+            .lock()
+            .history_cleared_at(&room)
+            .is_some()
+        {
+            return Ok(());
+        }
         // If we know we're joined to this room, mark it as covered so crawling skips it.
         if let Some(shared) = parts.cover.filter(|_| joined(client, &room)) {
             let mut cover = {
@@ -767,6 +805,7 @@ fn decode(part: &Part, data: &[u8]) -> Option<SegmentPayload> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::sharing::sha256;
     use crate::search::tests::document;
 
     fn part(start: u64, end: u64) -> Part {
@@ -847,6 +886,87 @@ mod tests {
         part.end = 11;
         part.sha256 = "a".repeat(SHA256_B64_LEN);
         assert!(decode(&part, &data).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_stays_stable_during_backfill_and_clearing_revokes_it() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use std::sync::atomic::Ordering;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = ruma::room_id!("!shared:localhost").to_owned();
+        server.sync_joined_room(&client, &room).await;
+        let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+        core.settings.search_sharing.store(true, Ordering::Relaxed);
+        let session = core.signed_in().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::search::Store::open_account(directory.path().to_str().unwrap()).await;
+        let make_doc = |seed, ts| document(seed, "stored", "@kris:localhost", ts, None, Vec::new());
+        {
+            let mut index = session.state().search_index.lock().await;
+            index.replace_store(store);
+            index.put(&room, make_doc("first", 10)).await;
+            index.put(&room, make_doc("last", 30)).await;
+        }
+        session
+            .state()
+            .search_crawl
+            .lock()
+            .settle(room.clone(), true);
+        let mut snapshot = None;
+        let Message::ListParts(list) = session
+            .handle_as_sender(&mut snapshot, Message::RequestRoom { room: room.clone() })
+            .await
+            .unwrap()
+        else {
+            panic!("expected parts")
+        };
+        assert!(valid_parts(&list.parts, list.cover.as_ref()));
+        assert_eq!(list.cover.as_ref().unwrap().until, 31);
+        session
+            .state()
+            .search_index
+            .lock()
+            .await
+            .put(&room, make_doc("new", 20))
+            .await;
+        let request = || Message::RequestPart {
+            room: room.clone(),
+            part: 1,
+        };
+        let Message::PartData(part) = session
+            .handle_as_sender(&mut snapshot, request())
+            .await
+            .unwrap()
+        else {
+            panic!("expected data")
+        };
+        let payload = decode(&list.parts[1], &part.data).unwrap();
+        assert_eq!(payload.documents.len(), 2);
+
+        session.clear_cached_history(&room).await.unwrap();
+        assert!(matches!(
+            session.handle_as_sender(&mut snapshot, request()).await,
+            Err(CopyError::Unexpected("get"))
+        ));
+        session.import_peer_payload(&room, payload).await.unwrap();
+        let (parts, _) =
+            PartsDownloadState::new(room.clone(), list.parts, list.cover, &HashSet::new()).unwrap();
+        session.finish_receiving_room(parts, 0).await.unwrap();
+        assert_eq!(
+            session.state().search_index.lock().await.documents().await,
+            0
+        );
+        assert!(
+            session
+                .state()
+                .search_crawl
+                .lock()
+                .cover_of(&room)
+                .is_none()
+        );
+        assert!(session.known_parts(&room).is_empty());
     }
 
     #[test]
