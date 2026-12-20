@@ -37,6 +37,7 @@ export interface ElectronBridge {
   onCaptureApps(callback: (running: boolean) => void): () => void;
   onCallShortcut(callback: (event: DesktopCallShortcutEvent) => void): () => void;
   setBadge(count: number, overlay: string | null): Promise<void>;
+  keepDisplayAwake(on: boolean): void;
   requestAttention(): void;
   clearWebCaches(): Promise<void>;
   dataDir(): Promise<string | null>;

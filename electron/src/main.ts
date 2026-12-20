@@ -9,6 +9,7 @@ import {
   nativeImage,
   protocol,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -39,6 +40,7 @@ import type {
 } from '../../src/lib/platform/file-dialog-types';
 
 import { deepLinksIn, deepLinkSchemes } from './deep-links';
+import { DisplayAwake } from './display-awake';
 import { AuthLoopback } from './auth-loopback';
 import { CaptureAppMonitor, listProcessNames } from './capture-apps';
 import { CallShortcuts, validBindings } from './call-shortcuts';
@@ -503,6 +505,12 @@ ipcMain.handle('sable-badge', (event, count: unknown, overlay: unknown) => {
   }
 });
 
+const displayAwake = new DisplayAwake(powerSaveBlocker);
+
+ipcMain.on('sable-keep-display-awake', (event, on: unknown) => {
+  if (isAppFrame(event.senderFrame) && typeof on === 'boolean') displayAwake.set(on);
+});
+
 ipcMain.on('sable-request-attention', (event) => {
   const window = windowOf(event);
   if (window && !window.isFocused()) window.flashFrame(true);
@@ -675,6 +683,7 @@ function createWindow(): BrowserWindow {
     if (mainWindow !== window) return;
     screenAudio.stop();
     callShortcuts.stop();
+    displayAwake.set(false);
     captureApps.watch(false);
     mainWindow = null;
     pageListening = false;
@@ -745,11 +754,13 @@ function createWindow(): BrowserWindow {
     cancelPicks();
     screenAudio.stop();
     callShortcuts.stop();
+    displayAwake.set(false);
     captureApps.watch(false);
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     screenAudio.stop();
     callShortcuts.stop();
+    displayAwake.set(false);
     captureApps.watch(false);
     if (details.reason === 'clean-exit' || quitting) return;
     const now = Date.now();
@@ -790,11 +801,11 @@ ipcMain.handle('sable-screen-audio-start', (event, selection: unknown) => {
 });
 
 ipcMain.handle('sable-screen-audio-stream-start', (event, selection: unknown) => {
-  if (!isAppFrame(event.senderFrame) || !screenAudioAvailable)
+  const frame = event.senderFrame;
+  if (!frame || !isAppFrame(frame) || !screenAudioAvailable)
     throw new Error('screen audio is unavailable');
   return screenAudio.startStream(selection, (data) => {
-    if (!event.sender.isDestroyed() && isAppFrame(event.senderFrame))
-      event.sender.send('sable-screen-audio-frames', data);
+    if (!frame.isDestroyed() && !frame.detached) frame.send('sable-screen-audio-frames', data);
   });
 });
 
@@ -989,6 +1000,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     callShortcuts.stop();
+    displayAwake.set(false);
     captureApps.watch(false);
     screenAudio.stop();
     if (mainWindow && !mainWindow.isDestroyed()) rememberWindowState(mainWindow);

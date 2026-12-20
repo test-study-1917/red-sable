@@ -74,6 +74,35 @@ test('clears legacy application selections when switching to Audiofox', () => {
   }
 });
 
+test('opens the Linux system audio device as 48 kHz stereo without voice processing', async () => {
+  const label = 'vencord-screen-share';
+  const getUserMedia = vi.fn(() => Promise.resolve({ getAudioTracks: () => [{}] }));
+  vi.stubGlobal('sableElectron', {
+    platform: 'linux',
+    startScreenAudio: () => Promise.resolve(label),
+  });
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: () => Promise.resolve([{ kind: 'audioinput', label, deviceId: 'share' }]),
+      getUserMedia,
+    },
+  });
+
+  await captureScreenAudio({ kind: 'system', exclude: [] });
+
+  expect(getUserMedia).toHaveBeenCalledWith({
+    audio: {
+      deviceId: { exact: 'share' },
+      channelCount: 2,
+      sampleRate: 48000,
+      sampleSize: 16,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  });
+});
+
 test('Electron streams application audio and also cleans up system capture', async () => {
   const start = vi.fn();
   const stop = vi.fn(() => Promise.resolve());
