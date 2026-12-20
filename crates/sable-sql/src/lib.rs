@@ -522,37 +522,33 @@ mod tests {
         assert_eq!(kept[0], [vec![Value::Integer(1)]]);
     }
 
-    fn version_one() -> Connection {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.pragma_update(None, "user_version", 1).unwrap();
-        connection
-            .execute_batch(&SCHEMA_SQL.replace("attachment INTEGER NOT NULL,", ""))
-            .unwrap();
-        connection
-            .execute_batch(
-                "CREATE VIRTUAL TABLE fts USING fts5(
-                     text, content = '', contentless_delete = 1,
-                     tokenize = 'unicode61 remove_diacritics 0'
-                 );
-                 CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, row);
-                 CREATE TRIGGER doc_deleted AFTER DELETE ON doc
-                     BEGIN DELETE FROM fts WHERE rowid = old.id; END;
-                 INSERT INTO room VALUES ('!room:example.org', 50);
-                 INSERT INTO meta VALUES ('crawl', x'0102');
-                 INSERT INTO classified VALUES ('!room:example.org', '$attachment', 100);
-                 INSERT INTO edit VALUES ('!room:example.org', '$revision', '$attachment');
-                 INSERT INTO redacted VALUES ('!room:example.org', '$redacted');
-                 INSERT INTO pending_edit VALUES
-                     ('!room:example.org', '$target', '$pending', x'0103');
-                 INSERT INTO fts(rowid, text) VALUES(7, 'migration');",
-            )
-            .unwrap();
-        connection
+    fn version_one() -> rusqlite::Result<Connection> {
+        let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "user_version", 1)?;
+        connection.execute_batch(&SCHEMA_SQL.replace("attachment INTEGER NOT NULL,", ""))?;
+        connection.execute_batch(
+            "CREATE VIRTUAL TABLE fts USING fts5(
+                 text, content = '', contentless_delete = 1,
+                 tokenize = 'unicode61 remove_diacritics 0'
+             );
+             CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, row);
+             CREATE TRIGGER doc_deleted AFTER DELETE ON doc
+                 BEGIN DELETE FROM fts WHERE rowid = old.id; END;
+             INSERT INTO room VALUES ('!room:example.org', 50);
+             INSERT INTO meta VALUES ('crawl', x'0102');
+             INSERT INTO classified VALUES ('!room:example.org', '$attachment', 100);
+             INSERT INTO edit VALUES ('!room:example.org', '$revision', '$attachment');
+             INSERT INTO redacted VALUES ('!room:example.org', '$redacted');
+             INSERT INTO pending_edit VALUES
+                 ('!room:example.org', '$target', '$pending', x'0103');
+             INSERT INTO fts(rowid, text) VALUES(7, 'migration');",
+        )?;
+        Ok(connection)
     }
 
     #[test]
     fn upgrading_v1_keeps_rows_and_checkpoints_and_rebuilds_search() {
-        let connection = version_one();
+        let connection = version_one().unwrap();
         let json =
             r#"{"body":"migration 🎉","has_link":false,"attachments":[],"media":[[null,{}]]}"#
                 .as_bytes();
@@ -608,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_failed_upgrade_rolls_back_and_can_be_retried() {
-        let connection = version_one();
+        let connection = version_one().unwrap();
         connection
             .execute_batch(
                 "INSERT INTO doc VALUES (7, '!room:example.org', '$attachment', 100,
