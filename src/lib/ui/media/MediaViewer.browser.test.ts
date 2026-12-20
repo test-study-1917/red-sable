@@ -39,12 +39,12 @@ const item: MediaItem = {
   sender: 'Alice',
 };
 
-async function png(): Promise<Uint8Array<ArrayBuffer>> {
-  const canvas = new OffscreenCanvas(800, 600);
+async function png(width: number): Promise<Uint8Array<ArrayBuffer>> {
+  const canvas = new OffscreenCanvas(width, 600);
   const context = canvas.getContext('2d');
   if (!context) throw new Error('No canvas context');
   context.fillStyle = '#3366cc';
-  context.fillRect(0, 0, 800, 600);
+  context.fillRect(0, 0, width, 600);
   const blob = await canvas.convertToBlob({ type: 'image/png' });
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -55,7 +55,7 @@ const VIEWPORTS = [
 ] as const;
 
 beforeEach(() => {
-  Object.assign(core, { fetchMedia: vi.fn(png), forgetMedia: vi.fn() });
+  Object.assign(core, { fetchMedia: vi.fn(() => png(800)), forgetMedia: vi.fn() });
   Object.defineProperty(navigator, 'share', { value: () => Promise.resolve(), configurable: true });
 });
 
@@ -307,6 +307,14 @@ test('hiding the chrome hides the navigation arrows', async () => {
   await expect.poll(() => getComputedStyle(nav).visibility, { timeout: 3_000 }).toBe('hidden');
 });
 
+test('a panorama fits the mobile viewport even below 10% zoom', async () => {
+  Object.assign(core, { fetchMedia: () => png(6000) });
+  const { viewer } = await openViewer(390, 800);
+  const image = viewer.getByRole('img', { name: 'shot.png' });
+  await expect.element(image).toBeVisible();
+  await expect.poll(() => image.element().getBoundingClientRect().width).toBeLessThanOrEqual(390);
+});
+
 test('viewer refits a fitted image when the stage resizes', async () => {
   const { viewer } = await openViewer(1280, 900);
   const scale = () =>
@@ -335,4 +343,37 @@ test('timeline media opens after a standalone image closed from the backdrop', a
   await expect
     .element(screen.getByRole('dialog', { name: 'Media viewer', exact: true }))
     .toBeVisible();
+});
+
+async function closeWithEscape(open: (opener: HTMLButtonElement) => Promise<void>) {
+  await page.viewport(1280, 900);
+  const screen = await render(MediaViewerHostHarness);
+  const opener = document.createElement('button');
+  opener.textContent = 'Open image';
+  opener.addEventListener('click', () => {
+    mediaViewerState.open('$item', () => [imageItem()]);
+  });
+  document.body.append(opener);
+  await open(opener);
+  await expect
+    .element(screen.getByRole('dialog', { name: 'Media viewer', exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.poll(() => document.activeElement).toBe(opener);
+  const visible = opener.matches(':focus-visible');
+  opener.remove();
+  return visible;
+}
+
+test('closing with Escape keeps the focus ring off an opener that was clicked', async () => {
+  expect(await closeWithEscape((opener) => userEvent.click(opener))).toBe(false);
+});
+
+test('closing with Escape keeps the focus ring on an opener reached by keyboard', async () => {
+  expect(
+    await closeWithEscape(async (opener) => {
+      opener.focus({ focusVisible: true });
+      await userEvent.keyboard('{Enter}');
+    })
+  ).toBe(true);
 });

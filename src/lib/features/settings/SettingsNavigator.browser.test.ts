@@ -10,6 +10,7 @@ vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
 
 import { core } from '#lib/core/__mocks__/context.js';
+import { setLanguage } from '#lib/i18n.js';
 import { expectNoA11yViolations, ICONS_HIDDEN_BY_LAYOUT } from '#lib/test-support/a11y.js';
 
 import SettingsNavigator from './SettingsNavigator.svelte';
@@ -74,6 +75,21 @@ test.each(['autoplay animated images', 'autoplay gifs', 'webp', 'apng', 'avif'])
       .toBeVisible();
   }
 );
+
+test.each([
+  ['zh-Hans', '自动播放 GIF'],
+  ['fr', 'Jouer automatiquement les GIFs'],
+])('English search keeps the result label in %s', async (locale, label) => {
+  const { screen, field } = await mount();
+  const input = field.element();
+  try {
+    await setLanguage(locale);
+    await userEvent.fill(input, 'autoplay animated images');
+    await expect.element(screen.getByText(label, { exact: true })).toBeVisible();
+  } finally {
+    await setLanguage('en');
+  }
+});
 
 test('typing matches on the translated description, not just the name', async () => {
   const { field, results } = await mount();
