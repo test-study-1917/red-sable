@@ -512,7 +512,9 @@
     ) {
       await loadCachedWindow(requestId);
     }
-    visibleCount = Math.min(matching.length, visibleCount + 100);
+    if (visibleCount < matching.length) {
+      visibleCount = Math.min(matching.length, visibleCount + 100);
+    }
     await tick();
     if (panel.isConnected) panel.scrollTop += panel.scrollHeight - heightBefore;
   }

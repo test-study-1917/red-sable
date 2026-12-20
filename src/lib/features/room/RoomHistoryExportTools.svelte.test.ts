@@ -99,6 +99,51 @@ test('opening history allows immediate export of the current window without fetc
   });
 });
 
+test('scrolling an empty or short result does not shrink the history preview', async () => {
+  const page = Promise.withResolvers<Awaited<ReturnType<RoomHistoryExportContext['readPage']>>>();
+  const { panel, download } = openRoomHistory(() => page.promise);
+  await fireEvent.click(panel.getByRole('button', { name: '查看及导出聊天记录' }));
+  const dialog = within(panel.getByRole('dialog'));
+  const list = dialog.getByRole('region', { name: '聊天记录列表' });
+  const search = dialog.getByRole('searchbox', { name: '搜索聊天记录' });
+  const messages = () => list.querySelectorAll('article');
+  await fireEvent.click(dialog.getByRole('button', { name: '读取全部历史' }));
+  expect(messages()).toHaveLength(0);
+  await fireEvent.scroll(list);
+  await act(() => {
+    page.resolve({
+      items: Array.from({ length: 215 }, (_, index) =>
+        timelineItem(String(index), `Record ${index}`, { timestamp: index + 1 })
+      ),
+      cursor: null,
+      has_undecryptable_events: false,
+    });
+  });
+  expect(messages()).toHaveLength(100);
+  expect(messages()[0]).toHaveTextContent('Record 115');
+  expect(messages()[99]).toHaveTextContent('Record 214');
+
+  await fireEvent.input(search, { target: { value: 'Record 214' } });
+  expect(messages()).toHaveLength(1);
+  await fireEvent.scroll(list);
+  await fireEvent.input(search, { target: { value: 'no match' } });
+  expect(messages()).toHaveLength(0);
+  await fireEvent.scroll(list);
+  await fireEvent.input(search, { target: { value: '' } });
+  expect(messages()).toHaveLength(100);
+
+  Object.defineProperty(list, 'scrollHeight', { get: () => messages().length * 50 });
+  await fireEvent.scroll(list);
+  expect(messages()).toHaveLength(200);
+  expect(messages()[0]).toHaveTextContent('Record 15');
+  expect(list.scrollTop).toBe(5000);
+  await fireEvent.click(dialog.getByRole('button', { name: '导出 215 条 ▾' }));
+  await fireEvent.click(dialog.getByRole('button', { name: 'TXT (.txt)' }));
+  const file = download.mock.lastCall?.[0];
+  assert(file instanceof Blob);
+  expect(await file.text()).toContain('Record 0');
+});
+
 test('session-only cache still permits querying and saving history', async () => {
   const readPage = vi.fn<RoomHistoryExportContext['readPage']>().mockResolvedValue({
     cursor: null,
