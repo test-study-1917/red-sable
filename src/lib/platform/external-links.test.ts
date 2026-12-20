@@ -18,6 +18,7 @@ afterEach(() => {
   preferences.confirmExternalLinks = false;
   preferences.trustedLinkDomains = '';
   mocks.invoke.mockClear();
+  vi.restoreAllMocks();
 });
 
 function click(href: string, target = '_blank', text = ''): MouseEvent {
@@ -117,6 +118,24 @@ test('trust is saved only on confirmation and the original URL opens once', asyn
   await user.click(screen.getByRole('button', { name: 'Open link' }));
   expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('open_external_url', { url });
   expect(preferences.trustedLinkDomains).toBe('actual.example');
+});
+
+test('only the opener receives URL credentials, even if the opener echoes them on failure', async () => {
+  const user = userEvent.setup();
+  const url = 'https://private-user:private-pass@actual.example:8443/path?q=1#page';
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  mocks.invoke.mockRejectedValueOnce(new Error(url));
+  render(ExternalLinkConfirm);
+  click(url);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('actual.example');
+  expect(screen.getByText('https://actual.example:8443/path?q=1#page')).toBeVisible();
+  expect(screen.getByRole('dialog').textContent).not.toMatch(/private-user|private-pass/);
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Open link' }));
+  expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('open_external_url', { url });
+  expect(warn).toHaveBeenCalledWith('[sable links] app link unavailable');
+  expect(warn.mock.calls.flat().map(String).join('\n')).not.toMatch(/private-user|private-pass/);
 });
 
 test('credentials cannot disguise the actual host even if it is trusted', () => {

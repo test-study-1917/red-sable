@@ -17,6 +17,11 @@
   let parsed = $derived(url === null ? null : URL.parse(url));
   let isWeb = $derived(parsed !== null && isWebProtocol(parsed.protocol));
   let credentials = $derived(Boolean(parsed?.username || parsed?.password));
+  const displayUrl = $derived(
+    credentials && parsed
+      ? `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`
+      : url
+  );
   let trustableHost = $derived(
     isWeb && parsed && !claimedHost && !credentials && !parsed.hostname.startsWith('*.')
       ? normalizeTrustedDomain(parsed.hostname)
@@ -38,8 +43,8 @@
       );
     externalLinkRequest.current = null;
     trust = false;
-    void launch(href).catch((error: unknown) => {
-      console.warn('[sable links] app link unavailable', href, error);
+    void launch(href).catch(() => {
+      console.warn('[sable links] app link unavailable');
     });
   }
 </script>
@@ -67,7 +72,7 @@
         {i18n.t('externalLink.credentials', { actual: parsed.hostname })}
       </Alert>
     {/if}
-    <p class="external-link-url" dir="ltr">{url}</p>
+    <p class="external-link-url" dir="ltr">{displayUrl}</p>
     {#if trustableHost}
       <label class="trust">
         <input type="checkbox" bind:checked={trust} />
