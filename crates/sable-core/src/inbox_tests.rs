@@ -394,6 +394,57 @@ async fn a_direct_room_records_messages_the_push_rules_did_not_notify() {
 }
 
 #[tokio::test]
+async fn a_room_rule_that_notifies_every_event_records_messages_and_upgrades_but_not_state_changes()
+{
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room) = setup(&server, 1).await;
+    room.request_encryption_state().await.unwrap();
+    core.settings
+        .notification_content
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let state = |event_id: &str, kind: &str, content: serde_json::Value| {
+        json!({"type": kind, "state_key": "", "event_id": event_id,
+            "sender": User::Alice, "origin_server_ts": 1, "content": content})
+    };
+    let record = async |event: serde_json::Value| {
+        let raw = serde_json::from_value(event).unwrap();
+        core.signed_in()
+            .unwrap()
+            .inbox_entry(&room, &raw, &[Action::Notify])
+            .await
+    };
+
+    assert!(
+        record(state("$name", "m.room.name", json!({"name": "new"})))
+            .await
+            .is_none()
+    );
+    assert!(
+        record(state("$topic", "m.room.topic", json!({"topic": "new"})))
+            .await
+            .is_none()
+    );
+    assert!(
+        record(state(
+            "$create",
+            "m.room.create",
+            json!({"room_version": "11"})
+        ))
+        .await
+        .is_none()
+    );
+    assert!(record(message("$message", 1, None)).await.is_some());
+    let upgrade = record(state(
+        "$upgrade",
+        "m.room.tombstone",
+        json!({"body": "moved", "replacement_room": "!new:example.org"}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(upgrade.body.as_deref(), Some("upgraded this room"));
+}
+
+#[tokio::test]
 async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
     let server = MatrixMockServer::new().await;
     let (core, client, room, mut events) = setup_with_events(&server, 0).await;
@@ -2056,8 +2107,8 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .await
         .unwrap();
     let state = serde_json::from_value(json!({
-        "type": "m.room.name", "event_id": "$rename", "sender": User::Alice, "state_key": "",
-        "origin_server_ts": 600, "content": {"name": "New name"}
+        "type": "m.room.tombstone", "event_id": "$upgrade", "sender": User::Alice, "state_key": "",
+        "origin_server_ts": 600, "content": {"body": "moved", "replacement_room": "!new:example.org"}
     }))
     .unwrap();
     let state = session

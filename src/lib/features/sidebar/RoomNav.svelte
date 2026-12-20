@@ -1576,6 +1576,10 @@
     top: 0.125rem;
   }
 
+  .room-list.collapsed .room-row :global(.room-collapsed-badge.unread-badge-count) {
+    padding-inline: var(--space-050);
+  }
+
   .room-list.collapsed .room-category {
     flex: none;
     justify-content: center;

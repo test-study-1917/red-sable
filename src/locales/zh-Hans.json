@@ -63,6 +63,7 @@
     "rooms": "房间",
     "createSubspace": "创建子空间",
     "unreadMessages_other": "{{count, number}} 条未读消息",
+    "unreadMessagesAtLeast_other": "至少 {{count, number}} 条未读消息",
     "sortRecent": "最近活动"
   },
   "common": {
@@ -2088,8 +2089,8 @@
     "notificationCalls": "来电",
     "backgroundNotificationSounds": "后台运行时的声音",
     "notificationContentHint": "消息文本可能出现在锁屏上。",
-    "inboxRoomEvents": "在收件箱中提示房间事件",
-    "inboxRoomEventsHint": "加入房间、修改房间名称等事件符合通知规则时，将其计入未读活动提示。",
+    "inboxRoomEvents": "在未读活动中包含房间事件",
+    "inboxRoomEventsHint": "符合通知规则的回应、消息编辑和房间升级会在收件箱提示未读活动，不会单独增加铃铛上的数字。",
     "notificationEncryptedContent": "显示加密房间的文本",
     "notificationEncryptedContentHint": "在提醒中显示解密后的文本。某些平台在应用关闭时无法解密。",
     "richPushPayloads": "在推送中包含消息文本",

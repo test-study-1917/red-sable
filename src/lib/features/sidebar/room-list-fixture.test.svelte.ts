@@ -27,7 +27,7 @@ export function streamedRoomList() {
       subspaces: [],
       calendars: [],
       invites: [],
-      unread: { unread: 0, notifying: 0, highlight: 0, marked: false },
+      unread: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
       unread_rooms: [],
       descendants: [],
     }),
