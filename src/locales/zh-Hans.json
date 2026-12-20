@@ -2185,6 +2185,8 @@
     "pushersRemoveAll": "全部移除",
     "openRoomsAtUnread": "在第一条未读消息处打开房间",
     "openRoomsAtUnreadHint": "关闭时，房间会打开在最新消息处，未读标记会保留，直到你跳到它或忽略它。",
+    "jumpToLatestOnSend": "发送后跳到最新消息",
+    "jumpToLatestOnSendHint": "关闭后，发送消息时保留当前阅读位置。",
     "webUpdateAlertBody": "新版本的 {{appName}} 已就绪。",
     "callStatsOverlay": "在通话中显示屏幕共享统计",
     "alwaysInlineEditor": "始终使用内联编辑器",
