@@ -161,6 +161,78 @@ test.describe('on a pristine account', () => {
     await expect(inbox.getByRole('status').filter({ hasText: 'No unread DMs.' })).toBeVisible();
   });
 
+  for (const partial of [true, false]) {
+    const expected = partial ? '20+' : '45';
+    test(`after an offline gap, reading ${expected} messages leaves another room’s mention on the bell`, async ({
+      page,
+      app,
+      timeline,
+      guest,
+      proxiedAccount,
+      proxiedLogin,
+      homeserverProxy,
+    }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 1350, height: 850 });
+      await page.addInitScript(() => {
+        localStorage.setItem('sable-preferences', JSON.stringify({ showUnreadCounts: true }));
+      });
+
+      const reader = await proxiedAccount();
+      const name = 'Offline work';
+      const room = await guest.createRoom({ name, invite: [reader.userId] });
+      await reader.join(room);
+      if (partial) {
+        // Without a server notification count, only the synced page is known to be unread.
+        await reader.request('PUT', `client/v3/pushrules/global/room/${encodeURIComponent(room)}`, {
+          actions: [],
+        });
+      }
+      const other = await guest.createRoom({ name: 'Mentions', invite: [reader.userId] });
+      await reader.join(other);
+      const seen = await guest.sendMessage(room, 'Read up to here');
+      await reader.request(
+        'POST',
+        `client/v3/rooms/${encodeURIComponent(room)}/receipt/m.read/${encodeURIComponent(seen)}`,
+        {}
+      );
+      await proxiedLogin(reader);
+      await app.openRoomFromList(name);
+      await timeline.expectMessageSettled('Read up to here');
+      await expect(app.roomLink(name)).not.toHaveClass(/\bunread\b/);
+
+      await page.goto('/robots.txt');
+      await guest.sendMessage(other, `${reader.userId}: check the numbers`, {
+        'm.mentions': { user_ids: [reader.userId] },
+      });
+      for (let index = 1; index <= 45; index += 1) {
+        await guest.sendMessage(room, `While offline ${String(index)}`);
+      }
+      homeserverProxy.clearRequests();
+      await app.openRooms();
+
+      const count = app.roomLink(name).locator('.unread-badge-count');
+      const bell = page.getByRole('link', { name: /^Inbox, 1 unread notification\b/ });
+      await expect(count).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
+      await expect(bell).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
+      await expect(count).toHaveText(expected);
+      expect(
+        homeserverProxy.countWithBody(/^POST \S*\/sync\?/, '"timeline_limit":20')
+      ).toBeGreaterThan(0);
+
+      await app.openRoomFromList(name);
+      const latest = timeline.message('While offline 45');
+      await expect(latest).toBeVisible({ timeout: 30_000 });
+      await expect(timeline.jumpToLatest).toBeVisible({ timeout: 20_000 });
+      await expect(count).toBeVisible();
+      await timeline.jumpToLatest.click();
+      await expect(latest).toBeInViewport({ timeout: 20_000 });
+      await expect(count).toHaveCount(0, { timeout: 20_000 });
+      await expect(app.roomLink(name)).not.toHaveClass(/\bunread\b/);
+      await expect(bell).toHaveText('1');
+    });
+  }
+
   test('keeps the unread mention and its badge after a silent reaction', async ({
     page,
     app,

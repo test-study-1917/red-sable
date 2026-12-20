@@ -18,6 +18,7 @@ test('bookmarking a message surfaces it in the inbox and opens the event', async
   page,
   app,
   admin,
+  timeline,
 }) => {
   const roomName = `Bookmarks ${String(Date.now())}`;
   const roomId = await admin.createRoom({ name: roomName });
@@ -27,12 +28,15 @@ test('bookmarking a message surfaces it in the inbox and opens the event', async
 
   await app.openRoom(roomId);
 
+  const marker = timeline.itemByEventId(eventId).locator('.bookmark-mark');
+  await expect(marker).toHaveCount(0);
   await page.locator('.timeline-viewport').getByText(body, { exact: true }).click({
     button: 'right',
   });
   await page.getByRole('menuitem', { name: 'Bookmark' }).click();
   await expect.poll(() => bookmarkCount(admin)).toBeGreaterThan(previousCount);
 
+  await expect(marker).toBeVisible();
   await page.getByRole('link', { name: 'Inbox' }).click();
   await expect(page).toHaveURL(/\/inbox$/);
   await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
@@ -45,6 +49,7 @@ test('bookmarking a message surfaces it in the inbox and opens the event', async
   await row.getByRole('link').click();
   await expect(page).toHaveURL((url) => url.pathname.endsWith(encodeURIComponent(roomId)));
   await expect.poll(() => new URL(page.url()).searchParams.get('event')).toBe(eventId);
+  await expect(marker).toBeInViewport({ timeout: 15_000 });
 });
 
 test('removing a bookmark from the inbox takes it out of the list', async ({
