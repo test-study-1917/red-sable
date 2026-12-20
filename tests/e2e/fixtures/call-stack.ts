@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -12,7 +12,7 @@ const LIVEKIT_IMAGE = 'livekit/livekit-server:v1.13.11';
 const JWT_IMAGE = 'ghcr.io/element-hq/lk-jwt-service:0.8.0';
 const PROXY_IMAGE = 'caddy:2-alpine';
 
-const NETWORK = 'sable-e2e-call';
+const NETWORK = `sable-e2e-call-${String(process.pid)}`;
 const SERVER_NAME = 'hs.test';
 const HOMESERVER_PORT = 18108;
 const JWT_PORT = 18080;
@@ -22,12 +22,8 @@ const LIVEKIT_UDP_PORT = 7882;
 const REGISTRATION_TOKEN = 'sable-e2e';
 const LIVEKIT_KEY = 'devkey';
 const LIVEKIT_SECRET = 'secretsecretsecretsecretsecretsecret';
-const CONTAINERS = [
-  'sable-e2e-call-hs',
-  'sable-e2e-call-proxy',
-  'sable-e2e-call-lk',
-  'sable-e2e-call-jwt',
-];
+const CONTAINERS = [`${NETWORK}-hs`, `${NETWORK}-proxy`, `${NETWORK}-lk`, `${NETWORK}-jwt`];
+let configDirectory: string | undefined;
 
 export const CALL_HOMESERVER_URL = `http://127.0.0.1:${String(HOMESERVER_PORT)}`;
 export const CALL_PASSWORD = 'test-passw0rd';
@@ -38,8 +34,11 @@ async function docker(...args: string[]): Promise<string> {
 }
 
 export async function stopCallStack(): Promise<void> {
+  if (!configDirectory) return;
   await Promise.all(CONTAINERS.map((name) => docker('rm', '-f', name).catch(() => '')));
   await docker('network', 'rm', NETWORK).catch(() => '');
+  await rm(configDirectory, { recursive: true });
+  configDirectory = undefined;
 }
 
 // The JWT service validates each OpenID token against the federation API of the server named in
@@ -48,11 +47,12 @@ export async function stopCallStack(): Promise<void> {
 export async function startCallStack(): Promise<void> {
   await stopCallStack();
   const dir = await mkdtemp(join(tmpdir(), 'sable-call-stack-'));
+  configDirectory = dir;
   const caddyfile = join(dir, 'Caddyfile');
   const livekitConfig = join(dir, 'livekit.yaml');
   await writeFile(
     caddyfile,
-    `{\n  skip_install_trust\n}\n${SERVER_NAME}:8448 {\n  tls internal\n  reverse_proxy sable-e2e-call-hs:8008\n}\n`
+    `{\n  skip_install_trust\n}\n${SERVER_NAME}:8448 {\n  tls internal\n  reverse_proxy ${CONTAINERS[0]}:8008\n}\n`
   );
   await writeFile(
     livekitConfig,
@@ -78,7 +78,7 @@ export async function startCallStack(): Promise<void> {
     '--network',
     NETWORK,
     '-p',
-    `${String(HOMESERVER_PORT)}:8008`,
+    `127.0.0.1:${String(HOMESERVER_PORT)}:8008`,
     '--tmpfs',
     '/database',
     '-e',
@@ -128,13 +128,13 @@ export async function startCallStack(): Promise<void> {
     '--network',
     NETWORK,
     '-p',
-    `${String(LIVEKIT_PORT)}:${String(LIVEKIT_PORT)}`,
+    `127.0.0.1:${String(LIVEKIT_PORT)}:${String(LIVEKIT_PORT)}`,
     '-p',
-    `${String(LIVEKIT_TCP_PORT)}:${String(LIVEKIT_TCP_PORT)}`,
+    `127.0.0.1:${String(LIVEKIT_TCP_PORT)}:${String(LIVEKIT_TCP_PORT)}`,
     '-p',
-    `${String(LIVEKIT_UDP_PORT)}:${String(LIVEKIT_UDP_PORT)}/udp`,
+    `127.0.0.1:${String(LIVEKIT_UDP_PORT)}:${String(LIVEKIT_UDP_PORT)}/udp`,
     '-p',
-    `${String(JWT_PORT)}:${String(JWT_PORT)}`,
+    `127.0.0.1:${String(JWT_PORT)}:${String(JWT_PORT)}`,
     '-v',
     `${livekitConfig}:/etc/livekit.yaml:ro`,
     LIVEKIT_IMAGE,

@@ -114,8 +114,8 @@ for (const encrypted of [false, true]) {
   test(`a call still carries audio after one side leaves and rejoins in ${encrypted ? 'an encrypted' : 'a plain'} room`, async ({
     browser,
   }) => {
-    await startCallStack();
     try {
+      await startCallStack();
       const alice = await registerCallUser('alice');
       const bob = await registerCallUser('bob');
       const roomId = await createCallRoom(alice.accessToken, ROOM_NAME, [bob.userId], encrypted);
@@ -146,15 +146,6 @@ for (const encrypted of [false, true]) {
       }
       const alicePage = await aliceContext.newPage();
       const bobPage = await bobContext.newPage();
-      for (const [name, page] of [
-        ['alice', alicePage],
-        ['bob', bobPage],
-      ] as const) {
-        page.on('console', (message) => {
-          console.log(`[${name}] ${message.type()} ${message.text()}`);
-        });
-      }
-
       try {
         await signIn(alicePage, 'alice');
         await signIn(bobPage, 'bob');
@@ -191,6 +182,8 @@ for (const encrypted of [false, true]) {
         await alicePage.screenshot({ path: 'test-results/alice.png' });
         await bobPage.screenshot({ path: 'test-results/bob.png' });
         throw error;
+      } finally {
+        await Promise.all(contexts.map((context) => context.close()));
       }
     } finally {
       await stopCallStack();
