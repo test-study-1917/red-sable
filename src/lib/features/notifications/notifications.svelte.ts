@@ -7,7 +7,10 @@ import { appName, faviconUrl } from '#lib/deployment/brand.js';
 import { recordDebugLog } from '#lib/observability/debug-log.svelte.js';
 import { electronBridge } from '#lib/platform/electron.js';
 import { deliversWebPush } from '#lib/platform/notifications.js';
-import { watchNativePushMessages } from '#lib/platform/native-notifications.js';
+import {
+  dismissNativeRoomNotifications,
+  watchNativePushMessages,
+} from '#lib/platform/native-notifications.js';
 import { hasUnread, roomNotifications, type RoomUnread } from '#lib/rooms/unread.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { loadMediaUrl } from '#lib/ui/media-url.js';
@@ -17,7 +20,7 @@ import { isRingingCall, type PresentedAlertData } from './call-alert';
 import { InAppBanners, showsBanner, type Banner } from './in-app-banners.svelte';
 import { performNotificationAction } from './native-actions';
 import { body, enabled, title } from './present';
-import { retireReadAlerts, retireRoomAlerts } from './retire';
+import { type ListedLatest, listReached, retireReadAlerts, retireRoomAlerts } from './retire';
 import { playNotificationSound } from './sound';
 import { roomTag } from './tag';
 
@@ -29,8 +32,6 @@ export const [useNotificationCenter, provideNotificationCenter] =
 const AVATAR_SIZE = 96;
 const POSTED_RETIRE_DELAY_MS = 1000;
 type OpenRoom = (roomId: string, eventId: string | null) => void;
-
-const UNLISTED_GRACE_MS = 60_000;
 
 export class NotificationCenter {
   readonly banners = new InAppBanners();
@@ -48,7 +49,7 @@ export class NotificationCenter {
   private readonly unread = new Set<string>();
   private readonly retired = new Set<string>();
   private readonly unlisted = new Map<string, { eventId: string; shownAt: number }>();
-  private readonly readRooms = new Set<string>();
+  private readRooms = new Map<string, ListedLatest>();
   private readonly invites = new Map<string, boolean>();
   private readonly presented = new Map<string, Notification[]>();
   private readonly callAlerts = new Map<
@@ -215,13 +216,16 @@ export class NotificationCenter {
       const room = rooms.find((item) => item.room_id === roomId);
       if (room?.state === 'invited') {
         this.invites.set(roomId, true);
-      } else if (room !== undefined || appeared) {
+        continue;
+      }
+      if (room !== undefined || appeared) {
         settled.add(roomId);
+        if (room === undefined) this.readRooms.set(roomId, null);
       }
     }
 
-    const read: string[] = [];
     for (const room of rooms) {
+      this.readRooms.delete(room.room_id);
       if (room.state === 'invited') continue;
       if (hasUnread(unreadFor(room))) {
         this.unread.add(room.room_id);
@@ -232,7 +236,7 @@ export class NotificationCenter {
       }
       if (this.awaitingList(room)) continue;
 
-      read.push(room.room_id);
+      this.readRooms.set(room.room_id, room.latest_event);
       this.unread.delete(room.room_id);
       if (this.readThrough(room, this.pushed.get(room.room_id))) {
         this.pushed.delete(room.room_id);
@@ -243,29 +247,32 @@ export class NotificationCenter {
       settled.add(room.room_id);
     }
 
-    this.settleAll([...settled]);
-    if (preferences.clearNotificationsOnRead) this.retirePostedAlerts(read);
+    if (!preferences.clearNotificationsOnRead) {
+      for (const roomId of settled) this.forget(roomId);
+      this.readRooms.clear();
+      return;
+    }
+
+    // Only the batched pass knows which posted events the room list has reached.
+    this.retireAll([...settled], dismissNativeRoomNotifications);
+    this.retirePostedAlerts();
   }
 
   private awaitingList(room: RoomListItemView): boolean {
     const pending = this.unlisted.get(room.room_id);
     if (pending === undefined) return false;
-    const latest = room.latest_event;
-    const caughtUp =
-      latest?.event_id === pending.eventId ||
-      (latest?.timestamp ?? 0) >= pending.shownAt ||
-      Date.now() - pending.shownAt > UNLISTED_GRACE_MS;
-    if (!caughtUp) return true;
+    if (!listReached(room.latest_event, pending.eventId, pending.shownAt)) return true;
     this.unlisted.delete(room.room_id);
     return false;
   }
 
-  private retirePostedAlerts(roomIds: readonly string[]): void {
-    for (const roomId of roomIds) this.readRooms.add(roomId);
+  private retirePostedAlerts(): void {
+    if (this.readRooms.size === 0) return;
     this.retirePosted ??= setTimeout(() => {
       this.retirePosted = undefined;
-      const readRooms = [...this.readRooms];
-      this.readRooms.clear();
+      const readRooms = this.readRooms;
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- handed to one retire, never rendered
+      this.readRooms = new Map();
       const userId = this.client?.session?.user_id;
       if (userId === undefined) return;
       void retireReadAlerts(userId, readRooms).catch(failed('retiring read alerts'));
@@ -273,12 +280,11 @@ export class NotificationCenter {
   }
 
   private settle(roomId: string): void {
-    this.settleAll([roomId]);
-  }
-
-  private settleAll(roomIds: readonly string[]): void {
-    if (preferences.clearNotificationsOnRead) this.retireAll(roomIds);
-    else for (const roomId of roomIds) this.forget(roomId);
+    if (!preferences.clearNotificationsOnRead) {
+      this.forget(roomId);
+      return;
+    }
+    this.retireAll([roomId]);
   }
 
   private forget(roomId: string): void {
@@ -289,11 +295,7 @@ export class NotificationCenter {
     this.invites.delete(roomId);
   }
 
-  private retire(roomId: string): void {
-    this.retireAll([roomId]);
-  }
-
-  private retireAll(roomIds: readonly string[]): void {
+  private retireAll(roomIds: readonly string[], dismiss = retireRoomAlerts): void {
     if (roomIds.length === 0) return;
     for (const roomId of roomIds) {
       this.forget(roomId);
@@ -305,7 +307,7 @@ export class NotificationCenter {
 
     const userId = this.client?.session?.user_id;
     if (userId === undefined) return;
-    void retireRoomAlerts(userId, roomIds).catch(failed('retiring room alerts'));
+    void dismiss(userId, roomIds).catch(failed('retiring room alerts'));
   }
 
   present(view: NotificationView): void {
@@ -356,7 +358,7 @@ export class NotificationCenter {
       return;
     }
     if (notification.unread === 0 || this.reading === roomId) {
-      this.retire(roomId);
+      this.retireAll([roomId]);
       return;
     }
     if (notification.event_id === null) return;
@@ -391,7 +393,12 @@ export class NotificationCenter {
     const fromWorker = () =>
       showFromWorker(title(view), {
         ...options,
-        data: { roomId: view.room_id, userId: view.user_id, eventId: view.event_id },
+        data: {
+          roomId: view.room_id,
+          userId: view.user_id,
+          eventId: view.event_id,
+          postedAt: Date.now(),
+        },
       });
     if (deliversWebPush()) {
       await fromWorker();
