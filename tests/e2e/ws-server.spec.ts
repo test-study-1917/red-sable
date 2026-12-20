@@ -28,10 +28,17 @@ async function serverContext(browser: Browser, baseURL: string) {
   return context;
 }
 
-const test = base.extend({
+const test = base.extend<{ signedInClient: { coldStart: number } }>({
   context: async ({ context }, use) => {
     await localLogin(context);
     await use(context);
+  },
+  signedInClient: async ({ page, signIn }, use) => {
+    const coldStart = performance.now();
+    await signInToServer(page);
+    await signIn();
+    await use({ coldStart });
+    await signOutFromApp(page);
   },
   scratchRoom: async ({ bootstrap }, use, testInfo) => {
     const name = `Scratch ${String(testInfo.parallelIndex)} ${testInfo.testId}`;
@@ -177,15 +184,12 @@ test('logs in, sends a message, and shows it in a second server client', async (
   browser,
   page,
   scratchRoom,
-  signIn,
+  signedInClient,
   timeline,
 }) => {
-  const coldStart = performance.now();
-  await signInToServer(page);
-  await signIn();
   await app.openRoom(scratchRoom.roomId);
   await expect(app.roomHeading(scratchRoom.name)).toBeVisible();
-  const coldOpenMs = Math.round(performance.now() - coldStart);
+  const coldOpenMs = Math.round(performance.now() - signedInClient.coldStart);
   if (process.env.SABLE_WS_E2E_SINGLE_CLIENT === '1') {
     const warmStart = performance.now();
     await app.openRoom(scratchRoom.roomId);
@@ -204,6 +208,9 @@ test('logs in, sends a message, and shows it in a second server client', async (
     mimeType: 'image/png',
     buffer: testImage,
   });
+  const staged = page.getByRole('list', { name: 'Files ready to send' });
+  await expect(staged.getByRole('button', { name: 'Preview server-mode.png' })).toBeVisible();
+  await expect(app.sendMessage).toBeEnabled();
   await app.composer.press('Enter');
   await expectDecodedImage(timeline.image.locator('img'));
 
@@ -223,7 +230,6 @@ test('logs in, sends a message, and shows it in a second server client', async (
   } finally {
     await secondContext.close();
   }
-  await signOutFromApp(page);
 });
 
 test('loads avatars and decrypts image attachments', async ({
