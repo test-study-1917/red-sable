@@ -127,7 +127,11 @@ async-io = "2.6"
 webpki-roots = "1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-matrix_indexed_db_futures = { version = "0.7", features = ["list-databases", "typed-arrays", "version-change"] }
+matrix_indexed_db_futures = { version = "0.7", features = [
+  "list-databases",
+  "typed-arrays",
+  "version-change",
+] }
 matrix-sdk = { workspace = true, features = ["indexeddb", "js", "automatic-room-key-forwarding"] }
 matrix-sdk-indexeddb = { workspace = true, features = [
   "e2e-encryption",
