@@ -1254,6 +1254,10 @@ impl Core {
         let ended = self.session.current(Session::clone);
         if let Some(ended) = &ended {
             ended.state.ended.cancel();
+            #[cfg(not(target_family = "wasm"))]
+            {
+                *ended.state.served_media.lock() = crate::served_media::Registry::default();
+            }
             self.session_step("ending calls");
             // Before a logout revokes the token the hang-up is sent with.
             let calls = SignedIn::new(Arc::clone(self), ended.clone());
@@ -1287,6 +1291,14 @@ impl Core {
                 tracing::warn!("the session's tasks did not stop in time");
             }
             state.tasks_stopped.store(stopped, Ordering::SeqCst);
+            #[cfg(target_os = "android")]
+            self.emit(CoreEvent::UploadsChanged {
+                uploads: crate::protocol::UploadsView {
+                    loaded: 0,
+                    total: 0,
+                    failed: false,
+                },
+            });
             // After the handlers that record into it stopped.
             self.session_step("saving the inbox");
             self.flush_inbox_if_open(ended).await;

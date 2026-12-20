@@ -5,6 +5,7 @@ mod invites;
 mod keys;
 mod membership;
 mod notify;
+mod reactions;
 pub(crate) use invite_service::{IncomingCalls, validate_invite};
 
 pub(crate) struct ValidatedInvite {
@@ -1121,6 +1122,55 @@ impl SignedIn {
             .map_err(|error| self.core().failed("leave_call", error))?
     }
 
+    pub(crate) async fn send_call_reaction(
+        &self,
+        crate::api::calls::SendReactionParams {
+            session,
+            emoji,
+            name,
+            sound,
+        }: crate::api::calls::SendReactionParams,
+    ) -> Result<(), RpcError> {
+        let (room, event_id, mut cancel) = {
+            let calls = self.state().calls.lock().await;
+            let call = calls.get(session).ok_or(RpcCode::UnknownCall)?;
+            let state = call.state.lock().await;
+            if state.termination.ended.is_some() || !self.call_account_is_current(self.generation())
+            {
+                return Err(RpcCode::UnknownCall.into());
+            }
+            let event_id = state
+                .own_member()
+                .membership_event_id
+                .and_then(|id| id.parse().ok())
+                .ok_or(RpcCode::Unavailable)?;
+            (
+                call.room.clone(),
+                event_id,
+                call.termination_cancel.subscribe(),
+            )
+        };
+        let content = reactions::CallReactionEventContent {
+            relates_to: ruma::events::relation::Reference::new(event_id),
+            emoji,
+            name,
+            sound,
+        };
+        let content = serde_json::to_value(content).or_failed(self.core(), "send_call_reaction")?;
+        let request = room
+            .send_raw(termination::EVENT_TYPE, content)
+            .with_request_config(
+                matrix_sdk::config::RequestConfig::new()
+                    .timeout(Duration::from_secs(30))
+                    .disable_retry(),
+            );
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|cancelled| *cancelled) => Err(RpcCode::UnknownCall.into()),
+            result = request => result.map(|_| ()).or_failed(self.core(), "send_call_reaction"),
+        }
+    }
+
     /// Send the control event directly through the SDK; the attempt is scoped
     /// to this call and retains its transaction and payload across failures.
     pub(crate) async fn end_call_for_everyone(
@@ -1900,7 +1950,7 @@ mod tests {
                 created_ts: 0,
                 joined_ts: 0,
                 expires_at_ms: None,
-                sticky_event_id: None,
+                membership_event_id: None,
                 foci: Vec::new(),
                 screen_sharing: false,
                 deafened: false,

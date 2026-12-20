@@ -93,6 +93,8 @@ interface BaseSetting extends SettingsTargetDefinition {
 export interface BooleanSetting extends BaseSetting {
   type: 'boolean';
   key: BooleanPreference;
+  pending?: boolean;
+  setValue?: (value: boolean) => void;
   onChange?: (value: boolean) => void;
 }
 

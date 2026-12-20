@@ -2157,6 +2157,7 @@
       "messageSearch": "Message search",
       "personaPicker": "Profile picker",
       "personaTrigger": "Trigger",
+      "appLock": "App lock",
       "streamerMode": "Streamer mode"
     },
     "account": "Account",
@@ -3502,6 +3503,27 @@
     "streamerNotificationsHide": "Hide sender and content",
     "streamerNotificationsSuppress": "Do not show",
     "streamerMuteSounds": "Mute notification sounds",
+    "appLock": "Lock the app",
+    "appLockHint": "Asks for your biometrics or device passcode when the app opens or comes back, and hides it in the app switcher.",
+    "appLockGrace": "Lock after",
+    "appLockGraceHint": "How long the app can stay in the background before it asks again.",
+    "appLockGraceImmediate": "Immediately",
+    "appLockGrace1m": "1 minute",
+    "appLockGrace5m": "5 minutes",
+    "appLockGrace15m": "15 minutes",
+    "appLockNeedsCredential": "Set a device passcode in system settings, then try again.",
+    "callReactionSounds": "Your call reaction sounds",
+    "callReactionSoundsHint": "Pick an emoji and a name, then an audio file up to {{size}} MB and {{seconds}} seconds. It’s uploaded to your homeserver and appears in the reactions menu during calls. Element Call plays its generic sound instead.",
+    "callReactionSoundEmoji": "Emoji",
+    "callReactionSoundName": "Name",
+    "callReactionSoundPlay": "Play {{name}}",
+    "callReactionSoundRemove": "Remove {{name}}",
+    "notificationChimeUpload": "Choose file",
+    "notificationChimeErrors": {
+      "tooLarge": "That file is over {{size}} MB.",
+      "tooLong": "That sound is longer than {{seconds}} seconds.",
+      "undecodable": "This device can’t play that file."
+    },
     "streamerBannerTitle": "Streamer mode is on",
     "streamerBannerManual": "Manually enabled. Stays on when sharing ends.",
     "streamerBannerAutomatic": "Turned on automatically while you stream or share your screen.",
@@ -3514,6 +3536,12 @@
     "trustedLinkDomainsLabel": "Domain",
     "trustedLinkDomainsPlaceholder": "example.com or *.example.com",
     "trustedLinkDomainsRemove": "Stop trusting {{domain}}"
+  },
+  "appLock": {
+    "title": "{{name}} is locked",
+    "unlock": "Unlock",
+    "prompt": "Unlock to continue",
+    "promptTitle": "Unlock"
   },
   "errors": {
     "pageTitle": "Something went wrong",
@@ -4170,6 +4198,10 @@
     "sortFlagsHidden": "Hide from the picker"
   },
   "call": {
+    "reacted": "{{name}} reacted with {{reaction}}",
+    "reactions": "Reactions",
+    "react": "React with {{name}}",
+    "reactionFailed": "Couldn’t send that reaction.",
     "activeSpeakers": "Speaking now",
     "collapseParticipants": "Collapse participant panel",
     "expandParticipants": "Expand participant panel",
@@ -4745,6 +4777,7 @@
     "screenshare_start": "Start screensharing",
     "screenshare_stop": "Stop screensharing",
     "call_join": "Call join",
+    "call_reaction": "Call reactions",
     "call_leave": "Call leave"
   },
   "banner": {

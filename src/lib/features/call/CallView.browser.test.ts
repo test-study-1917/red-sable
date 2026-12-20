@@ -50,6 +50,9 @@ function activeCall({
     inputMode: 'voice-activity',
     encryptsMedia: false,
     canScreenShare: true,
+    reactions: new Map(),
+    customReactions: { list: [], load: async () => {} },
+    ownReactionActive: false,
     canSwitchCamera: true,
     audioRoutes: { list: () => Promise.resolve([]), select: () => Promise.resolve() },
     localVideo: overlay,
@@ -82,6 +85,22 @@ async function renderCall(session = activeCall(), splitChat = false) {
   screen.container.style.cssText = 'display:flex;width:402px;height:700px';
   return screen;
 }
+
+test('a narrow call opens its reaction sheet and sends without ending the call', async () => {
+  await page.viewport(360, 740);
+  const session = activeCall({ native: false });
+  const send = vi.fn(() => Promise.resolve());
+  session.sendReaction = send;
+  const screen = await renderCall(session);
+  screen.container.style.width = '360px';
+  await userEvent.click(screen.getByRole('button', { name: 'Reactions', exact: true }));
+  const party = page.getByRole('button', { name: 'React with party' });
+  await expect.element(party).toBeVisible();
+  await userEvent.click(party);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ name: 'party', emoji: '🎉' }));
+  await expect.element(party).not.toBeInTheDocument();
+  expect(session.lifecycle).toBe('active');
+});
 
 function playSharedScreen(video: HTMLVideoElement): MediaStream {
   const canvas = document.createElement('canvas');

@@ -377,6 +377,11 @@ pub enum CoreEvent {
         devices: Vec<DeviceView>,
     },
 
+    /// Every media upload in flight in this session, replaced whole on change.
+    UploadsChanged {
+        uploads: UploadsView,
+    },
+
     /// Fetched once per session start. `None` when the homeserver has no OAuth.
     #[serde(rename = "oauth_metadata")]
     OAuthMetadata {
@@ -544,6 +549,17 @@ pub enum CoreEvent {
     CallMembers {
         session: CallSessionId,
         members: Vec<CallMemberView>,
+    },
+
+    CallReaction {
+        session: CallSessionId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        user_id: OwnedUserId,
+        device_id: String,
+        identity: String,
+        emoji: String,
+        name: String,
+        sound: Option<String>,
     },
 
     IncomingCall {
@@ -3500,6 +3516,17 @@ pub struct OAuthMetadataView {
 pub struct HomeserverSoftwareView {
     pub name: Option<String>,
     pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct UploadsView {
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub loaded: u64,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub total: u64,
+    /// Set on the one update that follows an upload failing for good.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

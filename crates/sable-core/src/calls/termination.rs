@@ -12,7 +12,7 @@ use web_time::Instant;
 use super::membership::{CallMember, StickyMemberships};
 
 pub(super) const EVENT_TYPE: &str = "io.element.call.reaction";
-const TERMINATE: &str = "io.element.call.terminate";
+pub(super) const TERMINATE: &str = "io.element.call.terminate";
 pub(crate) const MODERATE: &str = "io.element.call.moderate";
 const GRACE_MS: u64 = 30_000;
 const ENCRYPTED_STICKY_WAIT_MS: u64 = 30_000;
@@ -27,6 +27,12 @@ pub(super) struct Candidate {
     transaction_id: Option<String>,
 }
 
+pub(super) fn has_reaction_fields(content: &Value) -> bool {
+    ["emoji", "name", "moe.sable.sound", "m.relates_to"]
+        .iter()
+        .any(|key| content.get(key).is_some())
+}
+
 impl Candidate {
     pub(super) fn parse(event: &Value) -> Option<Self> {
         if event.get("state_key").is_some() || event.pointer("/unsigned/redacted_because").is_some()
@@ -35,7 +41,9 @@ impl Candidate {
         }
         let content = event.get("content")?;
         let payload = match event.get("type")?.as_str()? {
-            EVENT_TYPE => content.get(TERMINATE)?,
+            EVENT_TYPE if !has_reaction_fields(content) && content.get(MODERATE).is_none() => {
+                content.get(TERMINATE)?
+            }
             TERMINATE => content,
             _ => return None,
         };
@@ -79,7 +87,8 @@ pub(super) fn moderation(
     }
     let content = event.get("content")?;
     let age_at_receipt = u128::from(age_ms.unwrap_or_default().max(0).unsigned_abs());
-    if content.get(TERMINATE).is_some()
+    if has_reaction_fields(content)
+        || content.get(TERMINATE).is_some()
         || age_at_receipt + received_at.elapsed().as_millis() > MODERATION_MAX_AGE_MS
     {
         return None;

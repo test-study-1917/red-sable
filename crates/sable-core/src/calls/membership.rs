@@ -353,7 +353,7 @@ pub(crate) struct CallMember {
     pub(crate) created_ts: u64,
     pub(crate) joined_ts: u64,
     pub(crate) expires_at_ms: Option<u64>,
-    pub(crate) sticky_event_id: Option<String>,
+    pub(crate) membership_event_id: Option<String>,
     pub(crate) foci: Vec<String>,
     pub(crate) screen_sharing: bool,
     pub(crate) deafened: bool,
@@ -492,7 +492,7 @@ pub(crate) async fn active_members(room: &Room) -> Vec<CallMember> {
                 expires_at_ms: membership
                     .expires_ts(Some(origin_server_ts))
                     .map(|expires| expires.get().into()),
-                sticky_event_id: None,
+                membership_event_id: Some(event.event_id.to_string()),
                 foci,
                 screen_sharing,
                 deafened,
@@ -842,7 +842,10 @@ impl StickyMemberships {
     }
 
     pub(super) fn observed_expiry(&self, member: &CallMember) -> Option<u64> {
-        self.deadlines.get(member.sticky_event_id.as_deref()?)
+        if member.mode != CallMode::Matrix2 {
+            return None;
+        }
+        self.deadlines.get(member.membership_event_id.as_deref()?)
     }
 
     pub(super) fn confirmed_departure(&self, member: &CallMember, now: u64) -> Option<u64> {
@@ -893,7 +896,7 @@ impl StickyMemberships {
                         created_ts: entry.created_ts,
                         joined_ts: entry.joined_ts,
                         expires_at_ms: Some(self.deadlines.at(&entry.event_id)),
-                        sticky_event_id: Some(entry.event_id.clone()),
+                        membership_event_id: Some(entry.event_id.clone()),
                         foci: member.foci.clone(),
                         screen_sharing: member.screen_sharing,
                         deafened: member.deafened,

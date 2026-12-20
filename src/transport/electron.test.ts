@@ -65,6 +65,32 @@ test('calls reach the core over the port the page hands to the preload', async (
   transport.close();
 });
 
+test('image registrations use an opaque handle instead of sending bytes to the renderer', async () => {
+  const { createElectronTransport } = await import('./electron');
+  const transport = createElectronTransport();
+  const reply = transport.mediaUrl?.('mxc://example.org/image', 96, 96);
+  await vi.waitFor(() => {
+    expect(fakeWindow.connections).toHaveLength(1);
+  });
+  const port = fakeWindow.connections[0];
+  port.onmessage = ({ data }: MessageEvent<{ id: number; mediaUrl?: unknown }>) => {
+    if (!data.mediaUrl) return;
+    expect(data.mediaUrl).toEqual({
+      source: 'mxc://example.org/image',
+      width: 96,
+      height: 96,
+      mime: null,
+    });
+    port.postMessage({ id: data.id, ok: { handle: 'opaque', mime: 'image/png', animated: false } });
+  };
+  await expect(reply).resolves.toEqual({
+    url: 'sable-media://media/opaque',
+    mime: 'image/png',
+    animated: false,
+  });
+  transport.close();
+});
+
 test('a core that exits rejects what is pending and the next call reconnects', async () => {
   const { createElectronTransport } = await import('./electron');
   const transport = createElectronTransport();

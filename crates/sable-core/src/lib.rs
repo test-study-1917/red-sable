@@ -39,6 +39,8 @@ mod link_previews;
 pub mod matrix_html;
 mod media;
 mod media_health;
+#[cfg(not(target_family = "wasm"))]
+mod media_kind;
 mod member_look;
 mod messages;
 #[cfg(not(target_family = "wasm"))]
@@ -82,6 +84,8 @@ mod sealed_account_data;
 pub mod search;
 #[cfg(not(target_family = "wasm"))]
 pub mod secrets;
+#[cfg(not(target_family = "wasm"))]
+pub mod served_media;
 pub mod session;
 mod settings;
 mod signed_in;
@@ -105,6 +109,8 @@ mod timeline_overlay;
 mod timelines;
 pub mod tls;
 mod tunnel;
+#[cfg(any(target_os = "android", test))]
+mod upload_progress;
 mod usage_history;
 mod utd;
 mod verification;
@@ -247,6 +253,8 @@ impl Drop for ForegroundPagination {
 type ThreadKey = (OwnedRoomId, OwnedEventId);
 
 pub(crate) struct SessionState {
+    #[cfg(not(target_family = "wasm"))]
+    served_media: parking_lot::Mutex<served_media::Registry>,
     ended: tokio_util::sync::CancellationToken,
     /// Cancelled when a logout ends the session, so the methods still running on it stop.
     discarded: tokio_util::sync::CancellationToken,
@@ -316,6 +324,8 @@ pub(crate) struct SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_family = "wasm"))]
+            served_media: parking_lot::Mutex::default(),
             ended: tokio_util::sync::CancellationToken::new(),
             discarded: tokio_util::sync::CancellationToken::new(),
             generation: AtomicU64::new(0),

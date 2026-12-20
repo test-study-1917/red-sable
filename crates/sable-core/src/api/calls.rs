@@ -22,6 +22,7 @@ domain! {
     end_for_everyone,
     set_screen_sharing,
     set_deafened,
+    send_reaction,
     own_key_in_use,
     decline,
 }
@@ -191,6 +192,24 @@ impl SessionHandler for SetScreenSharingParams {
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
         session.set_call_screen_sharing(self).await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SendReactionParams {
+    pub session: CallSessionId,
+    pub emoji: String,
+    pub name: String,
+    #[serde(default)]
+    pub sound: Option<String>,
+}
+
+impl SessionHandler for SendReactionParams {
+    type Ok = ();
+
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.send_call_reaction(self).await
     }
 }
 

@@ -7,6 +7,8 @@ import { CoreError } from '#src/transport';
 import {
   animatedImage,
   cachedMediaUrl,
+  cachedMediaAnimated,
+  clearMediaUrls,
   discardMediaUrl,
   holdMediaUrl,
   loadMediaUrl,
@@ -33,6 +35,37 @@ function session(accountId: string, userId: string, deviceId: string) {
     needs_reauth: false,
   };
 }
+
+test('native images use one shell URL without fetching bytes into the web view', async () => {
+  const media = {
+    mediaUrl: vi.fn(() =>
+      Promise.resolve({ url: 'sable-media://media/id', mime: 'image/webp', animated: true })
+    ),
+    fetchMedia: vi.fn(() => Promise.resolve(new Uint8Array([1]))),
+  };
+  const core = { session: session('native', '@a:example.org', 'one'), media };
+  const source = 'mxc://example.org/animated';
+  await expect(loadMediaUrl(core, source, 24, 24)).resolves.toBe('sable-media://media/id');
+  expect(cachedMediaAnimated(core, source, 24, 24)).toBe(true);
+  expect(media.fetchMedia).not.toHaveBeenCalled();
+  clearMediaUrls();
+  expect(cachedMediaUrl(core, source, 24, 24)).toBeUndefined();
+});
+
+test('an old native response cannot republish a URL after switching accounts', async () => {
+  const media = {
+    mediaUrl: () =>
+      Promise.resolve({ url: 'sable-media://media/old', mime: 'image/jpeg', animated: null }),
+    fetchMedia: vi.fn(() => Promise.resolve(new Uint8Array([1]))),
+  };
+  const core = { session: session('native', '@a:example.org', 'one'), media };
+  const source = 'mxc://example.org/pending';
+  const old = loadMediaUrl(core, source, 24, 24);
+  clearMediaUrls();
+  await expect(old).rejects.toThrow('Media session ended');
+  expect(cachedMediaUrl(core, source, 24, 24)).toBeUndefined();
+  await expect(loadMediaUrl(core, source, 24, 24)).resolves.toBe('sable-media://media/old');
+});
 
 test('encrypted media shares one request and URL across display sizes', async () => {
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:encrypted-sizes');
