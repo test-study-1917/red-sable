@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uploads_channel_name">上传</string>
+    <string name="uploads_notification_title">正在上传附件</string>
+</resources>

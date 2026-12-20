@@ -105,6 +105,8 @@ mod timeline_overlay;
 mod timelines;
 pub mod tls;
 mod tunnel;
+#[cfg(any(target_os = "android", test))]
+mod upload_progress;
 mod usage_history;
 mod utd;
 mod verification;

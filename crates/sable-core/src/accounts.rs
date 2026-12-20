@@ -1287,6 +1287,14 @@ impl Core {
                 tracing::warn!("the session's tasks did not stop in time");
             }
             state.tasks_stopped.store(stopped, Ordering::SeqCst);
+            #[cfg(target_os = "android")]
+            self.emit(CoreEvent::UploadsChanged {
+                uploads: crate::protocol::UploadsView {
+                    loaded: 0,
+                    total: 0,
+                    failed: false,
+                },
+            });
             // After the handlers that record into it stopped.
             self.session_step("saving the inbox");
             self.flush_inbox_if_open(ended).await;

@@ -719,6 +719,19 @@ fn spawn_event_pump<R: tauri::Runtime>(
                     sentry::capture_failure(log_id, context, report);
                 }
             }
+            #[cfg(target_os = "android")]
+            if let Some(uploads) = batch.iter().rev().find_map(|event| match event {
+                CoreEvent::UploadsChanged { uploads } => Some(*uploads),
+                CoreEvent::SessionEnded { .. } => Some(sable_core::protocol::UploadsView {
+                    loaded: 0,
+                    total: 0,
+                    failed: false,
+                }),
+                _ => None,
+            }) && let Err(error) = mobile::keep_uploads_alive(uploads)
+            {
+                tracing::warn!(%error, "upload service not updated");
+            }
             event_sink.send(std::mem::take(&mut batch));
 
             if showing.is_empty() {

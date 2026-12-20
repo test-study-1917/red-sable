@@ -82,6 +82,7 @@ class MainActivity : TauriActivity() {
     nativeProxyRelay(filesDir.absolutePath)?.let(::routeWebViewThrough)
     val reporting = getSharedPreferences("sentry", MODE_PRIVATE).getBoolean("enabled", false)
     NativeSentry.apply(this, reporting)
+    UploadKeepAlive.attach(this)
     enableEdgeToEdge()
     val heldAnswer = intent.takeIf { CallAnswer.waitsForUnlock(this, it) }
     if (heldAnswer != null) setIntent(Intent(Intent.ACTION_MAIN))
@@ -616,6 +617,11 @@ class MainActivity : TauriActivity() {
       val activity = instance ?: return
       activity.runOnUiThread { activity.routeWebViewThrough(proxy) }
     }
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
+    fun reportUploadsNative(loaded: Long, total: Long) = UploadKeepAlive.report(loaded, total)
 
     @Keep
     @JvmStatic
