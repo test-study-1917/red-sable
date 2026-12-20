@@ -373,9 +373,9 @@
     display: flex;
     font-size: var(--font-size-subheading);
     gap: var(--space-150);
-    height: var(--line-height-heading);
     line-height: var(--line-height-heading);
     margin: 0;
+    min-height: max(24px, var(--size-x400));
     padding: 0;
     user-select: text;
   }
