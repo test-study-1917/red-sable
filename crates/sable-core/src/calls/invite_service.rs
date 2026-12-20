@@ -763,8 +763,8 @@ mod tests {
             calls.enqueue(&room, &raw).await;
             let (room, event, received) = receive.try_recv().unwrap();
             watcher.observe(&room, &event, received).await;
-            let watched = watcher.rooms.get_mut(room.room_id()).unwrap();
-            let (starts, _) = watched
+            let state = watcher.rooms.get_mut(room.room_id()).unwrap();
+            let (starts, _) = state
                 .invitations
                 .reconcile(room.own_user_id().as_str(), now);
             assert_eq!(starts.len(), count);
