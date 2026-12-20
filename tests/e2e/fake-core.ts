@@ -587,6 +587,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
     >();
     const arrivals: TimelineItemView[] = [];
     const coreTimelines = new Map<number, TimelineItemView[]>();
+    const threadSnapshots = new Map<string, TimelineItemView[]>();
     const applyCoreDiff = (items: TimelineItemView[], diff: VectorDiff<TimelineItemView>): void => {
       switch (diff.op) {
         case 'append':
@@ -1630,6 +1631,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           redactable: false,
           visibility: 'always',
         };
+        if (focus.kind === 'thread') {
+          const snapshot = threadSnapshots.get(focus.root_event_id);
+          if (snapshot) return { subscription, items: [...snapshot], aggregations: [] };
+        }
         if (workerMode === 'thread_discovery' && focus.kind === 'thread') {
           return {
             subscription,
@@ -1799,6 +1804,9 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             });
           }, 250);
           return { direction: params.direction, reached_end: page >= 16, added: values.length > 0 };
+        }
+        if (params.direction === 'forward') {
+          return { direction: params.direction, reached_end: true, added: false };
         }
         state.page += 1;
         const page = state.page;
@@ -2256,7 +2264,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             reply = { id: request.id, ok };
             if (method === 'timeline.subscribe') {
               const subscribed = ok as RpcResult<Rpc['timeline']['subscribe']>;
-              coreTimelines.set(subscribed.subscription, [...subscribed.items]);
+              const items = [...subscribed.items];
+              coreTimelines.set(subscribed.subscription, items);
+              const { focus } = params as RpcParams<Rpc['timeline']['subscribe']>;
+              if (focus?.kind === 'thread') threadSnapshots.set(focus.root_event_id, items);
             }
           } catch (error) {
             if (!(error instanceof FakeCoreError)) throw error;
