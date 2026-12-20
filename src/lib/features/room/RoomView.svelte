@@ -437,20 +437,6 @@
       })
   );
 
-  let composerMounted = $state(false);
-  $effect(() => {
-    if (composerMounted) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
-      timer = setTimeout(() => {
-        composerMounted = true;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  });
   let resolvedPermalink = $derived(
     permalinkTarget?.roomId === resolvedRoomId && permalinkTarget.eventId === eventId
       ? permalinkTarget
@@ -1047,7 +1033,6 @@
         {tombstoneJoin}
         {rules}
         tombstoned={isTombstoned}
-        mounted={composerMounted}
         {canPost}
         {canReact}
         onReplyStep={(direction) =>
