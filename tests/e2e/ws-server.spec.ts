@@ -14,7 +14,7 @@ import { AuthFlow } from './pages/AuthFlow';
 import { registerUser } from './fixtures/continuwuity';
 
 // Leave discovery to the explicit local login URL, including in new tabs.
-function localLogin(context: BrowserContext): Promise<void> {
+function localLogin(context: BrowserContext) {
   return context.route('**/config.json', async (route) => {
     const response = await route.fetch();
     const config = (await response.json()) as object;
