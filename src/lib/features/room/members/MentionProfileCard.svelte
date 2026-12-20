@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { serverNameOf } from '#lib/matrix-id.js';
   import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
   import { SUPPORTER_BADGE_FIELD } from '#lib/profile/fields.js';
@@ -175,9 +176,9 @@
   });
 
   let shown = $derived(roomMember ?? currentProfile);
-  let realName = $derived(shown?.real_name ?? userId);
+  let realName = $derived(shown?.real_name ?? redact(userId));
   let realAvatar = $derived(shown?.real_avatar_url ?? null);
-  let displayName = $derived(shown?.display_name ?? userId);
+  let displayName = $derived(shown?.display_name ?? redact(userId));
   let avatarUrl = $derived(shown?.avatar_url ?? null);
   let overrideColors = $derived(profileOverrides.colors(userId));
   let overrideOpen = $state(false);
@@ -714,7 +715,7 @@
     : i18n.t('timeline.profilePromoteEqualTitle', { name: displayName })}
   description={isSelf
     ? i18n.t('timeline.profileDemoteSelfBody')
-    : i18n.t('timeline.profilePromoteEqualBody', { name: displayName, user: userId })}
+    : i18n.t('timeline.profilePromoteEqualBody', { name: displayName, user: redact(userId) })}
   confirmLabel={isSelf
     ? i18n.t('timeline.profileDemoteSelfConfirm')
     : i18n.t('timeline.profilePromoteEqualConfirm')}

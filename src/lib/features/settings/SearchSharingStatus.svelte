@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import type {
     SearchPeerCandidateStatus,
     SearchPeerOutcome,
@@ -164,7 +165,7 @@
         id="search-sharing-last-copy"
         title={i18n.t('settings.searchPeerLastCopy')}
         description={i18n.t('settings.searchPeerLastCopyDetail', {
-          device: sharing.last_copy.name ?? sharing.last_copy.device_id,
+          device: sharing.last_copy.name ?? redact(sharing.last_copy.device_id),
           count: sharing.last_copy.rooms,
           when: `${formatDate(sharing.last_copy.at_ms)} ${formatTime(sharing.last_copy.at_ms)}`,
         })}
@@ -189,7 +190,7 @@
     {#if supported && sharing.state === 'choosing'}
       {#each sharing.candidates as candidate (candidate.device_id)}
         <SettingsRow
-          title={candidate.name ?? candidate.device_id}
+          title={candidate.name ?? redact(candidate.device_id)}
           description={i18n.t('settings.searchPeerChoiceDetails', {
             id: candidate.device_id,
             count: candidate.documents,
@@ -229,8 +230,8 @@
       </SettingsRow>
       {#each sharing.state === 'choosing' ? [] : sharing.candidates as candidate (candidate.device_id)}
         <SettingsRow
-          title={candidate.name ?? candidate.device_id}
-          description={candidate.device_id}
+          title={candidate.name ?? redact(candidate.device_id)}
+          description={redact(candidate.device_id)}
         >
           <code>
             {i18n.t('settings.searchPeerDebugCandidate', {

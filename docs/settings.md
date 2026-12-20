@@ -53,6 +53,7 @@ accepts the same settings except those marked deployment only.
 - `messageActionReactions` (Show recent reactions in the hover toolbar): `true` or `false`. Default `true`.
 - `hideTypingIndicators` (Hide typing indicators): `true` or `false`. Default `false`.
 - `groupMembersByPresence` (Group members by presence): `true` or `false`. Default `true`.
+- `confirmExternalLinks` (Ask before opening links): `true` or `false`. Default `false`. Deployment only.
 
 ## Appearance
 
@@ -176,6 +177,11 @@ accepts the same settings except those marked deployment only.
 - `sendTypingNotifications` (Send typing notifications): `true` or `false`. Default `true`.
 - `sendReadReceipts` (Read receipts): `true` or `false`. Default `true`.
 - `sendPresence` (Online status): `true` or `false`. Default `true`.
+- `streamerMode` (Turn on manually): `true` or `false`. Default `false`. Deployment only.
+- `streamerModeAuto` (Turn on automatically): `true` or `false`. Default `true`. Deployment only.
+- `streamerHidePersonalInfo` (Hide personal information): `true` or `false`. Default `true`. Deployment only.
+- `streamerNotifications` (Notifications): One of `hide`, `suppress`. Default `hide`. Deployment only.
+- `streamerMuteSounds` (Mute notification sounds): `true` or `false`. Default `true`. Deployment only.
 - `blurMedia` (Blur media until hovered): `true` or `false`. Default `false`.
 - `blurAvatars` (Blur profile pictures until hovered): `true` or `false`. Default `false`.
 - `blurEmotes` (Blur emotes until hovered): `true` or `false`. Default `false`.
@@ -284,6 +290,7 @@ accepts the same settings except those marked deployment only.
 - `pronounPillLimit`: One of `1`, `2`, `3`, `all`. Default `3`.
 - `pronounPillLength`: One of `12`, `16`, `24`, `all`. Default `all`.
 - `composerButtonOrder`: List of `gif`, `sticker`, `emoticon`, `persona`, `format`, `separator:0`, `separator:1`, `separator:2`, `separator:3`, `separator:4`, `separator:5`, `separator:6`, `separator:7`, `separator:8`. Default `["gif","sticker","emoticon","separator:0","persona","format"]`.
+- `trustedLinkDomains`: Text. Default empty. Deployment only.
 - `personaGrid`: `true` or `false`. Default `true`.
 - `personaAlternateAvatar`: `true` or `false`. Default `false`.
 - `presence`: One of `online`, `unavailable`, `busy`, `offline`. Default `online`. Deployment only.

@@ -2104,7 +2104,8 @@
       "twitterEmoji": "Twemoji, emoji style, emoji font",
       "typing": "Typing indicator, is typing",
       "urlPreviews": "Embeds, unfurl, link cards, url preview",
-      "weekStart": "Monday, Sunday, calendar, week"
+      "weekStart": "Monday, Sunday, calendar, week",
+      "streamerMode": "Streaming, screen sharing, OBS, hide personal information, privacy"
     },
     "groups": {
       "themes": "Themes",
@@ -2149,7 +2150,8 @@
       "callCompat": "Compatibility",
       "messageSearch": "Message search",
       "personaPicker": "Profile picker",
-      "personaTrigger": "Trigger"
+      "personaTrigger": "Trigger",
+      "streamerMode": "Streamer mode"
     },
     "account": "Account",
     "about": "About",
@@ -3482,7 +3484,30 @@
     "presenceSharingUser": {
       "allow": "Always share",
       "deny": "Never share"
-    }
+    },
+    "streamerMode": "Turn on manually",
+    "streamerModeHint": "Hide personal information and quiet notifications. Stays on when sharing ends.",
+    "streamerModeAuto": "Turn on automatically",
+    "streamerModeAutoHint": "Turns on when you share your screen in a call or the desktop app detects a capture app like OBS. Turns off when both stop.",
+    "streamerHidePersonalInfo": "Hide personal information",
+    "streamerHidePersonalInfoHint": "Mask Matrix IDs, email addresses, room addresses, device IDs and recovery keys. Message text stays visible.",
+    "streamerNotifications": "Notifications",
+    "streamerNotificationsHint": "Mobile system alerts are paused because they can reveal room names.",
+    "streamerNotificationsHide": "Hide sender and content",
+    "streamerNotificationsSuppress": "Do not show",
+    "streamerMuteSounds": "Mute notification sounds",
+    "streamerBannerTitle": "Streamer mode is on",
+    "streamerBannerManual": "Manually enabled. Stays on when sharing ends.",
+    "streamerBannerAutomatic": "Turned on automatically while you stream or share your screen.",
+    "streamerBannerTurnOff": "Turn off",
+    "confirmExternalLinks": "Ask before opening links",
+    "confirmExternalLinksHint": "Links to sites you haven’t trusted ask for confirmation first. Links whose text names a different site always do.",
+    "trustedLinkDomains": "Trusted link domains",
+    "trustedLinkDomainsHint": "Links to these domains open without asking. Use *.example.com to cover a domain and all of its subdomains.",
+    "trustedLinkDomainsEmpty": "No trusted domains yet.",
+    "trustedLinkDomainsLabel": "Domain",
+    "trustedLinkDomainsPlaceholder": "example.com or *.example.com",
+    "trustedLinkDomainsRemove": "Stop trusting {{domain}}"
   },
   "errors": {
     "pageTitle": "Something went wrong",
@@ -4472,7 +4497,8 @@
     "hangUp": "Leave the call",
     "toggleEmojiPicker": "Toggle the emoji picker",
     "toggleGifPicker": "Toggle the GIF picker",
-    "toggleStickerPicker": "Toggle the sticker picker"
+    "toggleStickerPicker": "Toggle the sticker picker",
+    "toggleStreamerMode": "Toggle streamer mode"
   },
   "calendar": {
     "label": "Calendar",
@@ -4667,7 +4693,12 @@
   "externalLink": {
     "title": "Open this link in another app?",
     "description": "This link isn’t a web address. Opening it hands it to whichever app on this device is registered for it.",
-    "confirm": "Open link"
+    "confirm": "Open link",
+    "webTitle": "Open this link?",
+    "webDescription": "This opens the address below outside Sable.",
+    "mismatch": "The link text says {{claimed}} but it goes to {{actual}}.",
+    "credentials": "This address contains login information. The destination is {{actual}}.",
+    "trust": "Always trust {{domain}}"
   },
   "crop": {
     "titleAvatar": "Crop picture",

@@ -39,6 +39,8 @@ beforeEach(() => {
   mocks.ackWebPusher.mockClear();
   mocks.watchNativePushMessages.mockClear();
   mocks.sound.mockClear();
+  preferences.streamerMode = false;
+  preferences.streamerNotifications = 'hide';
   preferences.systemNotifications = false;
   preferences.notificationSounds = true;
   preferences.notifyOnce = true;
@@ -794,6 +796,43 @@ function stubSystemAlerts(): ReturnType<typeof vi.fn> {
   preferences.notificationContent = true;
   return show;
 }
+
+test('streamer mode masks banners and system alerts and restores normal previews afterwards', () => {
+  const show = stubSystemAlerts();
+  preferences.inAppBanners = true;
+  const notifications = center();
+  const mention = bannerMessage({ mention: true, sender_avatar_url: 'mxc://example.org/avatar' });
+  notifications.present(mention);
+  expect(notifications.banners.items[0]?.title).toBe('Room');
+
+  preferences.streamerMode = true;
+  notifications.hidePreviews();
+  mocks.sound.mockClear();
+  expect(notifications.banners.announced).toBeNull();
+  notifications.present(mention);
+  expect(notifications.banners.announced).toMatchObject({
+    title: 'Sable',
+    body: 'New message',
+    segments: ['New message'],
+    avatar: null,
+  });
+  notifications.present(bannerMessage());
+  expect(show.mock.calls[0]).toMatchObject(['Sable', { body: 'New message' }]);
+  expect(mocks.sound).not.toHaveBeenCalled();
+
+  preferences.streamerNotifications = 'suppress';
+  notifications.hidePreviews();
+  notifications.present(mention);
+  notifications.present(bannerMessage());
+  expect(notifications.banners.items).toEqual([]);
+  expect(show).toHaveBeenCalledOnce();
+  expect(mocks.retire).not.toHaveBeenCalled();
+
+  preferences.streamerMode = false;
+  notifications.present(mention);
+  expect(notifications.banners.items[0]).toMatchObject({ title: 'Room', body: 'Bob: hello' });
+  notifications.stop();
+});
 
 test('mentions and direct messages become one in-app banner per room instead of a system alert', async () => {
   const show = stubSystemAlerts();

@@ -457,6 +457,30 @@ test('joining clears screen shares watched in an earlier call', async () => {
   expect(session.watchedScreenShareIds).toEqual([]);
 });
 
+test('screen privacy covers the picker and reconnection until local capture stops', async () => {
+  const { client, transport, emitTransportState } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  transport.capabilities = {
+    screenShare: { setEnabled: () => Promise.reject(new DOMException('Cancelled', 'AbortError')) },
+  };
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  const picker = session.shareScreenWith({ kind: 'none' });
+  expect(session.capturingScreen).toBe(true);
+  await picker;
+  expect(session.capturingScreen).toBe(false);
+
+  emitTransportState({
+    ...idleTransportState(),
+    connection: 'connected',
+    screenShareEnabled: true,
+  });
+  emitTransportState({ ...session.transport, connection: 'reconnecting' });
+  expect(session.capturingScreen).toBe(true);
+  emitTransportState({ ...session.transport, screenShareEnabled: false });
+  expect(session.capturingScreen).toBe(false);
+});
+
 test('the core is told when the local screen share starts and stops', async () => {
   const { client, transport, emitTransportState, setCallScreenSharing } = harness();
   const session = new CallSession(client, { createTransport: () => transport });

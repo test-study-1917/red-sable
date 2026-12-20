@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import ArrowsDownUpIcon from 'phosphor-svelte/lib/ArrowsDownUpIcon';
   import type {
     MemberView,
@@ -306,7 +307,7 @@
     const target = moderationTarget;
     if (target === null) return '';
     const member = members.find((entry) => entry.user_id === target.userId);
-    return member ? memberName(member) : target.userId;
+    return member?.display_name ?? redact(target.userId);
   });
 
   function openModeration(userId: string, action: 'kick' | 'ban'): void {
@@ -426,7 +427,7 @@
                   onProfile={openProfile}
                 >
                   {#snippet trailing()}
-                    <span class="user-id">{member.user_id}</span>
+                    <span class="user-id">{redact(member.user_id)}</span>
                   {/snippet}
                 </MemberIdentityRow>
               {/snippet}
@@ -567,7 +568,7 @@
               {#snippet copy()}
                 <MemberIdentityRow userId={entry.user_id} members={noMembers}>
                   {#snippet trailing()}
-                    <span class="user-id">{entry.user_id}</span>
+                    <span class="user-id">{redact(entry.user_id)}</span>
                   {/snippet}
                 </MemberIdentityRow>
               {/snippet}
@@ -633,12 +634,14 @@
 <ConfirmDialog
   open={powerConfirm !== null}
   title={promoted
-    ? i18n.t('timeline.profilePromoteEqualTitle', { name: memberName(promoted) })
+    ? i18n.t('timeline.profilePromoteEqualTitle', {
+        name: promoted.display_name ?? redact(promoted.user_id),
+      })
     : i18n.t('timeline.profileDemoteSelfTitle')}
   description={promoted
     ? i18n.t('timeline.profilePromoteEqualBody', {
-        name: memberName(promoted),
-        user: promoted.user_id,
+        name: promoted.display_name ?? redact(promoted.user_id),
+        user: redact(promoted.user_id),
       })
     : i18n.t('timeline.profileDemoteSelfBody')}
   confirmLabel={promoted

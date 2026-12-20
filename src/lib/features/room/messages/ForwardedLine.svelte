@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFatIcon';
 
   import type { ForwardedView, MemberView } from '#src/generated/protocol';
@@ -28,8 +29,9 @@
   );
   let label = $derived.by(() => {
     if (forwarded.sender) {
+      const name = memberName(members, forwarded.sender);
       return i18n.t('timeline.forwardedFromUser', {
-        user: memberName(members, forwarded.sender),
+        user: name === forwarded.sender ? redact(name) : name,
       });
     }
     if (sameRoom) return i18n.t('timeline.forwardedFromEarlier');

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -55,7 +56,7 @@
   );
   const ownProfile = new UserProfile(core, () => core.session?.user_id);
   let activeProfile = $derived(ownProfile.current);
-  let displayName = $derived(activeProfile?.display_name ?? core.session?.user_id ?? '?');
+  let displayName = $derived(activeProfile?.display_name ?? redact(core.session?.user_id ?? '?'));
   let userStatus = $derived(
     resolveUserStatus(activeProfile, presenceStore.get(core.session?.user_id ?? ''))
   );
@@ -262,7 +263,7 @@
   {#if accountToLogout}
     <div class="logout-dialog">
       <h2>{i18n.t('settings.logout')}</h2>
-      <p>{accountToLogout.user_id}</p>
+      <p>{redact(accountToLogout.user_id)}</p>
       <DialogActions>
         <Button variant="ghost" disabled={switching} onclick={() => (logoutAccountId = null)}
           >{i18n.t('common.cancel')}</Button

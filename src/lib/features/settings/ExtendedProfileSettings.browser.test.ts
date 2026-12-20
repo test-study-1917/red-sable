@@ -9,11 +9,13 @@ vi.mock('#lib/core/context.js', async () => {
   return { useCoreClient: () => mock.core, provideCoreClient: vi.fn() };
 });
 
+import { preferences } from '#lib/settings/preferences.svelte.js';
 import { core } from '#lib/core/__mocks__/context.js';
 
 import ExtendedProfileSettings from './ExtendedProfileSettings.svelte';
 
 afterEach(async () => {
+  preferences.streamerMode = false;
   await page.viewport(414, 800);
 });
 
@@ -65,12 +67,12 @@ test('a long blocked user ID stays inside its settings section', async () => {
   expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth);
 });
 
-test('blocked user IDs stay hidden until the list is opened', async () => {
+test('opening the blocked list and toggling privacy preserves the original contacts', async () => {
   Object.assign(core, {
     session: { user_id: '@me:example.org' },
     rpc: {
       account: {
-        contacts: vi.fn().mockResolvedValue([]),
+        contacts: vi.fn().mockResolvedValue(['me@example.org']),
         ignoredUsers: vi.fn().mockResolvedValue(['@troll:example.org']),
       },
     },
@@ -84,4 +86,12 @@ test('blocked user IDs stay hidden until the list is opened', async () => {
   await userEvent.click(summary);
 
   await expect.element(screen.getByText('@troll:example.org')).toBeVisible();
+
+  preferences.streamerMode = true;
+  await expect.element(screen.getByText('@••••••••', { exact: true })).toBeVisible();
+  await expect.element(screen.getByText('••••••••', { exact: true })).toBeVisible();
+  preferences.streamerMode = false;
+  await expect.element(screen.getByText('me@example.org')).toBeVisible();
+  await expect.element(screen.getByText('@troll:example.org')).toBeVisible();
+  expect(core.rpc.account.contacts).toHaveBeenCalledOnce();
 });

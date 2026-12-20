@@ -2,6 +2,12 @@
   "upcoming": {
     "added": [
       "inboxRoomEvents",
+      "streamerMode",
+      "streamerModeAuto",
+      "streamerHidePersonalInfo",
+      "streamerNotifications",
+      "streamerMuteSounds",
+      "confirmExternalLinks",
       "showExtraMessageMenuItems"
     ],
     "changed": []

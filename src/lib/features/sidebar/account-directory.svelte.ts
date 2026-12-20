@@ -1,3 +1,4 @@
+import { redact } from '#lib/privacy/redact.js';
 import { SvelteMap } from 'svelte/reactivity';
 
 import type { CoreClient } from '#lib/core/client.svelte.js';
@@ -21,10 +22,11 @@ export class AccountDirectory {
   identity(userId: string): AccountIdentity {
     const key = `${this.#core.session?.account_id ?? ''}\n${userId}`;
     const known = this.#identities.get(key);
-    if (known) return known;
+    if (known)
+      return known.displayName === userId ? { ...known, displayName: redact(userId) } : known;
 
     void this.#request(key, userId);
-    return { displayName: userId, avatarUrl: null };
+    return { displayName: redact(userId), avatarUrl: null };
   }
 
   async #request(key: string, userId: string): Promise<void> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { streamerMode } from '#lib/privacy/streamer-mode.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import { useCoreClient } from '#lib/core/context.js';
   import PhoneIcon from 'phosphor-svelte/lib/PhoneIcon';
@@ -68,9 +69,13 @@
   {#if call}
     <div class={['incoming', { 'incoming-fullscreen': variant === 'fullscreen' }]}>
       <div class="who">
-        <Avatar src={senderAvatar} name={senderName} id={call.sender} size="large" />
-        <p class="name">{i18n.t('call.incomingFrom', { name: senderName })}</p>
-        <p class="where">{i18n.t('call.incomingInRoom', { room: roomName })}</p>
+        {#if streamerMode.active}
+          <p class="name">{i18n.t('call.incomingTitle')}</p>
+        {:else}
+          <Avatar src={senderAvatar} name={senderName} id={call.sender} size="large" />
+          <p class="name">{i18n.t('call.incomingFrom', { name: senderName })}</p>
+          <p class="where">{i18n.t('call.incomingInRoom', { room: roomName })}</p>
+        {/if}
       </div>
 
       <div class="actions">

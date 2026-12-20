@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import type { SessionInfo } from '#src/generated/protocol';
   import { signOutServer } from '#lib/platform/server-session.js';
   import { i18n } from '#lib/i18n.js';
@@ -135,7 +136,7 @@
               src={identity.avatarUrl}
             />
             <span class="account-identity">
-              <strong>{account.user_id}</strong>
+              <strong>{redact(account.user_id)}</strong>
               <small>
                 {#if account.needs_reauth}
                   {i18n.t('nav.accountSignedOut')}
