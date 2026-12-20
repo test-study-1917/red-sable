@@ -9,6 +9,7 @@
     openSettingsOver,
   } from '#lib/features/settings/settings-navigation.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
+  import { isPlainClick } from '#lib/ui/plain-click.js';
   import { paletteState } from '#lib/ui/shortcuts/palette-state.svelte.js';
   import UnreadBadge from '#lib/ui/primitives/UnreadBadge.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
@@ -89,6 +90,13 @@
 
   function activateTool(event: MouseEvent, href: string): void {
     if (mobile) {
+      if (href === '/navigate' && isPlainClick(event)) {
+        if (page.url.pathname === href) {
+          document.querySelector<HTMLInputElement>('.navigate-page [role="combobox"]')?.focus();
+          return;
+        }
+        paletteState.raiseKeyboard();
+      }
       onNavigate?.(href);
       return;
     }
@@ -147,7 +155,10 @@
       type="button"
       class="quick-tool {toolClass} nav-tab nav-tab-outlined selection-layer"
       aria-label={i18n.t('shortcuts.paletteTitle')}
-      onclick={() => (paletteState.open = true)}
+      onclick={() => {
+        paletteState.raiseKeyboard();
+        paletteState.open = true;
+      }}
     >
       <span class="nav-tab-hit-area" aria-hidden="true"></span>
       <span class="tool-icon" aria-hidden="true"><ListMagnifyingGlassIcon /></span>

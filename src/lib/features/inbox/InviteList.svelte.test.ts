@@ -18,6 +18,9 @@ vi.mock('#lib/rooms/room-list.svelte.js', () => ({
   roomPathParamFromId: (roomId: string) => roomId,
 }));
 
+vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
+import { goto } from '#lib/test-support/app-navigation.js';
+import { visit } from '#lib/test-support/app-state.js';
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
 vi.mock('#lib/rooms/presence.svelte.js', async () => {
   const actual = await vi.importActual<typeof import('#lib/rooms/presence.svelte.js')>(
@@ -82,6 +85,29 @@ function groupTitles(): string[] {
     .getAllByRole('heading', { level: 3 })
     .map((heading) => heading.textContent.replace(/\s+/g, ' ').trim());
 }
+
+test('opening a sidebar invite reveals its group and only highlights that invite', async () => {
+  visit('/inbox?tab=invites&room=!b%3Aexample.org');
+  rooms.push(invite('!a:example.org', 'Alpha'), invite('!b:example.org', 'Beta'));
+  triaged([
+    ['!a:example.org', '@friend:example.org', true],
+    ['!b:example.org', '@spammer:example.org', false, true],
+  ]);
+  dismissedInvites.start(core as unknown as CoreClient);
+  render(InviteList);
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('.card.highlighted')).toHaveAttribute(
+      'data-room-id',
+      '!b:example.org'
+    );
+  });
+  expect(names()).toEqual(['Alpha', 'Beta']);
+  expect(goto).toHaveBeenCalledWith(
+    '/inbox?tab=invites',
+    expect.objectContaining({ replace: true })
+  );
+});
 
 test('a hidden invite moves behind the hidden toggle and can be restored', async () => {
   rooms.push(invite('!a:example.org', 'Alpha'), invite('!b:example.org', 'Beta'));

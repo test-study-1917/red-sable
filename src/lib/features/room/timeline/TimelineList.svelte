@@ -1585,6 +1585,13 @@
                   >
                     <ArrowDownIcon />
                   </IconButton>
+                  {#if unreadCount > 0}
+                    <UnreadBadge
+                      class="mention-count"
+                      counts={{ unread: unreadCount, highlight: 0 }}
+                      aria-hidden="true"
+                    />
+                  {/if}
                 {:else}
                   <Button
                     {...props}
@@ -1859,7 +1866,11 @@
     z-index: 4;
   }
 
-  .jump-to-mention-motion {
+  .jump-to-mention-motion,
+  .jump-to-latest-motion {
+    backdrop-filter: var(--timeline-overlay-backdrop, none);
+    background: var(--timeline-overlay-container, var(--surface-container));
+    border-radius: var(--radii-pill);
     pointer-events: auto;
     position: relative;
   }
@@ -1871,10 +1882,7 @@
     min-width: var(--timeline-indicator-size);
   }
 
-  .jump-to-latest-motion {
-    pointer-events: auto;
-  }
-
+  .jump-to-latest-motion :global(.mention-count),
   .jump-to-mention-motion :global(.mention-count) {
     inset-block-start: calc(var(--space-100) * -1);
     inset-inline-end: calc(var(--space-100) * -1);
@@ -1893,6 +1901,14 @@
     background-image: none;
     border-radius: 50%;
     box-shadow: var(--shadow-float);
+  }
+
+  :global(button.jump-to-latest:not(.jump-back)) {
+    --button-container: var(--primary-container);
+    --button-container-hover: var(--primary-container-hover);
+    --button-container-active: var(--primary-container-active);
+    --button-line: var(--primary-container-line);
+    --button-on-container: var(--primary-on-container);
   }
 
   :global(button.btn.jump-back) {
