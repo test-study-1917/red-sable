@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use matrix_sdk::ruma::api::client::sync::sync_events;
+use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::{EventId, RoomId};
 use matrix_sdk::store::RoomLoadSettings;
@@ -334,6 +335,7 @@ impl PushSession {
             .map(|room_id| {
                 let mut subscription = sync_events::msc4186::request::RoomSubscription::default();
                 subscription.timeline_limit = READ_ROOMS_TIMELINE.into();
+                subscription.required_state = vec![(StateEventType::RoomCreate, String::new())];
                 (room_id.clone(), subscription)
             })
             .collect();

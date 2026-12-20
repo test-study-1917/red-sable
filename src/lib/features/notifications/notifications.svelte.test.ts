@@ -17,10 +17,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false }));
 vi.mock('#lib/platform/native-notifications.js', () => ({
   watchNativePushMessages: mocks.watchNativePushMessages,
-}));
-vi.mock('./retire', () => ({
-  retireRoomAlerts: mocks.retire,
-  retireReadAlerts: mocks.retireRead,
+  dismissNativeRoomNotifications: mocks.retire,
+  dismissNativeReadRoomNotifications: mocks.retireRead,
 }));
 vi.mock('#lib/deployment/brand.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/deployment/brand.js')>()),
@@ -61,6 +59,7 @@ function room(unread: number, roomId = '!room:example.org'): RoomListItemView {
     notifying: unread,
     highlight: 0,
     marked_unread: false,
+    latest_event: null,
   } as RoomListItemView);
 }
 
@@ -464,7 +463,12 @@ test('a browser without the Notification constructor shows through the service w
     expect(showNotification).toHaveBeenCalledWith(
       'General',
       expect.objectContaining({
-        data: { roomId: '!room:example.org', userId: '@me:example.org', eventId: '$message' },
+        data: {
+          roomId: '!room:example.org',
+          userId: '@me:example.org',
+          eventId: '$message',
+          postedAt: expect.any(Number) as number,
+        },
       })
     );
   });
@@ -626,6 +630,38 @@ test('alerts posted while the app was away are retired once their room reads as 
   expect(mocks.retireRead).toHaveBeenCalledExactlyOnceWith('@me:example.org', [
     '!room:example.org',
   ]);
+});
+
+test('a web push survives a stale first room list and a newer unread update in the same batch', async () => {
+  vi.useFakeTimers();
+  const alert = {
+    data: {
+      roomId: '!room:example.org',
+      userId: '@me:example.org',
+      eventId: '$new',
+      postedAt: Date.now(),
+    },
+    close: vi.fn(),
+  };
+  vi.stubGlobal('navigator', {
+    serviceWorker: {
+      getRegistration: () => Promise.resolve({ getNotifications: () => Promise.resolve([alert]) }),
+    },
+  });
+  const notifications = center();
+  notifications.retireRead([readThrough('$old')]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alert.close).not.toHaveBeenCalled();
+
+  notifications.retireRead([readThrough('$old')]);
+  notifications.retireRead([withCounts({ ...readThrough('$new'), unread: 1, notifying: 1 })]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alert.close).not.toHaveBeenCalled();
+
+  notifications.retireRead([readThrough('$new')]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alert.close).toHaveBeenCalledOnce();
+  notifications.stop();
 });
 
 test('posted alerts are left alone while read alerts stay standing', () => {
