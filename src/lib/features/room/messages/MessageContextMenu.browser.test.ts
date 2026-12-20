@@ -1,16 +1,19 @@
 import { afterEach, expect, test } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
+import { setPreference } from '#lib/settings/preferences.svelte.js';
 import { OpenMessageMenu } from './message-menu-open.svelte.js';
 import MessageContextMenu from './MessageContextMenu.svelte';
 
 const noop = (): void => {};
 
 afterEach(() => {
+  setPreference('showExtraMessageMenuItems', false);
   document.body.style.fontFamily = '';
 });
 
 test('long labels in a monospace font keep every icon inside the menu', async () => {
+  setPreference('showExtraMessageMenuItems', true);
   document.body.style.fontFamily = 'monospace';
   const menu = new OpenMessageMenu();
   menu.open('row', { x: 20, y: 20 }, () => ({

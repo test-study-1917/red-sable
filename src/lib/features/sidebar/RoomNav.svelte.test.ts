@@ -497,12 +497,14 @@ test('the space menu sorts rooms by latest message within their groups', async (
     })
   );
   visit('/space/!sort%3Aexample.org', { spaceId });
-  onTestFinished(() => setSortSpaceByLatestMessage(spaceId, false));
+  onTestFinished(() => {
+    setSortSpaceByLatestMessage(spaceId, false);
+  });
   await mountNav();
 
   const messageRooms = () => roomNames().filter((name) => name !== category.name);
   expect(messageRooms()).toEqual(['Empty', 'Older', 'Newer', 'Nested first', 'Nested second']);
-  await user.click(screen.getByRole('button', { name: 'nav.listOptions' }));
+  await user.click(screen.getByRole('button', { name: 'nav.spaceListOptions' }));
   const sort = await screen.findByRole('menuitemcheckbox', { name: 'nav.sortByLatestMessage' });
   await user.click(sort);
   expect(sort).toHaveAttribute('aria-checked', 'true');
