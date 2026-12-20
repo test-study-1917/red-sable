@@ -37,7 +37,7 @@ impl StoreReads {
         }
     }
 
-    fn of(&self, method: &str) -> usize {
+    pub(crate) fn of(&self, method: &str) -> usize {
         self.0
             .lock()
             .map_or(0, |counts| counts.get(method).copied().unwrap_or_default())
@@ -226,6 +226,7 @@ impl StateStore for CountingStore {
         receipt_thread: &ReceiptThread,
         user_id: &UserId,
     ) -> Result<Option<(OwnedEventId, Receipt)>, Self::Error> {
+        self.reads.record("get_user_room_receipt_event");
         self.inner
             .get_user_room_receipt_event(room_id, receipt_type, receipt_thread, user_id)
             .await

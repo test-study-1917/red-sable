@@ -3,6 +3,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import type { ThreadRefView, ThreadSidebarView, TimelineItemView } from '#src/generated/protocol';
 import { AccountDataSync } from '#lib/core/account-data-sync.js';
 import type { CoreClient } from '#lib/core/client.svelte.js';
+import { InboxRefresh } from '#lib/features/inbox/inbox-feed.svelte.js';
 import { replyPreviewBody } from '#lib/features/room/messages/reply-preview.js';
 import { i18n } from '#lib/i18n.js';
 import { firstRoomSettled, isFirstRoomSettled } from '#lib/rooms/first-room-gate.js';
@@ -90,8 +91,6 @@ export class ThreadSidebar {
   private pendingMutations = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private running = 0;
-  private mentionsLoading = false;
-  private mentionsPending = false;
   private stopEvents: (() => void) | undefined;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private now = $state(0);
@@ -102,14 +101,15 @@ export class ThreadSidebar {
   start(): void {
     this.stop();
     this.now = Date.now();
-    this.stopEvents = this.core.subscribeEvents((event) => {
+    const mentions = new InboxRefresh(() => this.loadMentions());
+    const stop = this.core.subscribeEvents((event) => {
       if (event.type === 'thread_reply') {
         this.noteSyncedReply(event.room_id, event.root_id, event.sender, event.timestamp);
       } else if (event.type === 'timeline_gap') {
         if (event.room_id === null) this.markStale();
         else this.noteGap(event.room_id);
       } else if (event.type === 'inbox_changed') {
-        void this.loadMentions();
+        mentions.request();
       } else if (
         event.type === 'sync_status' &&
         (event.state === 'offline' || event.state === 'error')
@@ -117,8 +117,12 @@ export class ThreadSidebar {
         this.markStale();
       }
     });
+    this.stopEvents = () => {
+      stop();
+      mentions.dispose();
+    };
     this.sync.start(this.core);
-    void this.loadMentions();
+    mentions.request('initial');
   }
 
   stop(): void {
@@ -135,8 +139,6 @@ export class ThreadSidebar {
     this.dismissed = [];
     this.participated.clear();
     this.mentioned.clear();
-    this.mentionsLoading = false;
-    this.mentionsPending = false;
     this.details.clear();
     this.unread.clear();
     this.publishedAt.clear();
@@ -585,12 +587,7 @@ export class ThreadSidebar {
   }
 
   private async loadMentions(): Promise<void> {
-    if (this.mentionsLoading) {
-      this.mentionsPending = true;
-      return;
-    }
     const generation = this.generation;
-    this.mentionsLoading = true;
     try {
       await firstRoomSettled;
       if (generation !== this.generation) return;
@@ -627,14 +624,6 @@ export class ThreadSidebar {
       this.scheduleExpiry();
     } catch (error) {
       console.debug('[sable threads] thread mentions unavailable', error);
-    } finally {
-      if (generation === this.generation) {
-        this.mentionsLoading = false;
-        if (this.mentionsPending) {
-          this.mentionsPending = false;
-          void this.loadMentions();
-        }
-      }
     }
   }
 

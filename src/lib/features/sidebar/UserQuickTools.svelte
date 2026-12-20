@@ -3,6 +3,7 @@
   import { page } from '$app/state';
   import { i18n } from '#lib/i18n.js';
   import type { InboxCounts } from '#src/generated/protocol';
+  import { InboxRefresh } from '#lib/features/inbox/inbox-feed.svelte.js';
   import { useCoreClient } from '#lib/core/context.js';
   import {
     defaultSettingsSection,
@@ -40,10 +41,7 @@
   $effect(() => {
     inboxCounts = null;
     if (!core.session) return;
-    let active = true;
-    let serial = 0;
-    async function refresh(): Promise<void> {
-      const current = ++serial;
+    const refresh = new InboxRefresh(async () => {
       try {
         const response = await core.rpc.notifications.inbox({
           filter: 'all',
@@ -52,19 +50,17 @@
           limit: 0,
           before_ts: null,
         });
-        if (active && current === serial) {
-          inboxCounts = response.counts ?? null;
-        }
+        if (refresh.current) inboxCounts = response.counts ?? null;
       } catch (cause) {
         console.warn('[sable inbox bell] unread check failed', cause);
       }
-    }
-    const stop = core.subscribeEvents((event) => {
-      if (event.type === 'inbox_changed') void refresh();
     });
-    void refresh();
+    const stop = core.subscribeEvents((event) => {
+      if (event.type === 'inbox_changed') refresh.request();
+    });
+    refresh.request('initial');
     return () => {
-      active = false;
+      refresh.dispose();
       stop();
     };
   });

@@ -264,6 +264,55 @@ async fn the_inbox_can_be_searched_by_sender() {
 }
 
 #[tokio::test]
+async fn mentions_read_one_receipt_set_and_pick_up_profile_changes_without_full_member_lookups() {
+    let server = MatrixMockServer::new().await;
+    let (client, reads) = crate::store_reads::counting_client(&server).await;
+    let (core, _events) = crate::test_support::signed_in_core(&server, client.clone()).await;
+    let session = core.signed_in().unwrap();
+    let room_id = room_id!("!room:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    for (name, event_id) in [("Alice", "$first"), ("Renamed", "$second")] {
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_state_event(factory.member(User::Alice).display_name(name))
+                    .set_unread_notifications_count(
+                        json!({"notification_count": 2, "highlight_count": 2}),
+                    ),
+            )
+            .await;
+        let raw =
+            Raw::from_json_string(message(event_id, 200, client.user_id()).to_string()).unwrap();
+        reads.reset();
+        let mut entry = session
+            .inbox_entry(&room, &raw, &[Action::Notify])
+            .await
+            .unwrap();
+        assert_eq!(entry.sender_name.as_deref(), Some(name));
+        assert_eq!(reads.state(), 0);
+        entry.highlight = true;
+        session
+            .record_inbox(notifying(vec![entry]), BTreeMap::new(), BTreeMap::new())
+            .await
+            .unwrap();
+    }
+    reads.reset();
+    let (items, _) = session
+        .inbox_notifications(
+            InboxFilter::Mentions,
+            false,
+            30,
+            None,
+            InboxScope::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(reads.of("get_user_room_receipt_event"), 4);
+}
+
+#[tokio::test]
 async fn highlights_keep_inbox_notifications_unread() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 1).await;
@@ -1743,7 +1792,7 @@ fn merge_drops_the_oldest_past_the_cap() {
 #[test]
 fn unread_stops_at_the_receipt_and_the_server_count() {
     let mut state = RoomReadState {
-        receipt_ts: 15,
+        receipt_ts: Some(15),
         remaining: 1,
     };
 

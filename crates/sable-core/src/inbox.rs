@@ -21,6 +21,7 @@ use matrix_sdk::ruma::push::Action;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
+use matrix_sdk_base::store::StateStoreExt;
 use matrix_sdk_common::serde_helpers::extract_thread_root;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -355,16 +356,21 @@ pub(crate) fn preview_with_emotes(
 }
 
 struct RoomReadState {
-    receipt_ts: u64,
+    receipt_ts: Option<u64>,
     remaining: u64,
 }
 
-const fn is_unread(entry: &Entry, state: &mut RoomReadState) -> bool {
-    if entry.ts <= state.receipt_ts || state.remaining == 0 {
+fn is_unread(entry: &Entry, state: &mut RoomReadState) -> bool {
+    let receipt_ts = state.receipt_ts.unwrap_or_default();
+    if entry.ts <= receipt_ts {
         return false;
     }
-    state.remaining -= 1;
-    true
+    if state.remaining > 0 {
+        state.remaining -= 1;
+        return true;
+    }
+    // Continuwuity can zero the count on a receipt even when a later mention is unread.
+    entry.highlight && receipt_ts > 0
 }
 
 /// Narrows the inbox to one room and to entries whose sender or shown text contains `query`.
@@ -667,39 +673,6 @@ pub(crate) async fn receipt_ts(room: &Room) -> matrix_sdk::Result<u64> {
     Ok(receipt.timestamp)
 }
 
-/// Continuwuity zeroes the counts on any receipt, so a mention after the receipt stays unread.
-async fn main_unread(
-    core: &Core,
-    client: &matrix_sdk::Client,
-    entry: &Entry,
-    read: &mut RoomReadState,
-    room_receipts: &mut HashMap<OwnedRoomId, u64>,
-) -> Result<bool, RpcError> {
-    let counted = is_unread(entry, read);
-    let Some(room) = client.get_room(&entry.room_id).filter(|_| entry.highlight) else {
-        return Ok(counted);
-    };
-    let receipt_ts = cached_room_receipt_ts(core, &room, room_receipts).await?;
-    Ok(if receipt_ts == 0 {
-        counted
-    } else {
-        entry.ts > receipt_ts
-    })
-}
-
-async fn cached_room_receipt_ts(
-    core: &Core,
-    room: &Room,
-    room_receipts: &mut HashMap<OwnedRoomId, u64>,
-) -> Result<u64, RpcError> {
-    if let Some(ts) = room_receipts.get(room.room_id()) {
-        return Ok(*ts);
-    }
-    let ts = inbox_receipt_ts(core, room, None).await?;
-    room_receipts.insert(room.room_id().to_owned(), ts);
-    Ok(ts)
-}
-
 async fn resolve_receipt_ts(
     room: &Room,
     stored: &StoredReceipts,
@@ -790,20 +763,6 @@ const fn is_dm_message(event: &AnySyncTimelineEvent) -> bool {
     )
 }
 
-async fn read_state(core: &Core, room: &Room) -> Result<RoomReadState, RpcError> {
-    let remaining = core.with_open_stores(async || notified(room).await).await;
-    if remaining == 0 {
-        return Ok(RoomReadState {
-            receipt_ts: 0,
-            remaining,
-        });
-    }
-    Ok(RoomReadState {
-        receipt_ts: inbox_receipt_ts(core, room, None).await?,
-        remaining,
-    })
-}
-
 async fn inbox_receipt_ts(
     core: &Core,
     room: &Room,
@@ -853,10 +812,10 @@ async fn backfill_candidates(
             ));
             continue;
         }
-        if core.with_open_stores(async || notified(&room).await).await == 0 {
+        let remaining = core.with_open_stores(async || notified(&room).await).await;
+        if remaining == 0 {
             continue;
         }
-        let read = read_state(core, &room).await?;
         // The room preview can change when back-pagination uncovers an edit's
         // original message. Only a change at the actual sync head starts a new scan.
         let head = core
@@ -871,8 +830,8 @@ async fn backfill_candidates(
             .await;
         let scan = UnreadScan::for_room(
             stored.unread_scans.get(room.room_id()),
-            read.receipt_ts,
-            read.remaining,
+            inbox_receipt_ts(core, &room, None).await?,
+            remaining,
             head.or_else(|| room.latest_event().event_id()),
         );
         if !scan.complete {
@@ -929,6 +888,28 @@ async fn own_reaction_target(
         .and_then(serde_json::Value::as_str)
         .map(|text| preview(text.to_owned()));
     Some((target, key, body))
+}
+
+// RoomMember::display_name prefers the trusted profile, including an explicitly
+// cleared name. No power levels, ambiguity or ignore list are needed here.
+async fn member_display_name(room: &Room, user: &ruma::UserId) -> Option<String> {
+    let client = room.client();
+    let store = client.state_store();
+    if let Some(profile) = store.get_profile(room.room_id(), user).await.ok()? {
+        return profile
+            .content
+            .displayname
+            .as_deref()
+            .and_then(visible_name)
+            .map(ToOwned::to_owned);
+    }
+    let event = store.get_member_event(room.room_id(), user).await.ok()??;
+    event
+        .deserialize()
+        .ok()?
+        .displayname_value()
+        .and_then(visible_name)
+        .map(ToOwned::to_owned)
 }
 
 impl SignedIn {
@@ -1050,17 +1031,9 @@ impl SignedIn {
             let name_mention = highlighted
                 && mentions.is_none()
                 && (folded_body.contains(&own_id.localpart().to_lowercase())
-                    || room
-                        .get_member_no_sync(own_id)
+                    || member_display_name(room, own_id)
                         .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|member| {
-                            member
-                                .display_name()
-                                .and_then(visible_name)
-                                .is_some_and(|name| folded_body.contains(&name.to_lowercase()))
-                        }));
+                        .is_some_and(|name| folded_body.contains(&name.to_lowercase())));
             let mentioned = room_mention
                 || name_mention
                 || mentioned
@@ -1077,17 +1050,7 @@ impl SignedIn {
             }
             .to_owned();
         }
-        let sender_name = room
-            .get_member_no_sync(event.sender())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|member| {
-                member
-                    .display_name()
-                    .and_then(visible_name)
-                    .map(ToOwned::to_owned)
-            });
+        let sender_name = member_display_name(room, event.sender()).await;
         let encrypted = crate::rooms::room_maybe_encrypted(room);
         let (body, emotes) = if is_reaction {
             (
@@ -1369,7 +1332,6 @@ impl SignedIn {
         let mut rooms: HashMap<OwnedRoomId, Option<(Room, bool, Option<RoomReadState>)>> =
             HashMap::new();
         let mut threads: HashMap<OwnedEventId, u64> = HashMap::new();
-        let mut room_receipts: HashMap<OwnedRoomId, u64> = HashMap::new();
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut items = Vec::new();
         let mut has_more = false;
@@ -1423,9 +1385,18 @@ impl SignedIn {
             } else {
                 let read = match read {
                     Some(read) => read,
-                    None => read.insert(read_state(self.core(), room).await?),
+                    None => read.insert(RoomReadState {
+                        receipt_ts: None,
+                        remaining: self
+                            .core()
+                            .with_open_stores(async || notified(room).await)
+                            .await,
+                    }),
                 };
-                main_unread(self.core(), client, &entry, read, &mut room_receipts).await?
+                if read.receipt_ts.is_none() && (read.remaining > 0 || entry.highlight) {
+                    read.receipt_ts = Some(inbox_receipt_ts(self.core(), room, None).await?);
+                }
+                is_unread(&entry, read)
             };
             if !matches(&entry, filter)
                 || (!unread && !include_read)
