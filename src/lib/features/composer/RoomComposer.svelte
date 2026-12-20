@@ -162,6 +162,7 @@
     roomMentionAudience?: number | null;
     onBeginSend?: (replyOnly?: boolean) => PendingSend;
     onEditSubmit?: () => (hasNewDraft: boolean) => void;
+    hasDraftTitle?: boolean;
     onSend: (
       roomId: string,
       body: string,
@@ -251,6 +252,7 @@
     roomMentionAudience = null,
     onBeginSend,
     onEditSubmit,
+    hasDraftTitle = false,
     onSend,
     onSendBotCommand,
     onSendAttachment,
@@ -1135,6 +1137,7 @@
         : serialized;
     const captioned = asCaption && message.body !== '';
 
+    const hasNewDraft = () => hasDraftTitle || !editor.isEmpty() || staged.length > 0;
     const deliver = async () => {
       const finishEdit = pending?.context?.kind === 'edit' ? onEditSubmit?.() : undefined;
       inFlight += 1;
@@ -1207,7 +1210,7 @@
           restoreUnsent(targetKey, accountId, doc, unsent, pending);
           return;
         }
-        if (!editor.isEmpty() || staged.length || (pending && context)) {
+        if (hasNewDraft() || (pending && context)) {
           // Retry the submitted batch, not the draft typed while it was in flight.
           showSendFailure(cause, () => void deliver(), message.body);
           return;
@@ -1218,7 +1221,7 @@
         }
       } finally {
         inFlight -= 1;
-        if (current()) finishEdit?.(!context && (!editor.isEmpty() || staged.length > 0));
+        if (current()) finishEdit?.(!context && hasNewDraft());
       }
     };
     await deliver();

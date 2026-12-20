@@ -2,6 +2,7 @@
 
 import { render, screen, within } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
 
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
@@ -356,9 +357,15 @@ test('Shift expands only the hovered card toolbar', async () => {
   expect(copyLink()).not.toBeInTheDocument();
 });
 
-test.each(['title', 'title and body', 'retry'])(
-  'submitting a forum edit keeps the queued %s',
-  async (change) => {
+test.each([
+  { editBody: false, retry: false, nextTitle: '' },
+  { editBody: true, retry: false, nextTitle: '' },
+  { editBody: true, retry: true, nextTitle: '' },
+  { editBody: false, retry: false, nextTitle: 'Next topic title' },
+  { editBody: false, retry: true, nextTitle: 'Next topic title' },
+])(
+  'submitting a forum edit (edit body: $editBody, retry: $retry, new title: "$nextTitle")',
+  async ({ editBody, retry, nextTitle }) => {
     const user = userEvent.setup({ delay: null });
     vi.spyOn(ForumThreads.prototype, 'start').mockImplementation(function (this: ForumThreads) {
       this.roomTimeline.items = [
@@ -393,8 +400,8 @@ test.each(['title', 'title and body', 'retry'])(
     await user.clear(title);
     await user.type(title, 'Better title');
     editor.focus();
-    if (change !== 'title') await user.paste(' updated');
-    const body = change === 'title' ? 'Original body' : 'Original body updated';
+    if (editBody) await user.paste(' updated');
+    const body = editBody ? 'Original body updated' : 'Original body';
     expect(editor.textContent).toBe(body);
     await user.keyboard('{Enter}');
     const edit = { event_id: root.event_id, body, forum_title: 'Better title' };
@@ -403,20 +410,27 @@ test.each(['title', 'title and body', 'retry'])(
     });
     expect(editor.textContent).toBe('');
     expect(title).toHaveValue('');
-    if (change === 'retry') {
+    if (nextTitle) await user.type(title, nextTitle);
+    if (retry) {
       response.reject(new Error('offline'));
       await screen.findByRole('alert');
-      expect(title).toHaveValue('Better title');
-      expect(editor.textContent).toBe(body);
+      expect(title).toHaveValue(nextTitle || 'Better title');
+      expect(editor.textContent).toBe(nextTitle ? '' : body);
       await user.click(screen.getByRole('button', { name: 'Retry' }));
       await vi.waitFor(() => {
         expect(core.rpc.messages.edit.mock.calls[1]?.[0]).toMatchObject(edit);
       });
     }
-    if (change !== 'retry') response.resolve(null);
+    if (!retry) response.resolve(null);
+    await tick();
+    expect(core.rpc.messages.send).not.toHaveBeenCalled();
+    if (nextTitle) {
+      expect(screen.getByDisplayValue(nextTitle)).toBe(title);
+      expect(screen.getByRole('combobox').textContent).toBe('');
+      return;
+    }
     await vi.waitFor(() => {
       expect(screen.queryByRole('combobox')).toBeNull();
     });
-    expect(core.rpc.messages.send).not.toHaveBeenCalled();
   }
 );

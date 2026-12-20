@@ -546,6 +546,7 @@
             roomId={resolvedRoomId}
             onSend={sendMessage}
             onEditSubmit={holdEdit}
+            hasDraftTitle={conversation.forumTitle !== ''}
             {roomName}
           />
         </div>
