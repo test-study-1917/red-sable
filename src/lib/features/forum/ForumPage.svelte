@@ -127,6 +127,7 @@
   });
   let query = $state('');
   let composing = $state(false);
+  let pendingEdit = $state<symbol | null>(null);
   let composeArea = $state<HTMLElement>();
   let threads = $derived(sortThreads(filterThreads(forumThreads.threads, query), view.sort));
   let canPost = $derived(!rules.blocking && (permissions?.can_post ?? true));
@@ -154,7 +155,9 @@
       donateSentMessage(core, roomList.byId(id));
     },
   });
-  let composerOpen = $derived(canPost && (composing || conversation.context !== null));
+  let composerOpen = $derived(
+    canPost && (composing || pendingEdit !== null || conversation.context !== null)
+  );
 
   $effect(() => {
     autoFills = 0;
@@ -180,6 +183,7 @@
     memberLoader.reset();
     untrack(() => conversation.followRoom());
     composing = false;
+    pendingEdit = null;
     query = '';
     openedLinkedThread = null;
     handledLinkedThread = null;
@@ -415,7 +419,19 @@
     void startThread();
   }
 
+  // Leaving edit mode must not unmount the composer that owns the queued request.
+  function holdEdit() {
+    const submission = Symbol();
+    pendingEdit = submission;
+    return (hasNewDraft: boolean) => {
+      if (pendingEdit !== submission) return;
+      pendingEdit = null;
+      if (hasNewDraft) composing = true;
+    };
+  }
+
   function closeComposer(): void {
+    pendingEdit = null;
     composing = false;
     conversation.clearContext();
   }
@@ -464,7 +480,7 @@
       imageSourcePacks,
       queued
     );
-    if (result !== undefined) return result;
+    if (result !== undefined || queued?.context?.kind === 'edit') return result;
     const eventId = await findJustSent(body, sentAfter);
     if (eventId) threadRootId = eventId;
     return result;
@@ -529,6 +545,7 @@
             {conversation}
             roomId={resolvedRoomId}
             onSend={sendMessage}
+            onEditSubmit={holdEdit}
             {roomName}
           />
         </div>

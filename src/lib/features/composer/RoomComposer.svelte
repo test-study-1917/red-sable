@@ -161,6 +161,7 @@
     roomMembers?: readonly MemberView[];
     roomMentionAudience?: number | null;
     onBeginSend?: (replyOnly?: boolean) => PendingSend;
+    onEditSubmit?: () => (hasNewDraft: boolean) => void;
     onSend: (
       roomId: string,
       body: string,
@@ -249,6 +250,7 @@
     roomMembers,
     roomMentionAudience = null,
     onBeginSend,
+    onEditSubmit,
     onSend,
     onSendBotCommand,
     onSendAttachment,
@@ -1134,6 +1136,7 @@
     const captioned = asCaption && message.body !== '';
 
     const deliver = async () => {
+      const finishEdit = pending?.context?.kind === 'edit' ? onEditSubmit?.() : undefined;
       inFlight += 1;
       error = null;
       recovery = null;
@@ -1215,6 +1218,7 @@
         }
       } finally {
         inFlight -= 1;
+        if (current()) finishEdit?.(!context && (!editor.isEmpty() || staged.length > 0));
       }
     };
     await deliver();
