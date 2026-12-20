@@ -101,6 +101,42 @@ test.each(['light', 'dark'])(
   }
 );
 
+test('loading newer messages leaves room for the jump controls and their badges', async () => {
+  await page.viewport(320, 640);
+  const timeline = new RoomTimeline({} as CoreClient);
+  timeline.hasSnapshot = true;
+  timeline.mode = { kind: 'focused', eventId: '$recent-0' };
+  timeline.items = Array.from({ length: 30 }, (_, index) => item(`recent-${index}`));
+  await render(TimelineListHarness, {
+    list: {
+      timeline,
+      mentionEventIds: ['$new-mention'],
+      onJumpToEvent: () => {},
+      onJumpToLive: () => {},
+      onRequestHistory: () => Promise.resolve(false),
+      onRequestFuture: () => Promise.resolve(false),
+      onRead: () => Promise.resolve(),
+    },
+  });
+
+  const jump = page.getByRole('button', { name: 'Jump to latest' });
+  await expect.element(jump).toBeVisible();
+  const position = jump.element().getBoundingClientRect();
+  timeline.forwardPagination = 'loading';
+  await expect.element(page.getByText('Loading newer messages…')).toBeInTheDocument();
+
+  const loader = document.querySelector('.future-loading');
+  const badge = document.querySelector('.mention-count');
+  if (!loader || !badge) throw new Error('missing loading indicator or mention count');
+  const bounds = loader.getBoundingClientRect();
+  expect(bounds.left).toBeGreaterThanOrEqual(0);
+  expect(bounds.right).toBeLessThan(badge.getBoundingClientRect().left);
+  expect(bounds.right).toBeLessThan(
+    page.getByRole('button', { name: 'Next unread mention' }).element().getBoundingClientRect().left
+  );
+  expect(jump.element().getBoundingClientRect().left).toBe(position.left);
+});
+
 test('on a phone the unread count keeps its width next to mark as read', async () => {
   await setLanguage('ru');
   await page.viewport(360, 800);
