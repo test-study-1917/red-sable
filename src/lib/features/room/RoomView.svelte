@@ -33,6 +33,7 @@
   import InlineEdit from './conversation/InlineEdit.svelte';
   import { Conversation } from './conversation/conversation.svelte.js';
   import { donateSentMessage } from '#lib/features/share/donate-sent-message.js';
+  import { roomMentionAudience } from '#lib/features/composer/room-mention.js';
   import { personaSpaces } from '#lib/features/composer/persona-spaces.js';
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { i18n } from '#lib/i18n.js';
@@ -601,6 +602,14 @@
     if (userId) void discoverMeowlnirRooms(core, userId, roomList.rooms);
   });
 
+  const mentionAudience = $derived(
+    roomMentionAudience(
+      roomSession.powerLevels,
+      roomSession.permissions?.own_power_level,
+      memberLoader.members
+    )
+  );
+
   let canManageWidgets = $derived(
     canSendState(
       roomSession.powerLevels,
@@ -1032,6 +1041,7 @@
         {roomName}
         room={resolvedRoom}
         members={memberLoader.members}
+        roomMentionAudience={mentionAudience}
         {roomSession}
         {tombstoneJoin}
         {rules}
@@ -1183,6 +1193,7 @@
         rootMessage={timeline.items.find((item) => item.event_id === panels.threadRootId)}
         {roomName}
         members={memberLoader.members}
+        roomMentionAudience={mentionAudience}
         readOnly={!canPost}
         canRedactOwn={roomSession.permissions?.can_redact_own ?? true}
         canRedactOthers={roomSession.permissions?.can_redact_others ?? false}

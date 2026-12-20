@@ -6,6 +6,7 @@
   import { cubicOut } from 'svelte/easing';
   import { MediaQuery } from 'svelte/reactivity';
   import { slide } from 'svelte/transition';
+  import ConfirmDialog from '#lib/ui/primitives/ConfirmDialog.svelte';
   import { MOTION_MS, motionMs } from '#lib/ui/motion.js';
   import type {
     ImageUsageView,
@@ -151,6 +152,7 @@
   interface Props {
     roomId: string;
     roomMembers?: readonly MemberView[];
+    roomMentionAudience?: number | null;
     onSend: (
       roomId: string,
       body: string,
@@ -222,6 +224,7 @@
   let {
     roomId,
     roomMembers,
+    roomMentionAudience = null,
     onSend,
     onSendBotCommand,
     onSendAttachment,
@@ -336,6 +339,7 @@
   let spoilerDialogOpen = $state(false);
   let sourceMode = $state(false);
   let deleteEditOpen = $state(false);
+  let roomMentionConfirm = $state<number | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
   let rowEl = $state<HTMLElement>();
   let beforeEl = $state<HTMLElement>();
@@ -390,7 +394,8 @@
   let showPersonaPicker = $derived(preferences.personaPicker && personas.personas.length > 0);
 
   let canSchedule = $derived(onSchedule !== undefined && hasContent && !readOnly);
-  let sendShortcut = $derived(!enterInsertsNewline() ? 'Enter' : 'Shift+Enter');
+  const modifiedEnter = isMacPlatform() ? '⌘+Enter' : 'Ctrl+Enter';
+  const sendShortcut = $derived(enterInsertsNewline() ? modifiedEnter : 'Enter');
   let keyboardHint = $derived(
     i18n.t(
       !hasContent && canDeleteEdited
@@ -571,6 +576,7 @@
       }
       activeIndex = 0;
       if (change.docChanged) {
+        roomMentionConfirm = null;
         typing.update(empty);
         scheduleDraftLinks();
         shorthandHinting();
@@ -659,6 +665,7 @@
       nextStagedId = files.nextStagedId;
     },
     onLeave: () => {
+      roomMentionConfirm = null;
       prefilledFor = null;
       prefilledDoc = undefined;
       error = null;
@@ -962,7 +969,19 @@
     retry = failure.retryable ? { text: error, run } : null;
   }
 
-  async function send(): Promise<void> {
+  function serializeDraft(doc: ProseMirrorNode | undefined, rich: boolean) {
+    if (!doc) {
+      return {
+        body: '',
+        formatted: null,
+        mentions: { user_ids: [], room: false },
+        imageSourcePacks: [],
+      };
+    }
+    return rich ? serializeComposer(doc) : serializePlain(doc);
+  }
+
+  async function send(roomMentionConfirmed = false): Promise<void> {
     if (readOnly) return;
     if (editingScheduled) {
       if (canSchedule) scheduleOpen = true;
@@ -979,6 +998,38 @@
     if (typedLine !== null && (await typedBotCommand(typedLine))) return;
 
     const typed = editor.doc();
+    const rich = richSend;
+    const attachmentsCancelEdit = context?.kind === 'edit' && staged.length > 0;
+    const asCaption = preferences.sendAttachmentAsCaption && staged.length === 1;
+    const sendGallery =
+      preferences.sendAttachmentsAsGallery &&
+      staged.length > 1 &&
+      staged.every((item) => previewKind(item.file) !== null)
+        ? onSendGallery
+        : undefined;
+    const preview =
+      roomMentionAudience !== null && !roomMentionConfirmed && !attachmentsCancelEdit
+        ? serializeDraft(typed, rich)
+        : null;
+    if (preview?.mentions.room) {
+      // Captions and edits bypass slash commands. Other sends retain mentions only
+      // for plain messages and commands such as /me that keep the text verbatim.
+      const slash =
+        asCaption || sendGallery || context?.kind === 'edit'
+          ? null
+          : parseSlash(preview.body, preview.formatted, matrixLinkHost());
+      if (
+        !slash ||
+        slash.kind === 'none' ||
+        slash.kind === 'unknown' ||
+        (slash.kind === 'command' &&
+          slash.invocation.command === 'message' &&
+          slash.invocation.verbatim)
+      ) {
+        roomMentionConfirm = roomMentionAudience;
+        return;
+      }
+    }
     const untouched =
       context?.kind === 'edit' &&
       prefilledDoc !== undefined &&
@@ -987,10 +1038,7 @@
         ? { body: context.body, formatted: context.html ?? null }
         : null;
     const doc = untouched ? typed : editor.linkStandingOffers();
-    const rich = richSend;
-    const attachmentsCancelEdit = context?.kind === 'edit' && staged.length > 0;
     const captionEdit = editingCaption && !attachmentsCancelEdit;
-    const asCaption = preferences.sendAttachmentAsCaption;
     let unsent = staged;
     const target = roomId;
     const targetKey = draftKey();
@@ -1007,30 +1055,16 @@
 
     try {
       await queue.enqueue(async () => {
-        const serialized = doc
-          ? rich
-            ? serializeComposer(doc)
-            : serializePlain(doc)
-          : {
-              body: '',
-              formatted: null,
-              mentions: { user_ids: [], room: false },
-              imageSourcePacks: [],
-            };
+        const serialized = preview && typed === doc ? preview : serializeDraft(doc, rich);
         const message = attachmentsCancelEdit
           ? { ...serialized, body: '', formatted: null, mentions: { user_ids: [], room: false } }
           : untouched
             ? { ...serialized, ...untouched }
             : serialized;
-        const captioned = asCaption && unsent.length === 1 && message.body !== '';
-        const gallery =
-          preferences.sendAttachmentsAsGallery &&
-          onSendGallery !== undefined &&
-          unsent.length > 1 &&
-          unsent.every((item) => previewKind(item.file) !== null);
+        const captioned = asCaption && message.body !== '';
 
-        if (gallery) {
-          await onSendGallery(target, await Promise.all(unsent.map(outgoingFile)), {
+        if (sendGallery) {
+          await sendGallery(target, await Promise.all(unsent.map(outgoingFile)), {
             caption: message.body || null,
             formattedCaption: message.formatted,
             mentions: message.mentions,
@@ -1092,11 +1126,7 @@
     if (!onSchedule || !hasContent || readOnly) return;
 
     const doc = editor.doc();
-    const message = doc
-      ? richSend
-        ? serializeComposer(doc)
-        : serializePlain(doc)
-      : { body: '', formatted: null };
+    const message = serializeDraft(doc, richSend);
     if (message.body === '' && staged.length === 0) return;
     if (dueTs <= Date.now()) return;
 
@@ -1901,6 +1931,23 @@
     }}
   />
 {/if}
+
+<ConfirmDialog
+  open={roomMentionConfirm !== null}
+  onOpenChange={(next: boolean) => {
+    if (!next) roomMentionConfirm = null;
+  }}
+  title={i18n.t('composer.roomMentionConfirmTitle')}
+  description={i18n.t('composer.roomMentionConfirmDescription', {
+    count: roomMentionConfirm ?? 0,
+  })}
+  confirmLabel={i18n.t('composer.roomMentionConfirm')}
+  confirmVariant="primary"
+  onConfirm={() => {
+    roomMentionConfirm = null;
+    void send(true);
+  }}
+/>
 
 {#if deleteEditOpen}
   <DeleteMessageDialog

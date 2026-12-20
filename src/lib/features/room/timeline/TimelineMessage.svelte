@@ -31,6 +31,7 @@
   import Spinner from '#lib/ui/primitives/Spinner.svelte';
 
   import { MessageLinkPreviews } from './message-link-previews.svelte';
+  import { personaKey } from './timeline-format';
   import { MessageSender } from './message-sender.svelte';
   import { MessageTransfer } from './message-transfer.svelte';
   import { TimelineRow, type TimelineItemProps } from './timeline-row.svelte';
@@ -353,6 +354,10 @@
         'menu-open': row.actionsPinned || row.menu.isOpen(item.id),
       },
     ]}
+    data-copy-sender={sender.name}
+    data-copy-sender-id={item.sender}
+    data-copy-persona={personaKey(item)}
+    data-copy-time={item.timestamp}
     data-selected={selected ? 'true' : undefined}
     data-multi-selected={row.multiSelected ? 'true' : undefined}
     aria-labelledby={named ? `${labelId}-head` : undefined}
@@ -505,6 +510,7 @@
         {/if}
         {#if item.content.kind === 'message' && item.content.msgtype === 'emote'}
           <div
+            data-copy-body
             class={['emote', { 'has-receipts': inlineReceipts }]}
             style:--receipt-reserve={inlineReceipts ? `${String(receiptWidth)}px` : undefined}
             {@attach inlineReceipts ? receiptReserve : undefined}
@@ -526,6 +532,7 @@
           {@render editor()}
         {:else if item.content.kind === 'message'}
           <div
+            data-copy-body
             class={[
               jumbo === null ? undefined : `jumbo jumbo-${String(jumbo)}`,
               { notice, 'has-edited': item.content.edited, 'has-receipts': inlineReceipts },

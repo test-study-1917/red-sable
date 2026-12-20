@@ -48,6 +48,7 @@
     sidePanel?: boolean;
     backLabel?: string;
     members?: readonly MemberView[];
+    roomMentionAudience?: number | null;
     readOnly?: boolean;
     canRedactOwn?: boolean;
     canRedactOthers?: boolean;
@@ -70,6 +71,7 @@
     sidePanel = false,
     backLabel,
     members = [],
+    roomMentionAudience,
     readOnly = false,
     canRedactOwn = true,
     canRedactOthers = false,
@@ -368,6 +370,7 @@
       {conversation}
       {roomId}
       threadRoot={rootEventId}
+      {roomMentionAudience}
       {roomName}
       {readOnly}
       {canReact}

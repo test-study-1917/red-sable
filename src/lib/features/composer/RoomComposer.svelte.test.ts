@@ -168,6 +168,7 @@ function core(): CoreClient {
 interface ComposerProps {
   roomId: string;
   roomMembers?: readonly MemberView[];
+  roomMentionAudience?: number | null;
   onSend?: (
     roomId: string,
     body: string,
@@ -361,11 +362,66 @@ test.each(['send', 'newline'] as const)(
 
     expect(document.querySelector('.screen-reader-only[id^="composer-hint"]')).toHaveTextContent(
       newline === 'newline'
-        ? 'Shift+Enter to send · Enter for a new line'
+        ? 'Ctrl+Enter to send · Enter for a new line'
         : 'Enter to send · Shift+Enter for a new line'
     );
   }
 );
+
+test.each([true, false])(
+  'a room mention waits for confirmation and survives cancellation (rich text: %s)',
+  async (rich) => {
+    setPreference('richTextComposer', rich);
+    const roomId = '!room:example.org';
+    const onSend = vi.fn(() => Promise.resolve());
+    writeDraft(roomId, { doc: textDoc('@room hello').toJSON(), staged: [], nextStagedId: 0 });
+    setup({ roomId, onSend, roomMentionAudience: 51 });
+    await flushed();
+
+    submit();
+    expect(await screen.findByRole('dialog')).toHaveTextContent('@room notifies 51 members.');
+    await press(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(editorText()).toBe('@room hello');
+
+    submit();
+    await press(await screen.findByRole('button', { name: 'Send and notify' }));
+    await vi.waitFor(() => {
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+    expect(onSend).toHaveBeenCalledWith(roomId, '@room hello', null, { room: true, user_ids: [] });
+    expect(editorText()).toBe('');
+  }
+);
+
+test('a GIF search containing @room is not a room notification', async () => {
+  const roomId = '!room:example.org';
+  const onSend = vi.fn(() => Promise.resolve());
+  writeDraft(roomId, { doc: textDoc('/gif @room').toJSON(), staged: [], nextStagedId: 0 });
+  setup({ roomId, onSend, roomMentionAudience: 51 });
+  await flushed();
+  submit();
+  await vi.waitFor(() => {
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('a literal @room inside Markdown code does not ask for confirmation', async () => {
+  setPreference('richTextComposer', false);
+  const roomId = '!room:example.org';
+  const onSend = vi.fn(() => Promise.resolve());
+  writeDraft(roomId, { doc: textDoc('`@room`').toJSON(), staged: [], nextStagedId: 0 });
+  setup({ roomId, onSend, roomMentionAudience: 51 });
+  await flushed();
+  submit();
+  await vi.waitFor(() => {
+    expect(onSend).toHaveBeenCalledWith(roomId, '`@room`', '<code>@room</code>', {
+      room: false,
+      user_ids: [],
+    });
+  });
+});
 
 test('editing names the save action and its keyboard hint', async () => {
   setup({

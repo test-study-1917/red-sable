@@ -20,6 +20,7 @@
     roomName: string;
     room: RoomListItemView | undefined;
     members: readonly MemberView[];
+    roomMentionAudience: number | null;
     roomSession: RoomSession;
     tombstoneJoin: TombstoneJoin;
     rules: RoomRules;
@@ -38,6 +39,7 @@
     roomName,
     room,
     members,
+    roomMentionAudience,
     roomSession,
     tombstoneJoin,
     rules,
@@ -99,6 +101,7 @@
       {conversation}
       {roomId}
       roomMembers={members}
+      {roomMentionAudience}
       onSchedule={schedulingSupported && room?.encrypted === false
         ? conversation.schedule
         : undefined}
