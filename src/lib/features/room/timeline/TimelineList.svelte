@@ -1426,18 +1426,6 @@
         <span class="screen-reader-only">{i18n.t('timeline.loadingHistory')}</span>
       </div>
     {/if}
-    {#if futureLoading}
-      <div
-        class="timeline-loading future-loading"
-        role="status"
-        out:fade={{
-          duration: motionMs(TIMELINE_LAYOUT.historyLoadingFade),
-        }}
-      >
-        <Spinner />
-        <span class="screen-reader-only">{i18n.t('timeline.loadingNewer')}</span>
-      </div>
-    {/if}
     <div class={['timeline-viewport', { initial: !revealed && !preview }]}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
@@ -1529,6 +1517,18 @@
 
   {#if revealed && visibleItems.length > 0}
     <div class="timeline-jumps" bind:this={jumps}>
+      {#if futureLoading}
+        <div
+          class="timeline-loading future-loading"
+          role="status"
+          out:fade={{
+            duration: motionMs(TIMELINE_LAYOUT.historyLoadingFade),
+          }}
+        >
+          <Spinner />
+          <span class="screen-reader-only">{i18n.t('timeline.loadingNewer')}</span>
+        </div>
+      {/if}
       {#if mentions.pending.length > 0 && onJumpToEvent}
         {@const mentionLabel = i18n.t('timeline.jumpToMention', {
           count: mentions.pending.length,
@@ -1698,10 +1698,7 @@
   }
 
   .future-loading {
-    inset-block-end: calc(var(--space-200) + var(--composer-overlap, 0%));
-    /* stylelint-disable-next-line csstools/use-logical -- centred, so the same in both directions */
-    left: 50%;
-    transform: translateX(-50%);
+    inset-inline-end: calc(100% + var(--space-200));
   }
 
   .timeline-viewport.initial {
