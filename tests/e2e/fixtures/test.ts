@@ -125,6 +125,15 @@ async function readHomeserver(): Promise<TimelineHomeserver> {
   return JSON.parse(await readFile(homeserverStatePath(), 'utf8')) as TimelineHomeserver;
 }
 
+// Leave discovery to the explicit local login URL, including in new tabs.
+export function localLogin(context: BrowserContext) {
+  return context.route('**/config.json', async (route) => {
+    const response = await route.fetch();
+    const config = (await response.json()) as object;
+    await route.fulfill({ response, json: { ...config, defaultHomeserver: null } });
+  });
+}
+
 async function signInThroughUi(page: Page, homeserverUrl: string, username: string): Promise<void> {
   const auth = new AuthFlow(page);
   await auth.open(homeserverUrl);
@@ -490,9 +499,15 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         registered.accessToken,
         registered.userId
       );
+      const spaceIds: string[] = [];
       for (const name of SPACE_NAMES) {
-        await account.createRoom({ name, isSpace: true });
+        spaceIds.push(await account.createRoom({ name, isSpace: true }));
       }
+      await account.request(
+        'PUT',
+        `client/v3/user/${encodeURIComponent(account.userId)}/account_data/in.cinny.spaces`,
+        { sidebar: spaceIds }
+      );
       await signInThroughUi(page, homeserver.baseUrl, username);
       return account;
     });
