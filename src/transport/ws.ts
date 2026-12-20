@@ -73,6 +73,8 @@ async function responseError(response: Response): Promise<CoreError> {
   }
 }
 
+// The server allows 16 RPCs per user. Leave room for another active client.
+const MAX_IN_FLIGHT = 8;
 const RELOAD_KEY = 'sable-server-last-reload';
 const RELOAD_INTERVAL_MS = 30_000;
 
@@ -97,6 +99,7 @@ export function createWsTransport(options: WsTransportOptions): Transport {
   const listeners = new Set<(event: CoreEvent) => void>();
   const stallListeners = new Set<(stalled: boolean) => void>();
   const pending = new Map<number, Pending>();
+  const queued: (Pending & { id: number; message: string })[] = [];
   let socket: ReconnectingWebSocket | null = null;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 1;
@@ -129,6 +132,16 @@ export function createWsTransport(options: WsTransportOptions): Transport {
           refreshSession();
         }
       });
+  }
+
+  function flushQueue(): void {
+    if (!socket || socket.readyState !== socket.OPEN) return;
+    while (pending.size < MAX_IN_FLIGHT) {
+      const request = queued.shift();
+      if (!request) return;
+      pending.set(request.id, request);
+      socket.send(request.message);
+    }
   }
 
   function handleMessage(text: string): void {
@@ -165,6 +178,7 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     const request = pending.get(data.id);
     if (!request) return;
     pending.delete(data.id);
+    flushQueue();
     if (pending.size === 0 && stallTimer !== undefined) {
       clearTimeout(stallTimer);
       stallTimer = undefined;
@@ -184,6 +198,8 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     const error = new CoreError(transportFailure(message));
     for (const request of pending.values()) request.reject(error);
     pending.clear();
+    for (const request of queued) request.reject(error);
+    queued.length = 0;
     if (stallTimer !== undefined) clearTimeout(stallTimer);
     stallTimer = undefined;
     setStalled(false);
@@ -202,6 +218,7 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     );
     socket = next;
     next.onopen = () => {
+      flushQueue();
       setStalled(false);
     };
     next.onmessage = (message) => {
@@ -213,7 +230,6 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     };
     next.onclose = () => {
       if (socket !== next) return;
-      next.drainQueuedMessages();
       rejectPending('websocket closed');
       refreshSession(true);
     };
@@ -225,7 +241,7 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     const id = nextId++;
     const message = JSON.stringify({ id, method, params });
     const promise = new Promise<unknown>((resolve, reject) => {
-      pending.set(id, { method, resolve, reject });
+      queued.push({ id, message, method, resolve, reject });
     });
     if (stallTimer === undefined) {
       stallTimer = setTimeout(() => {
@@ -233,8 +249,7 @@ export function createWsTransport(options: WsTransportOptions): Transport {
         setStalled(true);
       }, 20_000);
     }
-    connect();
-    socket?.send(message);
+    flushQueue();
     return promise;
   }
 
@@ -394,12 +409,9 @@ export function createWsTransport(options: WsTransportOptions): Transport {
     close() {
       if (closed) return;
       closed = true;
-      if (stallTimer !== undefined) clearTimeout(stallTimer);
-      stallTimer = undefined;
       rejectPending('transport closed');
       const current = socket;
       socket = null;
-      current?.drainQueuedMessages();
       current?.close(1000, 'client closed');
       listeners.clear();
       stallListeners.clear();
