@@ -36,7 +36,7 @@ const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 const COVERAGE_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 const CRAWL_BASE_EVENTS: usize = 20_000;
 const MAX_CRAWLED_EVENTS: usize = 50_000;
-const CRAWL_LATENCY_FACTOR: u32 = 10;
+const CRAWL_LATENCY_FACTOR: u32 = 3;
 const CRAWL_TRICKLE_PAUSE: Duration = Duration::from_secs(10);
 const BLIND_EVENTS_BEFORE_SKIP: usize = 200;
 const CRAWL_BACKOFF_CAP: Duration = Duration::from_mins(5);
@@ -364,7 +364,7 @@ impl CrawlProgress {
         let Some(saved) = self.saved.get(room_id) else {
             return (None, None);
         };
-        if saved.gapped {
+        if saved.gapped || saved.hole.is_some() {
             return (None, None);
         }
         if saved.reached_start {
@@ -864,14 +864,18 @@ impl SignedIn {
         room: &Room,
         request: get_message_events::v3::Request,
     ) -> matrix_sdk::Result<CrawlPage> {
+        // A filtered page can be empty. Only a new token advances in either direction.
+        let from = request.from.clone();
         let response = room.client().send(request).await?;
         let mut chunk = Vec::with_capacity(response.chunk.len());
         for event in response.chunk {
             chunk.push(self.crawl_event(room, event).await);
         }
+        let finished = response.end.is_none() || response.end == from;
         Ok(CrawlPage {
             chunk,
             end: response.end,
+            finished,
         })
     }
 
@@ -906,26 +910,27 @@ impl SignedIn {
             return Ok(CrawlOutcome::gone());
         };
 
-        let (from, batch, stop, fresh_scan, frontier) = {
+        let (from, batch, stop, frontier, use_history) = {
             let progress = self.state().search_crawl.lock();
             (
                 progress.token_or(room_id, room.last_prev_batch()),
                 progress.tuning.batch,
                 progress.stop_at(room_id),
-                !progress.has_token(room_id),
                 progress.frontiers.get(room_id).copied(),
+                !progress.resumed.contains(room_id) && !progress.gapped.contains(room_id),
             )
         };
 
         let store = self.search_store().await;
         let before = frontier.or_else(|| room.latest_event().timestamp().map(|ts| u64::from(ts.0)));
         let mut cached_from = None;
-        if let Ok(history) = store.load_history_progress(room_id).await
+        if use_history
+            && let Ok(history) = store.load_history_progress(room_id).await
             && let Ok(floor) = store.floor(room_id).await
-            && let Some((covered_until, frontier, token, readable)) =
+            && let Some((covered_until, frontier, cursor, readable)) =
                 history.crawl_boundary(before, floor)
         {
-            if token.is_none() {
+            if cursor.is_none() {
                 let mut progress = self.state().search_crawl.lock();
                 progress
                     .frontier_limits
@@ -941,7 +946,7 @@ impl SignedIn {
                     readable,
                 }));
             }
-            cached_from = token.map(|token| (covered_until, frontier, token));
+            cached_from = cursor.map(|cursor| (covered_until, frontier, cursor, readable));
         }
 
         let mut request =
@@ -949,10 +954,16 @@ impl SignedIn {
         let from_latest = from.is_none();
         request.from = cached_from
             .as_ref()
-            .map(|(_, _, token)| token.clone())
+            .map(|(_, _, cursor, _)| cursor.from.clone())
             .or(from);
         request.limit = UInt::from(batch);
-        request.filter.not_types = vec!["m.reaction".to_owned()];
+        // A date query can use a reaction as its lower anchor.
+        if cached_from
+            .as_ref()
+            .is_none_or(|(_, _, cursor, _)| cursor.stop_at.is_none())
+        {
+            request.filter.not_types = vec!["m.reaction".to_owned()];
+        }
         let requested = now_ms();
         let Some(messages) = self
             .core()
@@ -962,20 +973,19 @@ impl SignedIn {
         else {
             return Ok(CrawlOutcome::Paused);
         };
-        if let (Some((_, frontier, _)), Err(error)) = (&cached_from, &messages)
+        if let (Some((_, frontier, cursor, _)), Err(error)) = (&cached_from, &messages)
             && error
                 .as_client_api_error()
                 .is_some_and(|error| error.status_code.as_u16() == 400)
         {
-            let mut history = store
-                .load_history_progress(room_id)
-                .await
-                .map_err(|error| matrix_sdk::Error::UnknownError(error.to_string().into()))?;
-            history.scans.retain(|scan| scan.frontier != *frontier);
             store
-                .save_history_progress(room_id, &history)
+                .update_history_scan(room_id, *frontier, None)
                 .await
                 .map_err(|error| matrix_sdk::Error::UnknownError(error.to_string().into()))?;
+            let mut progress = self.state().search_crawl.lock();
+            if progress.token_or(room_id, None).as_ref() == Some(&cursor.from) {
+                progress.reject_history_resume(room_id);
+            }
             return Ok(CrawlOutcome::Unwritten);
         }
         let messages = messages?;
@@ -999,21 +1009,35 @@ impl SignedIn {
             0
         };
         let outcome = CrawlBatch {
-            reached_start: messages.end.is_none() || messages.chunk.is_empty(),
-            exhausted: messages.end.is_none(),
+            reached_start: messages.finished,
+            // A repeated non-empty batch stops this pass but does not prove full coverage.
+            exhausted: messages.end.is_none() || (messages.finished && messages.chunk.is_empty()),
             undecryptable,
             readable: !messages.chunk.iter().any(|event| event.kind.is_utd()),
         };
 
+        let gap = !outcome.readable || matches!(cached_from, Some((_, _, _, false)));
         if messages.chunk.is_empty() {
-            self.state()
-                .search_crawl
-                .lock()
-                .advance(room_id, messages.end);
-        } else {
+            // An export checkpoint wins over the crawl token while its time range still
+            // covers the frontier. Advance that same checkpoint even without a timestamp.
+            let next = messages.end.filter(|_| !messages.finished);
+            if let (Some((_, frontier, _, _)), Some(end)) = (cached_from, &next) {
+                store
+                    .update_history_scan(room_id, frontier, Some(end))
+                    .await
+                    .map_err(|error| matrix_sdk::Error::UnknownError(error.to_string().into()))?;
+            }
+            let mut progress = self.state().search_crawl.lock();
+            if gap {
+                progress.gapped.insert(room_id.clone());
+            }
+            progress.advance(room_id, next);
+            return Ok(CrawlOutcome::Batch(outcome));
+        }
+        {
             let (cache, _drop_handles) = event_cache.room(room_id).await?;
             let rules = room.clone_info().room_version_rules_or_default().redaction;
-            let gap = messages.chunk.iter().any(|event| event.kind.is_utd());
+            let fresh_scan = frontier.is_none();
             let frontier = messages
                 .chunk
                 .iter()
@@ -1021,7 +1045,7 @@ impl SignedIn {
                 .min();
             let frontier_until = (fresh_scan && !gap)
                 .then(|| {
-                    if let Some((covered_until, _, _)) = cached_from {
+                    if let Some((covered_until, _, _, _)) = cached_from {
                         return Some(covered_until);
                     }
                     messages
@@ -1329,10 +1353,10 @@ impl SignedIn {
         };
 
         let batch = self.state().search_crawl.lock().tuning.batch;
+        // The first event of the limited sync can itself be a reaction.
         let mut request = get_message_events::v3::Request::new(room_id.clone(), Direction::Forward);
         request.from = Some(from);
         request.limit = UInt::from(batch);
-        request.filter.not_types = vec!["m.reaction".to_owned()];
         let requested = now_ms();
         let Some(messages) = self
             .core()
@@ -1352,8 +1376,7 @@ impl SignedIn {
             return Ok(CrawlOutcome::gone());
         }
 
-        let closed = messages.end.is_none()
-            || messages.chunk.is_empty()
+        let closed = messages.finished
             || messages
                 .chunk
                 .iter()
@@ -1438,6 +1461,7 @@ fn crawls_first(room: &Room) -> bool {
 struct CrawlPage {
     chunk: Vec<TimelineEvent>,
     end: Option<String>,
+    finished: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1569,8 +1593,8 @@ mod tests {
         let mut progress = CrawlProgress::default();
         assert_eq!(progress.paced(CRAWL_READABLE_PAUSE), CRAWL_READABLE_PAUSE);
 
-        progress.metrics.last_request_ms = Some(800);
-        assert_eq!(progress.paced(CRAWL_READABLE_PAUSE), Duration::from_secs(8));
+        progress.metrics.last_request_ms = Some(2_000);
+        assert_eq!(progress.paced(CRAWL_READABLE_PAUSE), Duration::from_secs(6));
 
         progress.metrics.last_request_ms = Some(u64::MAX / 100);
         assert_eq!(progress.paced(CRAWL_READABLE_PAUSE), CRAWL_BACKOFF_CAP);
@@ -2118,10 +2142,14 @@ mod tests {
         for _ in 0..3 {
             session.save_changed_checkpoints().await;
         }
-        session
-            .crawl_once(&room_id)
-            .await
-            .expect("crawl the same batch again");
+        assert!(matches!(
+            session.crawl_once(&room_id).await.unwrap(),
+            CrawlOutcome::Batch(CrawlBatch {
+                reached_start: true,
+                exhausted: false,
+                ..
+            })
+        ));
         session.save_changed_checkpoints().await;
         assert_eq!(
             session.state().search_crawl.lock().checkpoint_writes,

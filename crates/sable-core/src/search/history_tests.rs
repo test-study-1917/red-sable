@@ -8,6 +8,7 @@ use super::{HistoryProgress, Span, Store};
 use crate::api::search::SearchOrder;
 use crate::protocol::TimelineItemContentView;
 use crate::search::IndexFilter;
+use crate::search::crawl::{CrawlBatch, CrawlOutcome};
 use crate::search::persist::Cover;
 
 async fn open_search_store(session: &crate::SignedIn, directory: &std::path::Path) -> Store {
@@ -201,9 +202,18 @@ async fn the_crawler_and_export_take_turns_at_the_same_cursor() {
     let directory = tempfile::tempdir().unwrap();
     let _store = open_search_store(&session, directory.path()).await;
     let room_path = format!("/_matrix/client/v3/rooms/{room_id}/messages");
+    Mock::given(method("GET"))
+        .and(path(&room_path))
+        .and(query_param("from", "export-cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "export-cursor", "end": "after-empty", "chunk": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
     let chunks = [
         (None, "$new", 3000, Some("export-cursor")),
-        (Some("export-cursor"), "$middle", 2000, Some("crawl-cursor")),
+        (Some("after-empty"), "$middle", 2000, Some("crawl-cursor")),
         (Some("crawl-cursor"), "$old", 1000, None),
     ];
     for (from, event_id, timestamp, next) in chunks {
@@ -236,6 +246,13 @@ async fn the_crawler_and_export_take_turns_at_the_same_cursor() {
         .await
         .unwrap();
     assert_eq!(first.cursor.unwrap().from, "export-cursor");
+    assert!(matches!(
+        session.crawl_once(&room_id).await.unwrap(),
+        CrawlOutcome::Batch(CrawlBatch {
+            reached_start: false,
+            ..
+        })
+    ));
     session.crawl_once(&room_id).await.unwrap();
     let resumed = session
         .extend_cached_history(&room_id, None, None, None)
@@ -251,6 +268,71 @@ async fn the_crawler_and_export_take_turns_at_the_same_cursor() {
         .await
         .unwrap();
     assert_eq!(cached.items.len(), 3);
+}
+
+#[tokio::test]
+async fn a_repeated_export_cursor_ends_the_crawl_without_replaying_the_page() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!same-cursor:example.org").to_owned();
+    server.sync_joined_room(&client, &room_id).await;
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_search_store(&session, directory.path()).await;
+    let span = Span {
+        after: 1000,
+        before: 3000,
+    };
+    let mut history = HistoryProgress {
+        head: Some(super::CheckedHead {
+            event_id: None,
+            through: span.before,
+        }),
+        ..Default::default()
+    };
+    history.cover(Span {
+        after: 2001,
+        ..span
+    });
+    history.scans.push(super::Scan {
+        span,
+        frontier: 2000,
+        cursor: super::HistoryPageCursor {
+            from: "export".into(),
+            stop_at: Some(event_id!("$start").to_owned()),
+            through: Some(span.before),
+        },
+    });
+    store
+        .save_history_progress(&room_id, &history)
+        .await
+        .unwrap();
+    session
+        .state()
+        .search_crawl
+        .lock()
+        .advance(&room_id, Some("different".into()));
+    Mock::given(method("GET"))
+        .and(path(format!("/_matrix/client/v3/rooms/{room_id}/messages")))
+        .and(query_param("from", "export"))
+        .and(query_param_is_missing("filter"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "export", "end": "export", "chunk": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    assert!(matches!(
+        session.crawl_once(&room_id).await.unwrap(),
+        CrawlOutcome::Batch(CrawlBatch {
+            reached_start: true,
+            exhausted: true,
+            ..
+        })
+    ));
+    assert!(!session.state().search_crawl.lock().has_token(&room_id));
 }
 
 #[tokio::test]
