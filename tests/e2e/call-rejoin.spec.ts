@@ -111,7 +111,7 @@ async function inboundAudioBytes(page: Page): Promise<number> {
 }
 
 for (const encrypted of [false, true]) {
-  test(`a call still carries audio after one side leaves and rejoins in ${encrypted ? 'an encrypted' : 'a plain'} room`, async ({
+  test(`audio and reactions work after rejoining and redialling in ${encrypted ? 'an encrypted' : 'a plain'} room`, async ({
     browser,
   }) => {
     try {
@@ -146,6 +146,15 @@ for (const encrypted of [false, true]) {
       }
       const alicePage = await aliceContext.newPage();
       const bobPage = await bobContext.newPage();
+      const party = alicePage.getByRole('img', { name: /bob.* reacted with 🎉/i });
+      async function reactAndCheckAudio(): Promise<void> {
+        await bobPage.locator('.stage').first().hover();
+        await bobPage.getByRole('button', { name: 'Reactions', exact: true }).first().click();
+        await bobPage.getByRole('button', { name: 'React with party', exact: true }).click();
+        await expect(party).toBeVisible({ timeout: 10_000 });
+        await expectRemoteAudio(alicePage, (await inboundAudioBytes(alicePage)) + 2_000);
+      }
+
       try {
         await signIn(alicePage, 'alice');
         await signIn(bobPage, 'bob');
@@ -171,12 +180,17 @@ for (const encrypted of [false, true]) {
           await expectRemoteAudio(stayer, stayerBefore + 2_000);
         }
 
+        await reactAndCheckAudio();
         await leaveCall(alicePage);
         await leaveCall(bobPage);
         await enterCall(alicePage, /^Start call$/);
         await enterCall(bobPage, 'Accept');
         await expectRemoteAudio(alicePage, 0);
         await expectRemoteAudio(bobPage, 0);
+        // A retrying assertion could let a leaked reaction expire in the new call.
+        expect(await party.count()).toBe(0);
+        await reactAndCheckAudio();
+        await expect(party).toHaveCount(0, { timeout: 8_000 });
       } catch (error) {
         console.log(await callStackLogs());
         await alicePage.screenshot({ path: 'test-results/alice.png' });
