@@ -1139,6 +1139,71 @@ async fn a_silent_reaction_does_not_hide_an_unread_mention() {
     assert!(!counts.room_events);
 }
 
+#[tokio::test]
+async fn revealing_an_edits_original_does_not_repeat_unread_backfill() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue};
+
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    let edit = factory
+        .text_msg("edited")
+        .edit(
+            event_id!("$original"),
+            RoomMessageEventContent::text_plain("edited").into(),
+        )
+        .event_id(event_id!("$edit"));
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id())
+                .set_timeline_limited()
+                .set_timeline_prev_batch("older")
+                .add_timeline_event(edit)
+                .set_unread_notifications_count(
+                    json!({"notification_count": 1, "highlight_count": 1}),
+                ),
+        )
+        .await;
+
+    let original = message("$original", 100, client.user_id());
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "chunk": [original], "state": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (1, false)
+    );
+    let stored = session.stored_inbox().await.unwrap();
+    assert_eq!(
+        stored.unread_scans[room.room_id()].head.as_deref(),
+        Some(event_id!("$edit"))
+    );
+
+    room.update_and_save_room_info(|mut info| {
+        info.set_latest_event(LatestEventValue::Remote(TimelineEvent::from_plaintext(
+            Raw::from_json_string(original.to_string()).unwrap(),
+        )));
+        (info, RoomInfoNotableUpdateReasons::LATEST_EVENT)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        session
+            .backfill_inbox(false, Some(room.room_id()))
+            .await
+            .unwrap(),
+        (0, false)
+    );
+}
+
 #[test]
 fn a_new_head_or_read_boundary_restarts_a_completed_scan() {
     let mut scan = UnreadScan::for_room(None, 100, 1, Some(event_id!("$old").to_owned()));
