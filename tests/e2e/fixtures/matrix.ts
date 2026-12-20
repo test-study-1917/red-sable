@@ -104,6 +104,13 @@ export class MatrixAdmin {
     return this.sendEvent(roomId, 'm.room.message', { msgtype: 'm.text', body, ...extra });
   }
 
+  async recentMessages(roomId: string): Promise<Record<string, unknown>[]> {
+    const { chunk } = await this.request<{
+      chunk: { type: string; content: Record<string, unknown> }[];
+    }>('GET', `client/v3/rooms/${encodeURIComponent(roomId)}/messages?dir=b&limit=50`);
+    return chunk.filter((event) => event.type === 'm.room.message').map((event) => event.content);
+  }
+
   async sendStateEvent(
     roomId: string,
     eventType: string,
