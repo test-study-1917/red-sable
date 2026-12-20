@@ -10,8 +10,9 @@
   import { isComposingKey } from '#lib/ui/shortcuts/binding.js';
   import '#lib/ui/primitives/menu.css';
 
+  import { paletteState } from './palette-state.svelte.js';
   import { fuzzyMatchParts } from './fuzzy.js';
-  import { filterRoomsByQuery, parentSpaceNames, parseJumpQuery } from './room-jump.js';
+  import { jumpSections, parentSpaceNames, parseJumpQuery, type JumpSection } from './room-jump.js';
   import { scrollHint } from '#lib/ui/scroll-hint.js';
   import { keepInView } from '#lib/ui/keep-in-view.js';
   import '#lib/ui/primitives/dialog-body.css';
@@ -32,12 +33,24 @@
   let query = $state('');
   let activeIndex = $state(0);
   let parsed = $derived(parseJumpQuery(query));
-  let results = $derived(filterRoomsByQuery(roomList.rooms, query));
+  let entries = $derived(
+    jumpSections(roomList.rooms, query, roomList.badgeUnreadFor).flatMap(({ heading, rooms }) =>
+      rooms.map((room, index) => ({ room, heading: index === 0 ? heading : null }))
+    )
+  );
   let parents = $derived(parentSpaceNames(roomList.rooms));
-  let active = $derived(Math.min(activeIndex, Math.max(0, results.length - 1)));
-  let heading = $derived(parsed.text === '' ? i18n.t('shortcuts.paletteRecents') : null);
+  let active = $derived(Math.min(activeIndex, Math.max(0, entries.length - 1)));
+
+  function headingLabel(heading: JumpSection['heading']): string | null {
+    if (heading === 'unread') return i18n.t('shortcuts.paletteUnread');
+    if (heading === 'recent') return i18n.t('shortcuts.paletteRecents');
+    if (parsed.kind === 'space') return i18n.t('shortcuts.paletteScopeSpaces');
+    if (parsed.kind === 'direct') return i18n.t('shortcuts.paletteScopeDirect');
+    if (parsed.kind === 'room') return i18n.t('shortcuts.paletteScopeRooms');
+    return null;
+  }
   let fallback = $derived(
-    onFindOrJoin !== undefined && results.length === 0 && query.trim() !== ''
+    onFindOrJoin !== undefined && entries.length === 0 && query.trim() !== ''
   );
 
   function optionId(index: number): string {
@@ -48,18 +61,25 @@
     if (isComposingKey(event)) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      if (results.length > 0) activeIndex = (active + 1) % results.length;
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (results.length > 0) activeIndex = (active - 1 + results.length) % results.length;
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const room = results[active];
-      if (room) onSelect(room);
-      else if (fallback) onFindOrJoin?.(query.trim());
-    } else if (event.key === 'Escape') {
-      onClose?.();
+      if (entries.length > 0) activeIndex = (active + 1) % entries.length;
+      return;
     }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (entries.length > 0) activeIndex = (active - 1 + entries.length) % entries.length;
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const room = entries[active]?.room;
+      if (room) {
+        onSelect(room);
+        return;
+      }
+      if (fallback) onFindOrJoin?.(query.trim());
+      return;
+    }
+    if (event.key === 'Escape') onClose?.();
   }
 </script>
 
@@ -67,11 +87,15 @@
   <TextInput
     id={inputId}
     bind:value={query}
+    {@attach (input: HTMLInputElement) => {
+      query = paletteState.transferKeyboard(input);
+    }}
+    oninput={() => (activeIndex = 0)}
     onkeydown={onKeydown}
     role="combobox"
     aria-expanded="true"
     aria-controls={listboxId}
-    aria-activedescendant={results.length > 0 ? optionId(active) : undefined}
+    aria-activedescendant={entries.length > 0 ? optionId(active) : undefined}
     aria-autocomplete="list"
     aria-label={i18n.t('shortcuts.paletteTitle')}
     placeholder={i18n.t('common.searchRooms')}
@@ -89,10 +113,9 @@
         <span class="name">{i18n.t('shortcuts.paletteFindOrJoin', { query: query.trim() })}</span>
       </span>
     </button>
-  {:else if results.length === 0}
+  {:else if entries.length === 0}
     <p class="empty-text empty">{i18n.t('shortcuts.paletteEmpty')}</p>
   {:else}
-    {#if heading}<p class="heading">{heading}</p>{/if}
     <ul
       id={listboxId}
       role="listbox"
@@ -100,10 +123,12 @@
       {@attach keepInView(() => active)}
       {@attach scrollHint}
     >
-      {#each results as room, index (room.room_id)}
+      {#each entries as { room, heading }, index (room.room_id)}
         {@const name = room.display_name}
         {@const avatar = room.display_avatar_url}
         {@const parent = parents.get(room.room_id)}
+        {@const label = heading && headingLabel(heading)}
+        {#if label}<li role="presentation" class="heading">{label}</li>{/if}
         <li role="presentation">
           <button
             type="button"
@@ -204,6 +229,10 @@
     background: none;
     color: var(--primary-main);
     font-weight: var(--font-weight-bold);
+  }
+
+  .heading {
+    padding-block-start: var(--space-100);
   }
 
   .heading,

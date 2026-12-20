@@ -88,7 +88,9 @@
     members={memberLoader.members}
     modal={!desktop}
     {onOpenThread}
-    onClose={() => (panels.threadsOpen = false)}
+    onClose={() => {
+      panels.closeThreads(desktop);
+    }}
   />
 {/if}
 

@@ -14,8 +14,6 @@
   import { providePageMeta, type PageMeta } from '#lib/core/page-meta.js';
   import { HorizontalSwipe } from '#lib/ui/horizontal-swipe.svelte.js';
   import { inlineSign } from '#lib/language.svelte.js';
-  import { EDGE } from '#lib/platform/edge-navigation.js';
-  import { hasIosUserAgent } from '#lib/platform/os.js';
   import { AppLayout } from '#lib/ui/app-layout.svelte.js';
   import {
     backToRoomList,
@@ -76,7 +74,7 @@
       : pinnedOpen ||
           (page.state.mobileDrawer === undefined ? defaultOpen : page.state.mobileDrawer === 'open')
   );
-  let panelsOpen = $derived(inertOpen ?? open);
+  let panelsOpen = $derived(!pinnedClosed && (inertOpen ?? open));
 
   function settleInert() {
     clearTimeout(inertTimer);
@@ -168,11 +166,6 @@
 
     const width = target.clientWidth;
     if (width === 0 || pinnedClosed) return;
-    if (!open && hasIosUserAgent()) {
-      const { left, right } = target.getBoundingClientRect();
-      const x = event.touches[0].clientX;
-      if ((sign > 0 ? x - left : right - x) > EDGE) return;
-    }
 
     if (swipe.start(event, open ? 0 : -width * sign)) swipeWidth = width;
   }

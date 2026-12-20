@@ -1,6 +1,7 @@
 <script lang="ts">
   import { redact } from '#lib/privacy/redact.js';
   import type { ReplyView } from '#src/generated/protocol';
+  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimpleIcon';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
   import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
@@ -305,6 +306,12 @@
   </span>
 {/snippet}
 
+{#snippet bookmarkMark()}
+  <span class="bookmark-mark">
+    <BookmarkSimpleIcon weight="fill" aria-label={i18n.t('timeline.bookmarked')} />
+  </span>
+{/snippet}
+
 {#snippet messageTime(format: (timestamp: number) => string)}
   {#if row.pending}
     {@render pendingStatus()}
@@ -316,6 +323,9 @@
           {format(item.timestamp)}
           {#if row.sendStatus === 'sent'}
             <span class="send-status"><CheckIcon aria-label={i18n.t('timeline.sent')} /></span>
+          {/if}
+          {#if row.bookmarked}
+            {@render bookmarkMark()}
           {/if}
         </time>
       {/snippet}
@@ -441,6 +451,8 @@
       <span class="collapsed-pending">{@render pendingStatus()}</span>
     {:else if layout !== 'compact' && preferences.showAllTimestamps}
       <span class="collapsed-pending collapsed-time">{@render messageTime(formatTime)}</span>
+    {:else if layout !== 'compact' && row.bookmarked}
+      <span class="collapsed-pending collapsed-time">{@render bookmarkMark()}</span>
     {/if}
     <div
       class="message-content"
@@ -861,6 +873,12 @@
 
   .send-status {
     color: var(--surface-var-on-container);
+    display: inline-flex;
+    vertical-align: middle;
+  }
+
+  .bookmark-mark {
+    color: var(--primary-main);
     display: inline-flex;
     vertical-align: middle;
   }

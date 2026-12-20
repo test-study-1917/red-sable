@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { userEvent } from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
@@ -18,6 +19,8 @@ vi.mock('#lib/rooms/presence.svelte.js', async (importOriginal) => ({
   usePresenceStore: () => ({ get: () => null, peek: () => null }),
 }));
 
+import * as os from '#lib/platform/os.js';
+import RoomJumpList from '#lib/ui/shortcuts/RoomJumpList.svelte';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { paletteState } from '#lib/ui/shortcuts/palette-state.svelte.js';
 import TooltipProvider from '#lib/ui/primitives/TooltipProvider.svelte';
@@ -54,6 +57,23 @@ test('the mobile bar links navigation and inbox as pages, not overlays', async (
   const inbox = screen.getByRole('link', { name: 'nav.inbox' });
   expect(inbox).toHaveAttribute('href', '/inbox');
   expect(await fireEvent.click(inbox)).toBe(true);
+});
+
+test('a touch on Jump to room hands keyboard focus and early text to the search field', async () => {
+  const touch = vi.spyOn(os, 'supportsTouch').mockReturnValue(true);
+  onTestFinished(() => {
+    touch.mockRestore();
+  });
+  setup();
+  await userEvent.click(screen.getByRole('link', { name: 'shortcuts.paletteTitle' }));
+  expect(document.activeElement).toBeInstanceOf(HTMLInputElement);
+  await userEvent.keyboard('topic');
+  render(RoomJumpList, { onSelect: vi.fn() });
+
+  const input = screen.getByRole('combobox');
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('topic');
+  expect(document.querySelectorAll('input')).toHaveLength(1);
 });
 
 test('the mobile bar keeps a slot per tool', () => {
