@@ -358,14 +358,15 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
                       ? '.table-scroll'
                       : '[data-mx-maths]'
                 );
-              if (label === 'code block') {
-                const wrap = timeline
-                  .itemById(id)
-                  .getByRole('button', { name: 'Wrap', exact: true });
+              const wrap = timeline.itemById(id).getByRole('button', { name: 'Wrap', exact: true });
+              const expectWrapped = async () => {
                 await expect(wrap).toHaveAttribute('aria-pressed', 'true');
                 await expect
                   .poll(() => scroller.evaluate(horizontalOverflow))
                   .toBeLessThanOrEqual(1);
+              };
+              if (label === 'code block') {
+                await expectWrapped();
                 await wrap.click();
                 await expect(wrap).toHaveAttribute('aria-pressed', 'false');
               }
@@ -373,7 +374,11 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
               await expect
                 .poll(() => scroller.evaluate(horizontalOverflow), { message: label })
                 .toBeGreaterThan(0);
-              if (label === 'code block') await expectTimelineFits();
+              if (label === 'code block') {
+                await expectTimelineFits();
+                await wrap.click();
+                await expectWrapped();
+              }
               if (label === 'table') {
                 const lines = await timeline
                   .itemById(id)
