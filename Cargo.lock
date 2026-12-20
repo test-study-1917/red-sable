@@ -2109,16 +2109,16 @@ checksum = "453589e364ce786381e7bcbf0d659088ff7e4d3e77f948dd1cf861344acf7a86"
 
 [[package]]
 name = "delegate-display"
-version = "3.0.1"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54e3a499943fd5180aeffcb708164ffb22125ceeccb05491b5297981d37d6249"
+checksum = "9926686c832494164c33a36bf65118f4bd6e704000b58c94681bf62e9ad67a74"
 dependencies = [
- "impartial-ord 2.0.0",
+ "impartial-ord",
  "itoa",
- "macroific 3.1.0",
+ "macroific 2.0.0",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4057,17 +4057,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "impartial-ord"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc680e03d1a08bdc1c01b60e0c39723430ced63d8cabd93cee0449b6ba916a25"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "impl-more"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5241,7 +5230,7 @@ dependencies = [
  "derive_more 2.1.1",
  "fancy_constructor",
  "futures-core",
- "impartial-ord 1.0.6",
+ "impartial-ord",
  "js-sys",
  "matrix_indexed_db_futures_macros_internal",
  "sealed 0.6.0",

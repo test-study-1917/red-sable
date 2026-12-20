@@ -51,7 +51,6 @@ skip = [
   { crate = "signature@2.2.0", reason = "openidconnect uses elliptic-curve 0.13 while Matrix uses 0.14" },
   { crate = "spki@0.7.3", reason = "openidconnect uses elliptic-curve 0.13 while Matrix uses 0.14" },
   { crate = "tower-http@0.6.11", reason = "reqwest 0.12 requires tower-http 0.6 while Matrix uses 0.7" },
-  { crate = "wasapi@0.24.0", reason = "Audiofox 1.1 requires wasapi 0.24 while system audio capture uses 0.26" },
   { crate = "block-buffer@0.10.4", reason = "sha1/sha2 0.10 pull the digest 0.10 line while vodozemac uses digest 0.11" },
   { crate = "crypto-common@0.1.7", reason = "paired with the digest 0.10 line above" },
   { crate = "digest@0.10.7", reason = "ruma's headers dependency requires sha1 0.10 while vodozemac requires digest 0.11" },
