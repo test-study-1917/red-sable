@@ -93,7 +93,7 @@ fn valid_mentions(content: &Value) -> bool {
     }) && (!users.is_empty() || mentions.get("room").and_then(Value::as_bool) == Some(true))
 }
 
-fn legacy_acted(event: &Value, state_key: &str, invite: &Invite, now: u64) -> bool {
+fn legacy_joined(event: &Value, now: u64) -> bool {
     let content = &event["content"];
     let origin = event["origin_server_ts"].as_u64().unwrap_or_default();
     let joined = |content: &Value| {
@@ -107,13 +107,23 @@ fn legacy_acted(event: &Value, state_key: &str, invite: &Invite, now: u64) -> bo
                 > now
     };
     if let Some(memberships) = content["memberships"].as_array() {
-        return memberships.iter().any(joined)
-            || (memberships.is_empty() && origin >= invite.origin());
+        return memberships.iter().any(joined);
     }
     joined(content)
-        || (state_key.ends_with("_m.call")
-            && content.get("application").is_none()
-            && origin >= invite.origin())
+}
+
+fn legacy_left(event: &Value, state_key: &str) -> bool {
+    let content = &event["content"];
+    if let Some(memberships) = content["memberships"].as_array() {
+        return memberships.is_empty();
+    }
+    state_key.ends_with("_m.call") && content.get("application").is_none()
+}
+
+fn legacy_acted(event: &Value, state_key: &str, invite: &Invite, now: u64) -> bool {
+    legacy_joined(event, now)
+        || (legacy_left(event, state_key)
+            && event["origin_server_ts"].as_u64().unwrap_or_default() >= invite.origin())
 }
 
 #[derive(Clone, Debug)]
@@ -272,6 +282,8 @@ pub struct Invitations {
     shown: BTreeMap<String, Invite>,
     pub slots: HashMap<String, bool>,
     legacy_members: HashMap<(String, String), Value>,
+    // The next join reuses the state key, but the old invitation may still be encrypted.
+    legacy_departures: HashMap<String, u64>,
 }
 
 impl Invitations {
@@ -299,24 +311,7 @@ impl Invitations {
             return;
         }
         if event_type == "org.matrix.msc3401.call.member" {
-            if let (Some(sender), Some(key)) =
-                (value["sender"].as_str(), value["state_key"].as_str())
-            {
-                let map_key = (sender.to_owned(), key.to_owned());
-                if self.legacy_members.len() < MAX_ENTRIES
-                    || self.legacy_members.contains_key(&map_key)
-                {
-                    let newer = self.legacy_members.get(&map_key).is_none_or(|old| {
-                        (
-                            value["origin_server_ts"].as_u64(),
-                            value["event_id"].as_str(),
-                        ) > (old["origin_server_ts"].as_u64(), old["event_id"].as_str())
-                    });
-                    if newer {
-                        self.legacy_members.insert(map_key, value.clone());
-                    }
-                }
-            }
+            self.apply_legacy_member(value);
             return;
         }
         if !invite_type(value) && !decline_type(value) && !is_rtc_member_type(event_type) {
@@ -378,6 +373,33 @@ impl Invitations {
                 removed: false,
             },
         );
+    }
+
+    fn apply_legacy_member(&mut self, value: &Value) {
+        let (Some(sender), Some(key)) = (value["sender"].as_str(), value["state_key"].as_str())
+        else {
+            return;
+        };
+        let map_key = (sender.to_owned(), key.to_owned());
+        if self.legacy_members.len() >= MAX_ENTRIES && !self.legacy_members.contains_key(&map_key) {
+            return;
+        }
+        let origin = value["origin_server_ts"].as_u64();
+        if let Some(left) = origin
+            && legacy_left(value, key)
+            && value["content"].is_object()
+            && value["unsigned"].get("redacted_because").is_none()
+        {
+            let last = self.legacy_departures.entry(sender.to_owned()).or_default();
+            *last = (*last).max(left);
+        }
+        let newer = self.legacy_members.get(&map_key).is_none_or(|old| {
+            (origin, value["event_id"].as_str())
+                > (old["origin_server_ts"].as_u64(), old["event_id"].as_str())
+        });
+        if newer {
+            self.legacy_members.insert(map_key, value.clone());
+        }
     }
 
     fn apply_legacy_decline(&mut self, value: &Value, now: u64) -> bool {
@@ -459,6 +481,27 @@ impl Invitations {
             .collect()
     }
 
+    fn current_legacy_invites(&self, now: u64) -> impl Iterator<Item = &Invite> {
+        self.legacy.values().filter(move |invite| {
+            if invite.expires <= now || self.redacted.contains_key(&invite.id) {
+                return false;
+            }
+            let Some(&left) = self.legacy_departures.get(&invite.sender) else {
+                return true;
+            };
+            if invite.slot != "m.call#ROOM" || invite.origin() > left {
+                return true;
+            }
+            // The caller leaving does not end a group call that someone else kept open.
+            self.legacy_members.values().any(|member| {
+                member["origin_server_ts"]
+                    .as_u64()
+                    .is_some_and(|joined| joined <= left)
+                    && legacy_joined(member, now)
+            })
+        })
+    }
+
     #[must_use]
     pub fn is_active_for(&self, id: &str, user: &str, now: u64) -> bool {
         self.entries
@@ -466,7 +509,7 @@ impl Invitations {
             .filter(|entry| !entry.removed && entry.expires > now)
             .filter_map(|entry| entry.invite.as_ref())
             .filter(|invite| self.slots.get(&invite.slot) == Some(&true))
-            .chain(self.legacy.values())
+            .chain(self.current_legacy_invites(now))
             .any(|invite| {
                 invite.id == id
                     && invite.expires > now
@@ -569,12 +612,7 @@ impl Invitations {
             })
             .cloned()
             .collect();
-        invites.extend(
-            self.legacy
-                .values()
-                .filter(|invite| invite.expires > now && !self.redacted.contains_key(&invite.id))
-                .cloned(),
-        );
+        invites.extend(self.current_legacy_invites(now).cloned());
         invites
     }
 
