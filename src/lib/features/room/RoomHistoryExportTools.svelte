@@ -501,14 +501,14 @@
     source.jumpToMessage(eventId);
   }
 
-  async function revealEarlierMessages(loadMoreCached = false): Promise<void> {
+  async function revealEarlierMessages(trigger: 'scroll' | 'preview' | 'cache'): Promise<void> {
     const panel = messageArea;
-    if (!panel || (!loadMoreCached && panel.scrollTop > 80)) return;
+    if (!panel || (trigger === 'scroll' && panel.scrollTop > 80)) return;
     const heightBefore = panel.scrollHeight;
     if (
       result === 'loaded' &&
       loadedCursor &&
-      (loadMoreCached || visibleCount >= matching.length)
+      (trigger === 'cache' || (trigger === 'scroll' && visibleCount >= matching.length))
     ) {
       await loadCachedWindow(requestId);
     }
@@ -882,7 +882,7 @@
         <section
           class="message-area"
           bind:this={messageArea}
-          onscroll={() => void revealEarlierMessages()}
+          onscroll={() => void revealEarlierMessages('scroll')}
           aria-label="聊天记录列表"
         >
           {#if result === 'loaded' && loadedCursor}
@@ -890,7 +890,7 @@
               class="action"
               type="button"
               disabled={loadedCacheReading}
-              onclick={() => void revealEarlierMessages(true)}
+              onclick={() => void revealEarlierMessages('cache')}
             >
               显示更多本地缓存
             </button>
@@ -907,9 +907,13 @@
             {/if}
           {:else}
             {#if matching.length > visibleMessages.length}
-              <div class="history-scroll-hint">
-                {matching.length - visibleMessages.length} 条较早记录，向上滚动即可查看
-              </div>
+              <button
+                class="action earlier-messages"
+                type="button"
+                onclick={() => void revealEarlierMessages('preview')}
+              >
+                查看更早的记录（剩余 {matching.length - visibleMessages.length} 条）
+              </button>
             {/if}
             {#each visibleMessages as item (item.eventId)}
               <article class="history-message">
@@ -1401,11 +1405,11 @@
     gap: var(--space-100);
   }
 
-  :is(.date-controls, .compact-date-actions) .action:hover {
+  :is(.date-controls, .compact-date-actions, .message-area) .action:hover {
     background: var(--surface-var-container-hover);
   }
 
-  :is(.date-controls, .compact-date-actions) .action:active {
+  :is(.date-controls, .compact-date-actions, .message-area) .action:active {
     background: var(--surface-var-container-active);
     transition: none;
   }
@@ -1482,11 +1486,11 @@
     }
   }
 
-  .history-scroll-hint {
-    color: var(--surface-var-on-container);
-    font-size: var(--font-size-small);
-    padding: var(--space-200);
-    text-align: center;
+  .earlier-messages {
+    display: block;
+    margin-inline: auto;
+    min-height: 2.75rem;
+    padding-inline: var(--space-300);
   }
 
   .media-preview {
