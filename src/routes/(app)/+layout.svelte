@@ -128,7 +128,7 @@
     type SystemAnswer,
   } from '#lib/features/call/incoming-calls.svelte.js';
   import { streamerMode, watchCaptureApps } from '#lib/privacy/streamer-mode.svelte.js';
-  import { redact } from '#lib/privacy/redact.js';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { CallSession, provideCallSession } from '#lib/features/call/call-session.svelte.js';
   import { SystemCalls } from '#lib/features/call/system-calls.svelte.js';
   import {
@@ -1376,7 +1376,7 @@
     {#if callSession.pendingSwitch && callSession.roomId !== null}
       {#await import('#lib/features/call/CallSwitchDialog.svelte') then { default: CallSwitchDialog }}
         <CallSwitchDialog
-          roomName={roomList.byId(callSession.roomId)?.name ?? callSession.roomId}
+          roomName={redactName(roomList.byId(callSession.roomId)?.name, callSession.roomId)}
           onConfirm={(always) => void callSession.confirmSwitch(always)}
           onCancel={() => {
             callSession.pendingSwitch = null;

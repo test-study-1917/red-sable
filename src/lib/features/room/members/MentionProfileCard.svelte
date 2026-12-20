@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { redact } from '#lib/privacy/redact.js';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { serverNameOf } from '#lib/matrix-id.js';
   import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
   import { SUPPORTER_BADGE_FIELD } from '#lib/profile/fields.js';
@@ -176,9 +176,9 @@
   });
 
   let shown = $derived(roomMember ?? currentProfile);
-  let realName = $derived(shown?.real_name ?? redact(userId));
+  let realName = $derived(redactName(shown?.real_name, userId));
   let realAvatar = $derived(shown?.real_avatar_url ?? null);
-  let displayName = $derived(shown?.display_name ?? redact(userId));
+  let displayName = $derived(redactName(shown?.display_name, userId));
   let avatarUrl = $derived(shown?.avatar_url ?? null);
   let overrideColors = $derived(profileOverrides.colors(userId));
   let overrideOpen = $state(false);

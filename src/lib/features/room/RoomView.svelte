@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import PageTitle from '#lib/ui/primitives/PageTitle.svelte';
   import { matrixLinkAction } from '#lib/rooms/matrix-link.js';
   import { MediaQuery } from 'svelte/reactivity';
@@ -461,7 +462,7 @@
   const voiceChatWidth = new PanelWidth('sable-voice-chat-width', 400, 300, 1000);
   voiceChatWidth.restore();
   let callShown = $derived(call.roomId === resolvedRoomId && (call.active || call.failure));
-  let roomName = $derived(resolvedRoom ? resolvedRoom.display_name : roomId);
+  const roomName = $derived(redactName(resolvedRoom?.display_name, roomId));
   let roomAvatar = $derived(resolvedRoom?.avatar_url ?? null);
   let roomTopic = $derived(resolvedRoom?.topic ?? null);
   let isTombstoned = $derived(resolvedRoom?.is_tombstoned ?? false);
@@ -1219,7 +1220,7 @@
     {panels}
     room={resolvedRoom}
     roomId={resolvedRoomId}
-    {roomName}
+    roomName={resolvedRoom?.display_name ?? roomId}
     historyItems={timeline.items}
     historyReachesStart={timeline.backwardPagination === 'end'}
     historyReachesLatest={timeline.reachesLatest}

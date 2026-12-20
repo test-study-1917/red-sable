@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import { i18n } from '#lib/i18n.js';
   import { whenVisible } from '#lib/ui/when-visible.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -41,7 +42,7 @@
         <Avatar
           class="voice-face"
           src={profile?.avatar_url ?? null}
-          name={profile?.display_name ?? userId}
+          name={redactName(profile?.display_name, userId)}
           id={userId}
         />
       {/each}

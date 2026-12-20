@@ -88,7 +88,7 @@
 {:else if rules.blocking}
   <RoomRulesBanner onView={() => (rules.open = true)} />
 {:else}
-  <RoomPresencePrompt {roomId} roomName={room?.display_name ?? ''} />
+  <RoomPresencePrompt {roomId} roomName={room ? roomName : ''} />
   {#if mounted}
     <ScheduledMessages
       {roomId}

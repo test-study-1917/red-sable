@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
   import MonitorIcon from 'phosphor-svelte/lib/MonitorIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -59,12 +60,17 @@
     return session.members.find((member) => member.identity === identity)?.user_id ?? identity;
   });
   const sharerProfile = new UserProfile(core, () => sharerId);
-  let sharerName = $derived(sharerId ? (sharerProfile.current?.display_name ?? sharerId) : '');
+  let sharerName = $derived(
+    sharerId ? redactName(sharerProfile.current?.display_name, sharerId) : ''
+  );
   let label = $derived(i18n.t('call.screenOf', { name: sharerName }));
 
   let video = $state<HTMLVideoElement | null>(null);
   let popped = $state<'document' | 'video' | null>(null);
-  let pipWindow: Window | null = null;
+  let pipWindow = $state.raw<Window | null>(null);
+  $effect(() => {
+    if (pipWindow) pipWindow.document.title = label;
+  });
   let drag = $state<{ x: number; y: number } | null>(null);
   function canPopOut(): boolean {
     return 'documentPictureInPicture' in window || document.pictureInPictureEnabled;
@@ -97,7 +103,6 @@
       const opened = await pip.requestWindow({ width: 480, height: 270 });
       pipWindow = opened;
       const doc = opened.document;
-      doc.title = label;
       const theme = getComputedStyle(document.documentElement);
       const token = (name: string) => theme.getPropertyValue(name).trim();
       Object.assign(doc.body.style, {

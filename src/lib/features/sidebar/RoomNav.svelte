@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack, type Component } from 'svelte';
-  import { redact } from '#lib/privacy/redact.js';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import type { RoomListItemView } from '#src/generated/protocol';
@@ -57,6 +57,7 @@
   import SpaceEvents from '#lib/features/calendar/SpaceEvents.svelte';
 
   import type { CallVoiceState } from '#lib/features/call/call-session.svelte.js';
+  import { numberedName } from '#lib/features/call/participant-keys.js';
   import CallVolumePopover from '#lib/features/call/CallVolumePopover.svelte';
   import MentionProfile from '#lib/features/room/members/MentionProfile.svelte';
   import GroupAvatar from './GroupAvatar.svelte';
@@ -220,13 +221,13 @@
     onTogglePin,
   }: Props = $props();
 
-  let volumeTarget = $state<{ userId: string; name: string; anchor: HTMLElement } | null>(null);
+  let volumeTarget = $state<{ userId: string; rowKey: string; anchor: HTMLElement } | null>(null);
   let volumeOpen = $state(false);
 
-  function openCallVolume(event: MouseEvent, userId: string, name: string): void {
+  function openCallVolume(event: MouseEvent, userId: string, rowKey: string): void {
     if (!(event.currentTarget instanceof HTMLElement)) return;
     event.preventDefault();
-    volumeTarget = { userId, name, anchor: event.currentTarget };
+    volumeTarget = { userId, rowKey, anchor: event.currentTarget };
     volumeOpen = true;
   }
 
@@ -281,7 +282,7 @@
     }
     if (!text) return null;
     const sender = event.own ? i18n.t('nav.previewYou') : event.sender_label;
-    return { sender, text, emotes: event.emotes };
+    return { sender: sender && redactName(sender, event.sender ?? ''), text, emotes: event.emotes };
   }
 
   const peerProfiles = new PeerProfiles(core);
@@ -590,7 +591,7 @@
 
   {#snippet navRoom(item: RoomNavRow, sectionClosed: boolean, position?: number)}
     {@const room = item.room}
-    {@const name = room ? room.display_name : item.roomId}
+    {@const name = redactName(room?.display_name, item.roomId)}
     {@const avatarUrl = room ? room.display_avatar_url : null}
     {@const href = roomHref(item)}
     {@const active = pathname === href}
@@ -881,7 +882,7 @@
 
   {#snippet navLink(item: SpaceTreeSpace)}
     {@const room = item.room}
-    {@const name = room.display_name}
+    {@const name = redactName(room.display_name, room.room_id)}
     {@const href = resolve('/(app)/space/[spaceId]/lobby', {
       spaceId: roomPathParam(room, roomList.rooms),
     })}
@@ -1024,7 +1025,7 @@
             <div aria-hidden="true" style:height="{rowWindow.spaceAfter}px"></div>
             {#each visibleSubspaces as item (item.key)}
               {#if item.kind === 'category'}
-                {@const name = item.room.display_name}
+                {@const name = redactName(item.room.display_name, item.room.room_id)}
                 {@const isClosed = sectionClosed(item.key)}
                 <div class="room-row-wrap">
                   <RoomThreadLines threads={item.threads} {collapsed} />
@@ -1078,11 +1079,12 @@
 </section>
 
 {#if volumeTarget}
+  {@const profile = peerProfiles.get(volumeTarget.userId)}
   <CallVolumePopover
     bind:open={volumeOpen}
     anchor={volumeTarget.anchor}
     userId={volumeTarget.userId}
-    name={volumeTarget.name}
+    name={numberedName(redactName(profile?.display_name, volumeTarget.userId), volumeTarget.rowKey)}
     onVolumeChange={onCallVolume}
   />
 {/if}

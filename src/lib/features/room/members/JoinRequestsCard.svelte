@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -11,7 +12,6 @@
     joinRequestKey,
     useJoinRequests,
   } from '#lib/rooms/join-requests.svelte.js';
-  import { memberName } from '#lib/rooms/member-listing.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
@@ -38,7 +38,7 @@
     </h3>
     <ul>
       {#each unseen.slice(0, SHOWN) as request (joinRequestKey(request))}
-        {@const name = memberName(request.member)}
+        {@const name = redactName(request.member.display_name, request.member.user_id)}
         <li>
           <Avatar
             class="request-avatar"

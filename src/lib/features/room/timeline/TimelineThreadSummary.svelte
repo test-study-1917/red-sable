@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
   import ThreadIcon from 'phosphor-svelte/lib/ScribbleLoopIcon';
 
@@ -94,7 +95,7 @@
     persona?.display_name ??
       latestSenderMember?.display_name ??
       latestProfile.current?.display_name ??
-      latestSender
+      (latestSender && redact(latestSender))
   );
   let latestSenderAvatar = $derived(
     persona?.avatar_url ??

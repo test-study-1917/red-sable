@@ -2,6 +2,7 @@ import { SvelteMap } from 'svelte/reactivity';
 
 import type { ProfileView } from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
+import { redact, redactName } from '#lib/privacy/redact.js';
 import { senderName } from './inbox';
 
 const MAX_ATTEMPTS = 3;
@@ -21,6 +22,15 @@ export class DisplayNames {
   };
 
   name(userId: string): string {
+    const name = this.#lookup(userId);
+    return name ? redactName(name, userId) : redact(senderName(userId));
+  }
+
+  rawName(userId: string): string {
+    return this.#lookup(userId) || senderName(userId);
+  }
+
+  #lookup(userId: string): string | null | undefined {
     if (!this.#requested.has(userId)) {
       this.#requested.add(userId);
       void this.core.userProfile(userId).then(
@@ -35,7 +45,7 @@ export class DisplayNames {
         }
       );
     }
-    return this.#profiles.get(userId)?.display_name || senderName(userId);
+    return this.#profiles.get(userId)?.display_name;
   }
 
   profile(userId: string): ProfileView | null {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -37,7 +38,7 @@
     </h3>
     <ul>
       {#each invites as invite (invite.room_id)}
-        {@const name = invite.name ?? invite.room_id}
+        {@const name = redactName(invite.name, invite.room_id)}
         {@const from = inviter(invite)}
         {@const busy = answers.isAnswering(invite.room_id)}
         <li>
@@ -57,7 +58,7 @@
               <span class="invite-from">
                 {i18n.t('inbox.invitedBy', { name: names.name(from) })}
               </span>
-              <span class="invite-from">{from}</span>
+              <span class="invite-from">{redact(from)}</span>
             {/if}
           </span>
           <div class="invite-actions">

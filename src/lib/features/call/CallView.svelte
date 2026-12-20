@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { i18n } from '#lib/i18n.js';
   import ColumnsIcon from 'phosphor-svelte/lib/ColumnsIcon';
   import RowsIcon from 'phosphor-svelte/lib/RowsIcon';
@@ -96,14 +97,16 @@
       [...names.values()].filter((other) => other === name).length > 1;
     return new Map(
       identities.map((identity) => {
-        const name = names.get(identity) ?? identity;
+        const name = names.get(identity) ?? redact(identity);
         if (!shared(name)) return [identity, name];
         const local = tiles.some(
           (tile) => tile.participant.identity === identity && tile.participant.local === true
         );
         const device = local
           ? i18n.t('call.thisDevice')
-          : (session.members.find((member) => member.identity === identity)?.device_id ?? identity);
+          : redact(
+              session.members.find((member) => member.identity === identity)?.device_id ?? identity
+            );
         return [identity, i18n.t('call.nameOnDevice', { name, device })];
       })
     );

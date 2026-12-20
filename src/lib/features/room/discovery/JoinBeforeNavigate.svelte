@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { serverNameOf } from '#lib/matrix-id.js';
   import PageTitle from '#lib/ui/primitives/PageTitle.svelte';
   import { goto } from '$app/navigation';
@@ -57,7 +58,7 @@
   let failedAction = $state<'join' | 'knock' | 'withdraw' | null>(null);
   const reasonId = $props.id();
 
-  let title = $derived(preview?.name ?? roomId);
+  let title = $derived(redactName(preview?.name, roomId));
   let localServer = $derived(core.session ? serverNameOf(core.session.user_id) : null);
 
   $effect(() => {
@@ -179,11 +180,11 @@
   }
 </script>
 
-<PageTitle title={preview?.name ?? i18n.t('a11y.loading')} />
+<PageTitle title={preview?.name ? title : i18n.t('a11y.loading')} />
 
 <div class="wrapper" data-inset-owner="top">
   {#if !appLayout.current}
-    <PanelHeader class="mobile-back-bar" title={preview?.name ?? undefined}>
+    <PanelHeader class="mobile-back-bar" title={preview?.name ? title : undefined}>
       {#snippet prefix()}
         <PanelHeaderButton
           class="back-button"
@@ -238,7 +239,7 @@
             <div class="join-address-icon">
               <LinkSimpleIcon />
             </div>
-            <p class="join-address">{preview.canonical_alias}</p>
+            <p class="join-address">{redact(preview.canonical_alias)}</p>
           {/if}
           {#if invited}
             <div class="join-invite-icon">
@@ -264,7 +265,7 @@
           {/if}
         </div>
         {#if failed}
-          <p role="alert">{i18n.t('join.unavailable', { room: roomId })}</p>
+          <p role="alert">{i18n.t('join.unavailable', { room: redact(roomId) })}</p>
         {/if}
         {#if knocked}
           <p role="status">{i18n.t('join.knockSent')}</p>

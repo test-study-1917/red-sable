@@ -2,6 +2,7 @@
 
 import { render, screen, within } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { afterEach, expect, test, vi } from 'vitest';
 
 vi.mock('./call-telemetry', () => ({
@@ -25,6 +26,7 @@ import { idleTransportState } from './call-transport';
 import CallViewHarness from './CallViewHarness.test.svelte';
 
 afterEach(() => {
+  preferences.streamerMode = false;
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLElement.prototype, 'requestFullscreen');
   Reflect.deleteProperty(document, 'fullscreenEnabled');
@@ -69,7 +71,9 @@ test('the collapsed panel shows only active speakers and updates when they stop'
       speaking: false,
     })),
   };
-  await vi.waitFor(() => expect(speakers()).not.toBeInTheDocument());
+  await vi.waitFor(() => {
+    expect(speakers()).not.toBeInTheDocument();
+  });
 });
 
 const shared = { id: 's', muted: false, subscribed: true };
@@ -261,6 +265,27 @@ test('a pin outlives the call view closing and opening again', async () => {
   expect(
     within(featured).getByRole('button', { name: 'Unpin @here:x’s screen' })
   ).toBeInTheDocument();
+});
+
+test('hiding screen labels and device IDs keeps video and the original watch action intact', async () => {
+  const { container, toggleWatchScreenShare } = mountBothSharing(
+    undefined,
+    undefined,
+    '@bob:hs.test'
+  );
+  const video = container.querySelector('video');
+  expect(video).toBeInTheDocument();
+  preferences.streamerMode = true;
+  await tick();
+  expect(container.textContent).not.toMatch(/@bob:hs.test|@here:x|BBBB/);
+  expect(container.querySelector('video')).toBe(video);
+  const stop = screen.getByRole('button', { name: /^Stop watching/ });
+  expect(stop.getAttribute('aria-label')).not.toContain('@bob:hs.test');
+  await userEvent.click(stop);
+  expect(toggleWatchScreenShare).toHaveBeenCalledWith(shared.id);
+  preferences.streamerMode = false;
+  await tick();
+  expect(screen.getByText('@bob:hs.test’s screen')).toBeVisible();
 });
 
 test('two devices of one account are told apart by device', () => {
