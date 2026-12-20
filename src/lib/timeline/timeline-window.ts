@@ -1,6 +1,8 @@
 import { clamp } from '#lib/clamp.js';
 import QuickLRU from 'quick-lru';
 
+export type TimelineAlignment = 'start' | 'center' | { centerOn: string };
+
 export interface TimelineEntry<T> {
   key: string;
   value: T;
@@ -270,7 +272,7 @@ export class TimelineWindow<T> {
 
   async jumpTo(
     key: string | null,
-    align: 'start' | 'center' = 'center',
+    align: TimelineAlignment = 'center',
     smooth = false,
     signal?: AbortSignal
   ): Promise<boolean> {
@@ -327,13 +329,14 @@ export class TimelineWindow<T> {
     this.setTop(Math.max(this.estimatePrefix(), viewport.clientHeight - this.contentHeight));
     this.setHeight(Math.max(this.top + this.contentHeight, viewport.clientHeight));
     if (this.pinned) this.setTop(this.height - this.contentHeight);
-    const target = row
+    const destination =
+      row && typeof align === 'object' ? (row.querySelector(align.centerOn) ?? row) : row;
+    const bounds = destination?.getBoundingClientRect();
+    const target = bounds
       ? viewport.scrollTop +
-        row.getBoundingClientRect().top -
+        bounds.top -
         viewport.getBoundingClientRect().top -
-        (align === 'center'
-          ? Math.max(0, (viewport.clientHeight - row.getBoundingClientRect().height) / 2)
-          : 0)
+        (align === 'start' ? 0 : Math.max(0, (viewport.clientHeight - bounds.height) / 2))
       : viewport.scrollHeight - viewport.clientHeight;
     this.jumping = smooth;
     this.active = smooth;

@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -32,6 +32,7 @@ vi.mock('../messages/event-items.svelte.js', () => ({
   useEventItems: () => ({ get: () => undefined }),
 }));
 
+import { setQuoteFocus } from '../messages/quote-focus.svelte';
 import TimelineListHarness from './TimelineListHarness.test.svelte';
 
 afterEach(() => {
@@ -100,3 +101,64 @@ test('on a phone the unread count keeps its width next to mark as read', async (
     await setLanguage('en');
   }
 });
+
+test.each([0, 120])(
+  'a delayed event jump reveals the quoted line in a long message (%i intervening rows)',
+  async (count) => {
+    onTestFinished(() => {
+      setQuoteFocus(null);
+    });
+    const timeline = new RoomTimeline({} as CoreClient);
+    const lines = Array.from({ length: 120 }, (_, index) => `Paragraph ${String(index)}`);
+    const text = lines[112];
+    const body = lines.join('\n');
+    const start = body.indexOf(text);
+    const source = item('source', body);
+    if (source.content.kind !== 'message') throw new Error('missing text message');
+    source.content.html = lines.map((line) => `<p>${line}</p>`).join('');
+    const reply = item('reply');
+    reply.in_reply_to = {
+      event_id: '$source',
+      sender: source.sender,
+      sender_name: source.sender_name,
+      sender_mentioned: false,
+      body,
+      fallback: null,
+      emotes: [],
+      selected_quote: { body, text, start, end: start + text.length },
+    };
+    timeline.hasSnapshot = true;
+    timeline.items = [
+      source,
+      ...Array.from({ length: count }, (_, index) => item(String(index))),
+      reply,
+    ];
+    const list = {
+      timeline,
+      roomId: `!quote-${String(count)}:example.org`,
+      onRequestHistory: () => Promise.resolve(true),
+      onRequestFuture: () => Promise.resolve(true),
+      onJumpToEvent: vi.fn(),
+      onRead: () => Promise.resolve(),
+    };
+    const screen = await render(TimelineListHarness, { list });
+    await expect.element(page.getByRole('feed')).toBeVisible();
+    const viewport = page.getByRole('feed').element() as HTMLElement;
+    viewport.style.flex = '0 0 360px';
+    const summary = page.getByRole('button', { name: /Paragraph 112/ });
+    await expect.element(summary).toBeVisible();
+    expect(viewport.querySelector('[data-item-id="source"]') !== null).toBe(count === 0);
+    await summary.click();
+    expect(list.onJumpToEvent).toHaveBeenCalledWith('$source', '$reply');
+    await screen.rerender({ list: { ...list, focusEventId: '$source' } });
+    await expect
+      .poll(() => {
+        const mark = viewport
+          .querySelector('mark.quoted-passage-highlight')
+          ?.getBoundingClientRect();
+        const bounds = viewport.getBoundingClientRect();
+        return mark && mark.top >= bounds.top && mark.bottom <= bounds.bottom;
+      })
+      .toBe(true);
+  }
+);

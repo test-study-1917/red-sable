@@ -28,6 +28,16 @@ export function setQuoteFocus(target: Omit<QuoteTarget, 'startedAt'> | null): vo
   }
 }
 
+// Let the virtual window resolve the passage after it has mounted the destination row.
+export function takeQuoteJump(roomId: string, eventId: string): boolean {
+  const target = quoteFocus.target;
+  if (!target || target === revealed || target.roomId !== roomId || target.eventId !== eventId) {
+    return false;
+  }
+  revealed = target;
+  return true;
+}
+
 // Rerenders and virtualisation resume the original fade; only a new jump may scroll.
 export function revealQuote(target: QuoteTarget, marks: NodeListOf<HTMLElement>): () => void {
   const elapsed = Date.now() - target.startedAt;
@@ -51,7 +61,7 @@ export function revealQuote(target: QuoteTarget, marks: NodeListOf<HTMLElement>)
     animation.currentTime = elapsed;
     return animation;
   });
-  if (marks.length > 0 && revealed !== target) {
+  if (marks.length > 0 && revealed !== target && !marks[0].closest('[data-timeline-key]')) {
     revealed = target;
     marks[0].scrollIntoView({ block: 'nearest' });
   }

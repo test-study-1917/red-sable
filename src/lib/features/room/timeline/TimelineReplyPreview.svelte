@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { flushSync } from 'svelte';
   import { validQuote } from '../messages/selected-quote.js';
   import { setQuoteFocus } from '../messages/quote-focus.svelte.js';
   import ReplyIcon from 'phosphor-svelte/lib/ArrowBendUpRightIcon';
@@ -56,7 +57,11 @@
   let headerHeight = $state(0);
   let quote = $derived(validQuote(reply.selected_quote) ? reply.selected_quote : null);
   function jumpToQuote(): void {
-    if (quote) setQuoteFocus({ roomId, eventId: reply.event_id, quote });
+    if (quote) {
+      setQuoteFocus({ roomId, eventId: reply.event_id, quote });
+      // Same-event and thread jumps measure an already mounted row synchronously.
+      flushSync();
+    }
     onJumpToEvent?.(reply.event_id);
   }
 

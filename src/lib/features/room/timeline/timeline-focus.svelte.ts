@@ -1,5 +1,9 @@
 import type { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
-import type { TimelineEntry, TimelineWindow } from '#lib/timeline/timeline-window.js';
+import type {
+  TimelineAlignment,
+  TimelineEntry,
+  TimelineWindow,
+} from '#lib/timeline/timeline-window.js';
 import type { TimelinePagination } from './timeline-pagination.svelte.js';
 
 interface FocusDependencies<T> {
@@ -57,7 +61,8 @@ export class TimelineFocus<T> {
     engine: TimelineWindow<T>,
     target: string,
     key: string,
-    smooth: boolean
+    smooth: boolean,
+    align: TimelineAlignment = 'center'
   ): Promise<void> {
     this.#navigation?.abort();
     const navigation = new AbortController();
@@ -74,11 +79,11 @@ export class TimelineFocus<T> {
       viewport.scrollHeight - viewport.clientHeight <= 1;
     this.filling = true;
     try {
-      const moved = await engine.jumpTo(key, 'center', smooth && !needsFill, navigation.signal);
+      const moved = await engine.jumpTo(key, align, smooth && !needsFill, navigation.signal);
       if (!moved || !current() || !needsFill) return;
       await this.#fillViewport(engine, current);
       if (current() && this.deps.timeline().error === null)
-        await engine.jumpTo(key, 'center', smooth, navigation.signal);
+        await engine.jumpTo(key, align, smooth, navigation.signal);
     } catch (error) {
       console.warn('[sable timeline] positioning the focused event failed', error);
     } finally {

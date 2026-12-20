@@ -24,6 +24,7 @@
     recallTimelineView,
     rememberTimelineView,
     timelineSizes,
+    type TimelineAlignment,
     type TimelineEntry,
     type TimelineRow,
     type TimelineWindowState,
@@ -46,6 +47,7 @@
   import { bindingFor } from '#lib/ui/shortcuts/bindings.svelte.js';
   import { isMacPlatform } from '#lib/ui/shortcuts/global-shortcuts.js';
 
+  import { takeQuoteJump } from '../messages/quote-focus.svelte.js';
   import MessageContextMenu from '../messages/MessageContextMenu.svelte';
   import MessageDialogHost from '../messages/MessageDialogHost.svelte';
   import MessageSelectionBar from '../messages/MessageSelectionBar.svelte';
@@ -295,6 +297,13 @@
       console.warn('[sable timeline] loading newer messages failed', error);
     });
   }
+
+  function eventAlignment(eventId: string): TimelineAlignment {
+    return untrack(() => takeQuoteJump(roomId ?? '', eventId))
+      ? { centerOn: 'mark.quoted-passage-highlight' }
+      : 'center';
+  }
+
   const focus = new TimelineFocus<RowValue>({
     timeline: () => timeline,
     viewport: () => viewport,
@@ -623,7 +632,7 @@
       const entry = entryFor(focusEventId);
       if (entry) handledFocus = target;
       revealed = true;
-      if (entry) await focus.position(engine, target, entry.key, false);
+      if (entry) await focus.position(engine, target, entry.key, false, eventAlignment(target));
       return;
     }
     const landingEntry = () => entryFor(landingEventId);
@@ -958,7 +967,7 @@
     const entry = entryFor(target);
     if (!entry) return;
     handledFocus = target;
-    void focus.position(engine, target, entry.key, !shouldReduceMotion());
+    void focus.position(engine, target, entry.key, !shouldReduceMotion(), eventAlignment(target));
   });
   async function landOnUnloaded(
     engine: TimelineWindow<RowValue>,
@@ -1139,7 +1148,7 @@
     const key = entryFor(eventId)?.key;
     if (!key || !controller) return false;
     focus.cancel();
-    void controller.jumpTo(key, 'center', !shouldReduceMotion());
+    void controller.jumpTo(key, eventAlignment(eventId), !shouldReduceMotion());
     if (eventId === (focusEventId ?? landedEventId)) void replayHighlight(eventId);
     return true;
   }
