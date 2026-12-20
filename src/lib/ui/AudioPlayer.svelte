@@ -20,6 +20,7 @@
 
   import { nativeAudio, playsNatively } from '#lib/platform/native-audio.svelte.js';
   import IconButton from '#lib/ui/primitives/IconButton.svelte';
+  import Pill from '#lib/ui/primitives/Pill.svelte';
   import ResponsivePopover from '#lib/ui/primitives/ResponsivePopover.svelte';
   import Slider from '#lib/ui/primitives/Slider.svelte';
   import { voicePlayback } from '#lib/ui/voice-playback.svelte.js';
@@ -68,7 +69,13 @@
   };
 
   $effect(() => {
-    if (player) player.volume = voicePlayback.volume;
+    if (!player) return;
+    player.volume = voicePlayback.volume;
+    player.playbackRate = voicePlayback.speed;
+  });
+
+  $effect(() => {
+    if (native) void nativeAudio.setRate(src, voicePlayback.speed);
   });
 
   onMount(() => {
@@ -117,15 +124,17 @@
       aria-label={i18n.t(isPlaying ? 'timeline.pauseAudio' : 'timeline.playAudio', { name: label })}
       onclick={() => {
         if (native) {
-          void nativeAudio.toggle(track);
-        } else if (!isPlaying) {
-          try {
-            player?.play();
-          } catch (err) {
-            console.warn("[sable media] audio playback couldn't start: ", err);
-          }
-        } else {
+          void nativeAudio.toggle(track, voicePlayback.speed);
+          return;
+        }
+        if (isPlaying) {
           player?.pause();
+          return;
+        }
+        try {
+          player?.play();
+        } catch (err) {
+          console.warn("[sable media] audio playback couldn't start: ", err);
         }
       }}
     >
@@ -160,6 +169,13 @@
         }
       }}
     />
+    <Pill
+      class="audio-speed"
+      aria-label={i18n.t('timeline.voiceMessageSpeed', { speed: voicePlayback.speed })}
+      onclick={voicePlayback.cycleSpeed}
+    >
+      {voicePlayback.speed}×
+    </Pill>
     {#if volumeAdjustable && !native}
       <ResponsivePopover
         side="top"
@@ -202,8 +218,15 @@
 </div>
 
 <style>
+  .audio-controls :global(.audio-speed) {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    min-width: 2.75rem;
+  }
+
   .audio-container {
     background-color: var(--surface-var-container);
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--space-200);
@@ -230,6 +253,20 @@
 
     input {
       width: 100%;
+    }
+  }
+
+  @container (width < 18rem) {
+    .audio-controls {
+      flex-wrap: wrap;
+    }
+
+    .audio-controls input {
+      order: 1;
+    }
+
+    .audio-controls .audio-timestamp {
+      margin-inline-end: auto;
     }
   }
 

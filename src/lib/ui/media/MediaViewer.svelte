@@ -70,6 +70,7 @@
   const items = $derived(mediaViewerState.items);
   const selectedEventId = $derived(mediaViewerState.eventId);
   const onClose = () => mediaViewerState.close();
+  let opener: { element: HTMLElement; focusVisible: boolean } | undefined;
   const onJump = $derived(
     mediaViewerState.onJump ? (eventId: string) => mediaViewerState.jump(eventId) : undefined
   );
@@ -230,12 +231,13 @@
   const LENS_MAX_ZOOM = 16;
   const LENS_MIN_SIZE = 96;
   const LENS_MAX_SIZE = 640;
+  let minZoom = $derived(isImage ? Math.min(MIN_ZOOM, view.fitRatio) : MIN_ZOOM);
   let maxZoom = $derived(isPdf ? 5 : 500);
   let pdfAnchor = $state.raw<Vector2 | null>(null);
   let pannable = $derived(view.zoom > view.fitRatio * 1.001 || view.rotation % 360 !== 0);
 
   function applyZoom(next: number): void {
-    view.zoom = clamp(next, MIN_ZOOM, maxZoom);
+    view.zoom = clamp(next, minZoom, maxZoom);
     void reclampPan();
   }
 
@@ -252,6 +254,7 @@
       stageEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     const height =
       stageEl.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    if (!(width > 0 && height > 0)) return view.fitRatio;
     return Math.min(width / imageEl.naturalWidth, height / imageEl.naturalHeight, 1);
   }
 
@@ -320,7 +323,7 @@
   }
 
   function zoomTowards(event: { clientX: number; clientY: number }, next: number): void {
-    const target = clamp(next, MIN_ZOOM, maxZoom);
+    const target = clamp(next, minZoom, maxZoom);
     if (stageEl) {
       view.pan = panTowards(
         view.pan,
@@ -613,6 +616,18 @@
         {...overlayLayer()}
         style={`height: calc(100dvh - var(--titlebar-height)); inset: var(--titlebar-height) 0 0; opacity: ${String(1 - Math.min(0.75, Math.abs(swipeY) / 400))}; position: fixed; width: 100vw;`}
         aria-label={i18n.t('viewer.title')}
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          opener =
+            active instanceof HTMLElement
+              ? { element: active, focusVisible: active.matches(':focus-visible') }
+              : undefined;
+        }}
+        onCloseAutoFocus={(event: Event) => {
+          if (!opener?.element.isConnected) return;
+          event.preventDefault();
+          opener.element.focus({ preventScroll: true, focusVisible: opener.focusVisible });
+        }}
         onEscapeKeydown={(event: KeyboardEvent) => {
           if (!view.editingZoom) return;
           event.preventDefault();
