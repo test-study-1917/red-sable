@@ -1321,7 +1321,11 @@ async fn reactions_reference_the_current_device_and_cannot_double_as_controls() 
             value.clone(),
         )
         .await;
-        assert!(f.events.try_recv().is_err(), "{value}");
+        assert_eq!(
+            f.events.try_recv().unwrap_err(),
+            tokio::sync::mpsc::error::TryRecvError::Empty,
+            "{value}"
+        );
     }
     for _ in 0..2 {
         receive_termination(
@@ -1337,7 +1341,10 @@ async fn reactions_reference_the_current_device_and_cannot_double_as_controls() 
     assert!(
         matches!(f.events.try_recv(), Ok(CoreEvent::CallReaction {device_id, emoji, ..}) if device_id == own.own_device_id().as_str() && emoji == "🎉")
     );
-    assert!(f.events.try_recv().is_err());
+    assert_eq!(
+        f.events.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
     Mock::given(method("PUT"))
         .and(path_regex(r"/rooms/.*/send/io\.element\.call\.reaction/.*"))
         .and(body_json(content))
