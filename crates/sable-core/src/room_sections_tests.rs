@@ -77,6 +77,7 @@ fn unread(mut row: Row, unread: u32, highlight: u32) -> Row {
         notifying: unread,
         highlight,
         marked: false,
+        partial: false,
     };
     row
 }
@@ -528,6 +529,7 @@ fn counts(unread: u32, notifying: u32, highlight: u32, marked: bool) -> RoomUnre
         notifying,
         highlight,
         marked,
+        partial: false,
     }
 }
 
@@ -564,6 +566,28 @@ fn mentions_mode_keeps_unread_and_drops_notifying() {
     );
 
     assert_eq!(badge(&sections, "loud"), Some(counts(6, 0, 1, false)));
+}
+
+#[test]
+fn only_visible_unread_counts_make_the_section_partial() {
+    let mut gap = unread(row("gap"), 20, 0);
+    gap.counts.partial = true;
+    let rows = [gap, unread(row("exact"), 45, 0)];
+    let options = group_badges(BadgeModeView::Mentions);
+    let visible = RoomSections::build(&rows, &options);
+    assert!(visible.sections[HOME].unread.partial);
+    assert_eq!(visible.sections[HOME].unread.unread, 65);
+    assert_eq!(visible.app_badge, 0);
+
+    let quiet = RoomSections::build(
+        &rows,
+        &RoomListOptionsView {
+            quiet_rooms: ids(&["gap"]),
+            ..options
+        },
+    );
+    assert_eq!(badge(&quiet, "gap"), None);
+    assert_eq!(quiet.sections[HOME].unread, counts(45, 0, 0, false));
 }
 
 #[test]

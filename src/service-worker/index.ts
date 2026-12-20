@@ -305,6 +305,21 @@ function record(outcome: string, trace: Omit<PushHistoryEntry, 'at' | 'outcome'>
   return recordPush({ at: Date.now(), outcome, ...trace });
 }
 
+// Rich pushes omit state_key, so identify room settings by event type.
+const ROOM_SETTINGS = new Set([
+  'm.room.name',
+  'm.room.topic',
+  'm.room.avatar',
+  'm.room.create',
+  'm.room.canonical_alias',
+  'm.room.join_rules',
+  'm.room.history_visibility',
+  'm.room.power_levels',
+  'm.room.pinned_events',
+  'm.room.encryption',
+  'm.room.guest_access',
+]);
+
 async function present(
   pushed: PushNotification | undefined,
   serverUserId: string | null
@@ -337,7 +352,7 @@ async function present(
   const fetched =
     namesOnlyItsEvent(pushed) || isRtcInvite(pushed) || pushed.type === 'm.room.encrypted';
   const payload: CompletedPushNotification | null = fetched ? await fetchEvent(pushed) : pushed;
-  if (!payload) {
+  if (!payload || (payload.type && ROOM_SETTINGS.has(payload.type))) {
     await record('DISCARDED', trace);
     return;
   }

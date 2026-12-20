@@ -78,6 +78,25 @@ test('read room reconciliation uses filtered sync counts and fails closed', asyn
   await expect(readPushRooms(source, ['!read:example.org'])).resolves.toBeNull();
 });
 
+test('event-only pushes ignore room state changes but keep upgrades and invites', async () => {
+  const event = (type: string, content: Record<string, unknown>, stateKey = '') =>
+    completePushPayload(
+      bare,
+      fetcher({
+        [`${base}/event/$event`]: { type, state_key: stateKey, content },
+      })
+    );
+  expect(await event('m.room.power_levels', {})).toBeNull();
+  expect(await event('m.room.topic', { topic: 'new' })).toBeNull();
+  const upgrade = await event('m.room.tombstone', {
+    body: 'moved',
+    replacement_room: '!new:example.org',
+  });
+  expect(upgrade?.type).toBe('m.room.tombstone');
+  const invite = await event('m.room.member', { membership: 'invite' }, '@me:example.org');
+  expect(invite?.content.membership).toBe('invite');
+});
+
 test('a plaintext event is completed with its sender and room, with the token', async () => {
   const source = fetcher({
     [`${base}/event/$event`]: {

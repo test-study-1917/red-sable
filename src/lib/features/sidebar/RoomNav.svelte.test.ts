@@ -38,12 +38,18 @@ const roomsFixture = vi.hoisted(() => {
         subspaces: [],
         calendars: [],
         invites: [],
-        unread: { unread: 0, notifying: 0, highlight: 0, marked: false },
+        unread: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
         unread_rooms: [],
         descendants: [],
       },
     badgeUnreadFor: (room: RoomListItemView): RoomUnreadView =>
-      fixture.badges.get(room.room_id) ?? { unread: 0, notifying: 0, highlight: 0, marked: false },
+      fixture.badges.get(room.room_id) ?? {
+        unread: 0,
+        notifying: 0,
+        highlight: 0,
+        marked: false,
+        partial: false,
+      },
     quietRoomIds: new Set<string>(),
     notificationsFor: (room: RoomListItemView) => roomNotifications(room),
   };
@@ -1687,6 +1693,29 @@ test('a muted room marked unread by hand keeps its dot and no count', async () =
   await mountNav();
   expect(row('Muted').querySelector('.unread-badge-dot')).toBeInTheDocument();
   expect(row('Muted').querySelector('.unread-badge-count')).not.toBeInTheDocument();
+});
+
+test('a gap shows a lower bound alongside a room with an exact server count', async () => {
+  setPreference('showUnreadCounts', true);
+  onTestFinished(() => {
+    setPreference('showUnreadCounts', false);
+  });
+  roomsFixture.rooms = [
+    makeRoom({ room_id: '!gap:example.org', name: 'Gap', unread: 20 }),
+    makeRoom({ room_id: '!full:example.org', name: 'Full', unread: 45, notifying: 45 }),
+  ];
+  listBadges({
+    '!gap:example.org': { unread: 20, partial: true },
+    '!full:example.org': { unread: 45, notifying: 45 },
+  });
+
+  await mountNav();
+  expect(
+    within(row('Gap')).getByRole('img', { name: 'nav.unreadMessagesAtLeast:20' })
+  ).toHaveTextContent('20+');
+  expect(within(row('Full')).getByRole('img', { name: 'nav.unreadMessages:45' }).textContent).toBe(
+    '45'
+  );
 });
 
 test('a room set to all messages badges its unread messages in green', async () => {

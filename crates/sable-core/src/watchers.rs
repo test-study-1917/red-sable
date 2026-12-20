@@ -1034,7 +1034,8 @@ impl ForegroundNotifier {
         }
         let event = raw.deserialize().ok()?;
         let now = MilliSecondsSinceUnixEpoch::now();
-        if Some(event.sender()) == self.client.user_id()
+        if !notifications::is_alertable_kind(&self.client, &event).await
+            || Some(event.sender()) == self.client.user_id()
             || notifications::is_backfill(now, event.origin_server_ts())
             || notifications::is_read(room, event.origin_server_ts()).await
             || !first_alert(
@@ -1114,6 +1115,53 @@ mod tests {
     use crate::store::MemorySessionStore;
 
     const ALICE: &str = "@alice:example.org";
+
+    #[tokio::test]
+    async fn a_room_rule_can_alert_for_messages_and_upgrades_but_not_ordinary_state() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let alertable = async |event: Value| {
+            let raw: Raw<ruma::events::AnySyncTimelineEvent> =
+                serde_json::from_value(event).expect("event");
+            crate::notifications::is_alertable_kind(
+                &client,
+                &raw.deserialize().expect("deserialize"),
+            )
+            .await
+        };
+        let state = |kind: &str, state_key: &str, content: Value| {
+            json!({
+                "type": kind, "state_key": state_key, "event_id": "$s", "sender": ALICE,
+                "origin_server_ts": 1, "content": content
+            })
+        };
+
+        assert!(!alertable(state("m.room.name", "", json!({"name": "new"}))).await);
+        assert!(!alertable(state("m.room.topic", "", json!({"topic": "new"}))).await);
+        assert!(
+            !alertable(state(
+                "m.room.member",
+                "@bob:example.org",
+                json!({ "membership": "invite" })
+            ))
+            .await
+        );
+        assert!(
+            alertable(state(
+                "m.room.tombstone",
+                "",
+                json!({ "body": "moved", "replacement_room": "!new:example.org" })
+            ))
+            .await
+        );
+        assert!(
+            alertable(json!({
+                "type": "m.room.message", "event_id": "$m", "sender": ALICE,
+                "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "hi" }
+            }))
+            .await
+        );
+    }
 
     #[test]
     fn an_alerted_event_is_alerted_once_and_forgotten_after_the_backfill_window() {

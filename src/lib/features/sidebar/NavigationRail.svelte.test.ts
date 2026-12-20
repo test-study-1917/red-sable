@@ -582,7 +582,7 @@ test('shows a collapsed folder as one tab, with the names of the spaces inside',
         content: ['!a:example.org', '!b:example.org'],
       },
     ],
-    spaceUnread: new Map([['!b:example.org', { unread: 3, highlight: 0 }]]),
+    spaceUnread: new Map([['!b:example.org', { unread: 3, highlight: 0, partial: true }]]),
     openFolders: new Set<string>(),
     onToggleFolder: (folderId: string) => toggled.push(folderId),
     mobile: true,
@@ -593,7 +593,7 @@ test('shows a collapsed folder as one tab, with the names of the spaces inside',
   expect(folder).toHaveAttribute('aria-expanded', 'false');
   expect(folder.querySelectorAll('.folder-tile')).toHaveLength(2);
   expect(folder.querySelector('.unread-badge-dot')).toBeInTheDocument();
-  expect(folder).toHaveAccessibleDescription('nav.unreadMessages:3');
+  expect(folder).toHaveAccessibleDescription('nav.unreadMessagesAtLeast:3');
   expect(screen.queryByRole('treeitem', { name: 'Alpha' })).not.toBeInTheDocument();
 
   await user.click(folder);

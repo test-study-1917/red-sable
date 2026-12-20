@@ -142,6 +142,16 @@ test('streamer mode hides or suppresses background push details without losing t
   expect(mocks.show).toHaveBeenCalledOnce();
 });
 
+test.each(['m.room.name', 'm.room.topic', 'm.room.avatar'])(
+  'a rich %s push does not alert or dismiss earlier messages',
+  async (type) => {
+    await push({ room_id: '!room:example.org', event_id: '$change', type, counts: { unread: 0 } });
+    expect(mocks.show).not.toHaveBeenCalled();
+    expect(mocks.notifications).not.toHaveBeenCalled();
+    expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'DISCARDED' }));
+  }
+);
+
 test('count-only read pushes close messages and retain active call banners', async () => {
   const message = {
     data: { userId: '@me:example.org', roomId: '!room:example.org' },

@@ -969,7 +969,9 @@ impl SignedIn {
             (!notifications::raw_is_encrypted(raw))
                 .then(|| InboxUpdate::Silent(event.event_id().to_owned()))
         };
-        if crate::calls::is_call_event_type(raw) || crate::calls::is_call_membership_event_type(raw)
+        if !notifications::is_inbox_kind(&event)
+            || crate::calls::is_call_event_type(raw)
+            || crate::calls::is_call_membership_event_type(raw)
         {
             return silent();
         }
@@ -1866,11 +1868,10 @@ impl SignedIn {
                 }
                 pages += 1;
                 let mut options = MessagesOptions::backward().from(scan.from.as_deref());
-                let sparse = !include_read && scan.from.is_some() && scan.found == 0;
-                options.limit = UInt::from(match sparse {
-                    true => SPARSE_UNREAD_PAGE_SIZE,
-                    false => PAGE_SIZE,
-                });
+                options.limit = UInt::from(PAGE_SIZE);
+                if !include_read && scan.from.is_some() && scan.found == 0 {
+                    options.limit = UInt::from(SPARSE_UNREAD_PAGE_SIZE);
+                }
                 let messages = match room.messages(options).await {
                     Ok(messages) => messages,
                     Err(error) => {

@@ -1,9 +1,8 @@
-import type { RoomUnreadView } from '#src/generated/protocol';
+import type { UnreadCount } from '#lib/rooms/unread.js';
 
 export type UnreadBadgeMode = 'dot' | 'count';
 
-export type UnreadBadgeCounts = Pick<RoomUnreadView, 'unread' | 'highlight'> &
-  Partial<Pick<RoomUnreadView, 'marked' | 'notifying'>>;
+export type UnreadBadgeCounts = UnreadCount;
 
 export interface UnreadBadgeSettings {
   showUnreadCounts: boolean;
@@ -15,6 +14,7 @@ export interface UnreadBadgeView {
   mode: UnreadBadgeMode;
   count: number;
   highlight: boolean;
+  partial?: boolean;
 }
 
 export function resolveUnreadBadge(
@@ -37,10 +37,12 @@ export function resolveUnreadBadge(
     : notified || (dm ? settings.badgeCountDMsOnly : settings.showUnreadCounts);
   if (!numeric) return { mode: 'dot', count, highlight };
 
+  const displayed = notified && !mention ? (counts.notifying ?? count) : count;
   return {
     mode: 'count',
-    count: notified && !mention ? (counts.notifying ?? count) : count,
+    count: displayed,
     highlight,
+    partial: counts.partial && !mention && displayed === counts.unread,
   };
 }
 
@@ -52,9 +54,8 @@ export function hideQuietDot(
   return badge.mode === 'dot' && !badge.highlight && badge.count > 0 ? null : badge;
 }
 
-export function formatUnreadCount(count: number): string {
-  if (count <= 999) return String(count);
-  if (count === 1000) return '1k';
-
-  return '1k+';
+export function formatUnreadCount(count: number, partial = false): string {
+  if (count > 1000) return '1k+';
+  const label = count === 1000 ? '1k' : String(count);
+  return partial ? `${label}+` : label;
 }

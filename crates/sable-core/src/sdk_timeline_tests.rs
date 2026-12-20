@@ -2888,6 +2888,94 @@ async fn a_room_read_elsewhere_reports_the_server_unread_count() {
     assert_eq!(item.num_unread_messages(), 2);
     assert_eq!(summary.unread, 0);
     assert_eq!(summary.highlight, 0);
+    assert!(!summary.counts.partial);
+}
+
+#[tokio::test]
+async fn a_gap_after_the_receipt_marks_the_local_count_partial() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!gap-after-receipt:example.org");
+    let me = client
+        .user_id()
+        .expect("the mock client is logged in")
+        .to_owned();
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let receipt = factory
+        .read_receipts()
+        .add(
+            event_id!("$one"),
+            &me,
+            ReceiptType::Read,
+            ReceiptThread::Unthreaded,
+        )
+        .into_event();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("one").event_id(event_id!("$one")))
+                .add_receipt(receipt),
+        )
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap")
+                .add_timeline_event(factory.text_msg("two").event_id(event_id!("$two")))
+                .add_timeline_event(factory.text_msg("three").event_id(event_id!("$three")))
+                .set_unread_notifications_count(json!({
+                    "notification_count": 0,
+                    "highlight_count": 0,
+                })),
+        )
+        .await;
+    let item =
+        matrix_sdk_ui::room_list_service::RoomListItem::from(client.get_room(room_id).unwrap());
+
+    let counts = || {
+        super::view::room_list_item(
+            &item,
+            &std::collections::HashMap::new(),
+            &ruma::push::Ruleset::new(),
+            &crate::nicknames::Nicknames::default(),
+        )
+        .counts
+    };
+    assert_eq!(counts().unread, 2);
+    assert!(counts().partial);
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).set_unread_notifications_count(json!({
+                "notification_count": 45, "highlight_count": 0,
+            })),
+        )
+        .await;
+    assert_eq!(counts().unread, 45);
+    assert!(!counts().partial);
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        event_id!("$three"),
+                        &me,
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    assert_eq!(counts().unread, 0);
+    assert!(!counts().partial);
 }
 
 #[tokio::test]

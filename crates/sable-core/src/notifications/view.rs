@@ -1,8 +1,8 @@
 use matrix_sdk::Client;
 use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
-use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::TimelineEventType;
+use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent};
 use matrix_sdk::ruma::push::{Action, Ruleset};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, RoomId};
@@ -114,7 +114,8 @@ pub(super) async fn related_notification(
         _ => notifications.get_notification(room_id, event_id).await,
     };
     if let Ok(NotificationStatus::Event(item)) = &status
-        && client.is_user_ignored(item.event.sender()).await
+        && (client.is_user_ignored(item.event.sender()).await
+            || matches!(&item.event, NotificationEvent::Timeline(event) if !is_alertable_kind(client, event).await))
     {
         status = Ok(NotificationStatus::EventFilteredOut);
     }
@@ -175,6 +176,29 @@ fn push_event_view(item: NotificationItem) -> Option<PushEventView> {
 }
 
 pub use crate::push_rules::notifies;
+
+/// A room rule notifies state changes too, which are not worth an alert or an inbox entry.
+/// Tombstones stay, as the spec's `.m.rule.tombstone` highlights them.
+pub(crate) const fn is_inbox_kind(event: &AnySyncTimelineEvent) -> bool {
+    matches!(
+        event,
+        AnySyncTimelineEvent::MessageLike(_)
+            | AnySyncTimelineEvent::State(AnySyncStateEvent::RoomTombstone(_))
+    )
+}
+
+pub(crate) async fn is_alertable_kind(client: &Client, event: &AnySyncTimelineEvent) -> bool {
+    // Membership alerts have their own opt-in, independent of the room's "all" rule.
+    if matches!(
+        event,
+        AnySyncTimelineEvent::State(AnySyncStateEvent::RoomMember(_))
+    ) {
+        return client.account().push_rules().await.is_ok_and(|rules| {
+            crate::push_rules::event_notifications(&rules).membership == Some(true)
+        });
+    }
+    is_inbox_kind(event)
+}
 
 #[must_use]
 pub fn uses_direct_push_rules(rules: &Ruleset, room: &matrix_sdk::Room) -> bool {

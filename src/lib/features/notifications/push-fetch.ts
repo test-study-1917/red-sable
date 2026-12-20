@@ -80,6 +80,13 @@ export async function completePushPayload(
   const raw = fetched.body;
   if (!isRecord(raw) || typeof raw.type !== 'string')
     return isRtcInvite(notification) ? null : notification;
+  if (
+    typeof raw.state_key === 'string' &&
+    raw.type !== 'm.room.tombstone' &&
+    raw.type !== 'm.room.member'
+  ) {
+    return null;
+  }
   let event: Record<string, unknown> = raw;
   if (isRtcInvite({ type: raw.type })) {
     const prepared = await prepareRtcInvite(fetcher, roomId, eventId, event);
