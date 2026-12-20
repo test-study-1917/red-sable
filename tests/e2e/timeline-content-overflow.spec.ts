@@ -258,6 +258,10 @@ const cases: Record<string, TimelineItemView> = {
   unsupported: { ...message(''), content: { kind: 'unsupported', description: long } },
 };
 
+function horizontalOverflow(node: Element) {
+  return node.scrollWidth - node.clientWidth;
+}
+
 for (const layout of ['modern', 'compact', 'bubble'] as const) {
   for (const { width, zoom } of [
     { width: 320, zoom: 1 },
@@ -336,13 +340,14 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
             if (label === 'image' || label === 'sticker' || label === 'gallery') {
               await expect(timeline.itemById(id).locator('img').first()).toBeVisible();
             }
-            await expect(async () => {
-              const size = await timeline.viewport.evaluate((node) => ({
-                available: node.clientWidth,
-                content: node.scrollWidth,
-              }));
-              expect(size.content, label).toBeLessThanOrEqual(size.available + 1);
-            }).toPass({ timeout: 2_000 });
+            const expectTimelineFits = () =>
+              expect
+                .poll(() => timeline.viewport.evaluate(horizontalOverflow), {
+                  message: label,
+                  timeout: 2_000,
+                })
+                .toBeLessThanOrEqual(1);
+            await expectTimelineFits();
             if (label === 'code block' || label === 'table' || label.includes('maths')) {
               const scroller = timeline
                 .itemById(id)
@@ -353,12 +358,22 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
                       ? '.table-scroll'
                       : '[data-mx-maths]'
                 );
+              if (label === 'code block') {
+                const wrap = timeline
+                  .itemById(id)
+                  .getByRole('button', { name: 'Wrap', exact: true });
+                await expect(wrap).toHaveAttribute('aria-pressed', 'true');
+                await expect
+                  .poll(() => scroller.evaluate(horizontalOverflow))
+                  .toBeLessThanOrEqual(1);
+                await wrap.click();
+                await expect(wrap).toHaveAttribute('aria-pressed', 'false');
+              }
               await expect(scroller).toHaveCSS('overflow-x', 'auto');
               await expect
-                .poll(() => scroller.evaluate((node) => node.scrollWidth - node.clientWidth), {
-                  message: label,
-                })
+                .poll(() => scroller.evaluate(horizontalOverflow), { message: label })
                 .toBeGreaterThan(0);
+              if (label === 'code block') await expectTimelineFits();
               if (label === 'table') {
                 const lines = await timeline
                   .itemById(id)

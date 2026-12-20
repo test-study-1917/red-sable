@@ -4,23 +4,14 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
-import type { Browser, BrowserContext } from '@playwright/test';
-import { expect, test as base, SIGNED_OUT } from './fixtures/test';
+import type { Browser } from '@playwright/test';
+import { expect, localLogin, test as base, SIGNED_OUT } from './fixtures/test';
 import { LOGIN_PASSWORD, LOGIN_USERNAME } from './fixtures/loginAccount';
 import { homeserverStatePath } from './fixtures/runtime';
 import { AppShell } from './pages/AppShell';
 import { RoomTimeline } from './pages/RoomTimeline';
 import { AuthFlow } from './pages/AuthFlow';
 import { registerUser } from './fixtures/continuwuity';
-
-// Leave discovery to the explicit local login URL, including in new tabs.
-function localLogin(context: BrowserContext) {
-  return context.route('**/config.json', async (route) => {
-    const response = await route.fetch();
-    const config = (await response.json()) as object;
-    await route.fulfill({ response, json: { ...config, defaultHomeserver: null } });
-  });
-}
 
 async function serverContext(browser: Browser, baseURL: string) {
   const context = await browser.newContext({ baseURL, storageState: SIGNED_OUT });
