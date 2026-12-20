@@ -49,26 +49,26 @@ test('mobile: a scrolled sheet scrolls back up instead of closing', async ({
   await page.setViewportSize({ width: 412, height: 420 });
   await installRoomCore('ready');
   const sections = await openJumpSheet(page);
-  const scrolled = await sections.evaluate((node) => {
-    for (let element: Element | null = node; element; element = element.parentElement) {
-      if (element.scrollHeight > element.clientHeight + 1) {
-        element.scrollTop = 200;
-        if (element.scrollTop > 0) return true;
-      }
-    }
-    return false;
+  const body = page.locator('.sheet-body');
+  const gripBottom = await page
+    .locator('.bottom-sheet-grip')
+    .evaluate((node) => node.getBoundingClientRect().bottom);
+  const { x, bottom, scrollTop } = await body.evaluate((node) => {
+    node.scrollTop = 200;
+    const box = node.getBoundingClientRect();
+    return {
+      x: box.left + box.width / 2,
+      bottom: Math.min(box.bottom, window.innerHeight),
+      scrollTop: node.scrollTop,
+    };
   });
-  expect(scrolled).toBe(true);
-  const box = await sections.boundingBox();
-  if (!box) throw new Error('The sheet list is not laid out.');
+  expect(scrollTop).toBeGreaterThan(0);
+  const distance = 200;
+  const fromY = gripBottom + (bottom - gripBottom - distance) / 2;
 
-  await swipeDown(
-    page,
-    box.x + box.width / 2,
-    box.y + box.height / 2 - 150,
-    box.y + box.height / 2 + 50
-  );
+  await swipeDown(page, x, fromY, fromY + distance);
 
+  await expect.poll(() => body.evaluate((node) => node.scrollTop)).toBeLessThan(scrollTop);
   await expect(sections).toBeVisible();
 });
 
