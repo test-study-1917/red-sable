@@ -245,8 +245,9 @@
     if (streamerMode.notifications !== 'show') notifications.hidePreviews();
   });
   onMount(() => registerDesktopCallShortcuts(callSession));
+  const callActive = $derived(callSession.active);
   $effect(() => {
-    if (!callSession.active) return;
+    if (!callActive) return;
     setKeepScreenOn(true);
     const releaseDisplay = holdDisplayAwake();
     return () => {
