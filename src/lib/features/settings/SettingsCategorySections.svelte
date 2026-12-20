@@ -270,10 +270,14 @@
           {@const key = setting.key}
           <Switch
             id={`${anchor}-switch`}
-            {disabled}
+            disabled={disabled || setting.pending}
             label={i18n.t(setting.name)}
-            checked={gate ? false : preferences[key]}
+            checked={!gate && (setting.pending || preferences[key])}
             onCheckedChange={(checked: boolean) => {
+              if (setting.setValue) {
+                setting.setValue(checked);
+                return;
+              }
               setPreference(key, checked);
               setting.onChange?.(checked);
               if (setting.requiresReload) reloadPending = true;

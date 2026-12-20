@@ -2155,6 +2155,7 @@
       "messageSearch": "Message search",
       "personaPicker": "Profile picker",
       "personaTrigger": "Trigger",
+      "appLock": "App lock",
       "streamerMode": "Streamer mode"
     },
     "account": "Account",
@@ -3500,6 +3501,15 @@
     "streamerNotificationsHide": "Hide sender and content",
     "streamerNotificationsSuppress": "Do not show",
     "streamerMuteSounds": "Mute notification sounds",
+    "appLock": "Lock the app",
+    "appLockHint": "Asks for your biometrics or device passcode when the app opens or comes back, and hides it in the app switcher.",
+    "appLockGrace": "Lock after",
+    "appLockGraceHint": "How long the app can stay in the background before it asks again.",
+    "appLockGraceImmediate": "Immediately",
+    "appLockGrace1m": "1 minute",
+    "appLockGrace5m": "5 minutes",
+    "appLockGrace15m": "15 minutes",
+    "appLockNeedsCredential": "Set a device passcode in system settings, then try again.",
     "streamerBannerTitle": "Streamer mode is on",
     "streamerBannerManual": "Manually enabled. Stays on when sharing ends.",
     "streamerBannerAutomatic": "Turned on automatically while you stream or share your screen.",
@@ -3512,6 +3522,12 @@
     "trustedLinkDomainsLabel": "Domain",
     "trustedLinkDomainsPlaceholder": "example.com or *.example.com",
     "trustedLinkDomainsRemove": "Stop trusting {{domain}}"
+  },
+  "appLock": {
+    "title": "{{name}} is locked",
+    "unlock": "Unlock",
+    "prompt": "Unlock to continue",
+    "promptTitle": "Unlock"
   },
   "errors": {
     "pageTitle": "Something went wrong",

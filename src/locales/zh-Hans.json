@@ -1550,6 +1550,7 @@
       "callCompat": "兼容性",
       "font": "字体",
       "performance": "性能",
+      "appLock": "应用锁",
       "streamerMode": "投屏隐私模式"
     },
     "navGroups": {
@@ -2638,6 +2639,15 @@
     "streamerNotificationsHide": "隐藏来源和内容",
     "streamerNotificationsSuppress": "不显示通知",
     "streamerMuteSounds": "静音通知提示音",
+    "appLock": "开启应用锁",
+    "appLockHint": "打开应用或从后台返回时，使用生物识别或设备密码解锁。后台预览会隐藏应用内容。",
+    "appLockGrace": "自动锁定时间",
+    "appLockGraceHint": "应用在后台停留多久后需要重新解锁。",
+    "appLockGraceImmediate": "立即",
+    "appLockGrace1m": "1 分钟",
+    "appLockGrace5m": "5 分钟",
+    "appLockGrace15m": "15 分钟",
+    "appLockNeedsCredential": "请先在系统设置中设置锁屏密码，再试一次。",
     "streamerBannerTitle": "投屏隐私模式已开启",
     "streamerBannerManual": "已手动开启，停止共享后仍然生效。",
     "streamerBannerAutomatic": "共享屏幕或运行录屏应用时自动开启。",
@@ -3285,6 +3295,12 @@
       "no_cross_signing": "分享历史前先设置交叉签名。",
       "history_not_shared": "此房间的历史可见性不允许分享过往消息。"
     }
+  },
+  "appLock": {
+    "title": "{{name}} 已锁定",
+    "unlock": "解锁",
+    "prompt": "解锁后继续",
+    "promptTitle": "解锁"
   },
   "errors": {
     "pageTitle": "出了点问题",
