@@ -170,14 +170,13 @@ async fn exchange(request: Request) -> Result<Vec<Rows>> {
 
 pub(super) async fn send(database: &str, mut statements: Vec<Statement>) -> Result<Vec<Rows>> {
     let probe = LINK.with_borrow_mut(|link| {
-        link.as_mut()
-            .is_some_and(|link| match link.durable.get(database) {
-                Some(durable) => durable.is_none(),
-                None => {
-                    link.durable.insert(database.to_owned(), None);
-                    true
-                }
-            })
+        link.as_mut().is_some_and(|link| {
+            if let Some(durable) = link.durable.get(database) {
+                return durable.is_none();
+            }
+            link.durable.insert(database.to_owned(), None);
+            true
+        })
     });
     let generation = generation();
     if probe {
