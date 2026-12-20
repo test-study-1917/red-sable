@@ -31,7 +31,7 @@ pub(crate) mod sticky;
 
 use crate::api::calls::DeclineParams;
 use crate::api::calls::SupportParams;
-use crate::api::calls::{SetDeafenedParams, SetScreenSharingParams};
+use crate::api::calls::{OwnKeyInUseParams, SetDeafenedParams, SetScreenSharingParams};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -485,21 +485,31 @@ impl OpenSlot {
     }
 }
 
+pub(super) enum SlotBlocked {
+    Unsupported,
+    Unknown,
+    NotAllowed,
+    Send(matrix_sdk::Error),
+}
+
 pub(super) async fn ensure_open_slot(
     room: &Room,
     encrypted: bool,
     wire: membership::RtcWire,
-) -> bool {
+) -> Result<(), SlotBlocked> {
     let lookup = look_up_slot(room, encrypted, wire).await;
     if lookup.open {
-        return true;
+        return Ok(());
     }
-    if lookup.unsupported || lookup.unknown {
-        return false;
+    if lookup.unsupported {
+        return Err(SlotBlocked::Unsupported);
+    }
+    if lookup.unknown {
+        return Err(SlotBlocked::Unknown);
     }
     let client = room.client();
     let Some(user_id) = client.user_id() else {
-        return false;
+        return Err(SlotBlocked::NotAllowed);
     };
     let event_type = if wire == membership::RtcWire::Stable {
         "m.rtc.slot"
@@ -511,19 +521,19 @@ pub(super) async fn ensure_open_slot(
         .await
         .user_can_send_state(user_id, event_type.into())
     {
-        return false;
+        return Err(SlotBlocked::NotAllowed);
     }
     let mut slot = OpenSlot::new(encrypted);
     if encrypted && wire == membership::RtcWire::Stable {
         slot.encryption = Some(SlotEncryption::StablePerMember);
     }
     let Ok(raw) = Raw::new(&slot) else {
-        return false;
+        return Err(SlotBlocked::Unsupported);
     };
     room.send_state_event_raw(event_type, wire.slot(), raw.cast_unchecked())
         .await
-        .inspect_err(|error| tracing::warn!(?error, "could not open the call slot"))
-        .is_ok()
+        .map(|_| ())
+        .map_err(SlotBlocked::Send)
 }
 
 const fn can_join_call(state_allowed: bool, sticky_available: bool, message_allowed: bool) -> bool {
@@ -663,6 +673,10 @@ impl Core {
         match error {
             ProvisionError::NotLoggedIn => RpcCode::NotLoggedIn.into(),
             ProvisionError::Unreachable | ProvisionError::OpenIdUnavailable => {
+                tracing::warn!(service_url, "{error}");
+                RpcCode::Unavailable.into()
+            }
+            ProvisionError::Refused(status) if *status == 429 || *status >= 500 => {
                 tracing::warn!(service_url, "{error}");
                 RpcCode::Unavailable.into()
             }
@@ -853,10 +867,20 @@ impl SignedIn {
                 own.wire,
             )
             .await
+            .inspect_err(|blocked| {
+                if let SlotBlocked::Send(error) = blocked {
+                    tracing::warn!(?error, "could not open the call slot");
+                }
+            })
+            .is_ok()
         {
             let content = invites::content(slot, direct, &users, membership_event_id.as_str());
             let mut current = invites::Invitations::default();
             current.slots.insert(slot.to_owned(), true);
+            for event in invite_service::cached_state(room, "org.matrix.msc3401.call.member").await
+            {
+                current.apply(&event, crate::now_ms(), false);
+            }
             for event in sticky::live_events(room) {
                 let event = event.into_value();
                 let allowed = event["sender"]
@@ -950,7 +974,10 @@ impl SignedIn {
             return;
         };
         let duration = duration.clamp(invites::STICKY_MS, 3_600_000);
-        let content = serde_json::json!({"msc4354_sticky_key": own.wire.slot()});
+        let content = serde_json::json!({
+            "msc4354_sticky_key": own.wire.slot(),
+            "sticky_key": own.wire.slot(),
+        });
         if let Err(error) = room
             .send_raw(notify::NOTIFICATION_EVENT_TYPE, content)
             .with_sticky_duration(Duration::from_millis(duration))
@@ -1007,6 +1034,7 @@ impl SignedIn {
                 "m.relates_to": {"rel_type": "m.reference", "event_id": event_id},
                 "m.mentions": {},
                 "msc4354_sticky_key": invite.id,
+                "sticky_key": invite.id,
             });
             let sticky_duration = value
                 .get("sticky")
@@ -1068,20 +1096,24 @@ impl SignedIn {
             .await
     }
 
+    async fn claim_call_teardown(
+        &self,
+        generation: u64,
+        session: CallSessionId,
+    ) -> Result<CallTeardown, RpcCode> {
+        let mut calls = self.state().calls.lock().await;
+        if !self.call_account_is_current(generation) {
+            return Err(RpcCode::NotLoggedIn);
+        }
+        calls.take_for_teardown(session).ok_or(RpcCode::UnknownCall)
+    }
+
     async fn leave_call_for_account(
         &self,
         generation: u64,
         session: CallSessionId,
     ) -> Result<(), RpcError> {
-        let teardown = {
-            let mut calls = self.state().calls.lock().await;
-            if !self.call_account_is_current(generation) {
-                return Err(RpcCode::NotLoggedIn.into());
-            }
-            calls
-                .take_for_teardown(session)
-                .ok_or(RpcCode::UnknownCall)?
-        };
+        let teardown = self.claim_call_teardown(generation, session).await?;
         let (reply, finished) = oneshot::channel();
         self.start_call_teardown(generation, teardown, Some(reply));
         finished
@@ -1324,6 +1356,22 @@ impl SignedIn {
             "set_call_deafened",
         )
         .await
+    }
+
+    pub(crate) async fn confirm_own_call_key(
+        &self,
+        OwnKeyInUseParams { session, key_index }: OwnKeyInUseParams,
+    ) -> Result<(), RpcError> {
+        let state = {
+            let calls = self.state().calls.lock().await;
+            calls
+                .get(session)
+                .ok_or(RpcCode::UnknownCall)?
+                .state
+                .clone()
+        };
+        runtime::confirm_own_key(&state, key_index).await;
+        Ok(())
     }
 
     async fn set_call_flag(

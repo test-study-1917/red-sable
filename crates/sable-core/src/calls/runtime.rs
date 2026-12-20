@@ -375,6 +375,30 @@ async fn send_delayed_leave(
     .await
 }
 
+fn slot_error(core: &Core, blocked: super::SlotBlocked) -> RpcError {
+    match blocked {
+        super::SlotBlocked::NotAllowed => {
+            tracing::info!(
+                context = "join_call",
+                "no open call slot and no permission to open one"
+            );
+            RpcCode::Denied.into()
+        }
+        super::SlotBlocked::Unsupported => {
+            tracing::info!(
+                context = "join_call",
+                "the open call slot uses an unknown encryption"
+            );
+            RpcCode::Unsupported.into()
+        }
+        super::SlotBlocked::Unknown => {
+            tracing::warn!(context = "join_call", "the call slot could not be read");
+            RpcCode::Unavailable.into()
+        }
+        super::SlotBlocked::Send(error) => core.rpc_error("join_call", &error),
+    }
+}
+
 async fn publish(
     core: &SignedIn,
     room: &Room,
@@ -385,11 +409,9 @@ async fn publish(
 ) -> Result<Published, RpcError> {
     let state_key = state_key(room, own);
     let delay = if own.mode == CallMode::Matrix2 {
-        if !super::ensure_open_slot(room, encrypted, own.wire).await {
-            return Err(core
-                .core()
-                .failed("join_call", "no compatible open RTC slot"));
-        }
+        super::ensure_open_slot(room, encrypted, own.wire)
+            .await
+            .map_err(|blocked| slot_error(core.core(), blocked))?;
         let support = crate::delayed_events::support(&room.client())
             .await
             .unwrap_or_default();
@@ -881,10 +903,16 @@ impl PreparedJoin {
         )
         .await
         else {
-            let ended = state.lock().await.termination.ended.clone();
+            let (ended, slot_closed) = {
+                let state = state.lock().await;
+                (state.termination.ended.clone(), state.slot_closed_midcall)
+            };
             abort_join(core, &room, &own, delay, postpone).await;
             if let Some(ended) = ended {
                 return Err(termination_during_join(session, room_id, ended));
+            }
+            if slot_closed {
+                return Err(RpcCode::CallSlotClosedDuringJoin.into());
             }
             return Err(core
                 .core()
@@ -1028,6 +1056,7 @@ enum Refreshed {
     Current,
     Absent,
     Ended,
+    SlotClosed,
     Terminated,
 }
 
@@ -1194,7 +1223,7 @@ async fn refresh(
 ) -> Refreshed {
     recheck_slot(room, shared).await;
     if shared.lock().await.slot_closed_midcall {
-        return Refreshed::Ended;
+        return Refreshed::SlotClosed;
     }
     let (mut verified, own) = match refresh_members(core, generation, session, room, shared).await {
         Ok(current) => current,
@@ -1464,6 +1493,13 @@ async fn follow_oldest_focus(
         },
     );
     moved
+}
+
+pub(super) async fn confirm_own_key(state: &Mutex<State>, key_index: u8) {
+    let distributor = state.lock().await.distributor.clone();
+    if let Some(distributor) = distributor {
+        distributor.lock().await.confirm_in_use(key_index);
+    }
 }
 
 pub(super) async fn set_own_flag(
@@ -2481,6 +2517,24 @@ impl UpdateContext {
                 Refreshed::Current => false,
                 Refreshed::Absent => true,
                 Refreshed::Terminated => return,
+                Refreshed::SlotClosed => {
+                    let Ok(teardown) = self
+                        .core
+                        .claim_call_teardown(self.generation, self.session)
+                        .await
+                    else {
+                        return;
+                    };
+                    self.core.core().emit_if_current(
+                        self.generation,
+                        CoreEvent::CallEnded {
+                            session: self.session,
+                        },
+                    );
+                    self.core
+                        .start_call_teardown(self.generation, teardown, None);
+                    return;
+                }
                 Refreshed::Ended => {
                     self.terminate_membership();
                     return;

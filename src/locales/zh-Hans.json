@@ -242,6 +242,7 @@
     "errorNoFocus": "此房间未配置通话服务器。",
     "errorE2eeUnsupported": "此设备不支持加密通话。",
     "errorE2eeFailed": "无法设置通话加密。",
+    "errorNotAllowed": "你没有权限在此房间发起通话。",
     "errorSetupFailed": "无法连接到通话。",
     "showChat": "显示聊天",
     "hideChat": "隐藏聊天",

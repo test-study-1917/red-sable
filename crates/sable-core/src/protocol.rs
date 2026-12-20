@@ -106,6 +106,7 @@ pub enum RpcCode {
         event_id: String,
         local: bool,
     },
+    CallSlotClosedDuringJoin,
     /// A termination request is already in flight for this call.
     CallTerminationInProgress,
     NoCallFocus,
@@ -513,6 +514,11 @@ pub enum CoreEvent {
         session: CallSessionId,
         stage: CallSignalingStage,
         fatal: bool,
+    },
+
+    /// The RTC slot closed without an attributed termination signal.
+    CallEnded {
+        session: CallSessionId,
     },
 
     /// A participant ended the call normally, rather than a signalling failure.

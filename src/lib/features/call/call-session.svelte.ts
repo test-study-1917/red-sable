@@ -57,6 +57,7 @@ export type CallFailure =
   | 'e2ee-unsupported'
   | 'e2ee-failed'
   | 'local-network-blocked'
+  | 'not-allowed'
   | 'setup-failed';
 
 export type CallMedia = { microphone: boolean; camera: boolean };
@@ -92,6 +93,7 @@ type PendingEvent = Extract<
       | 'call_members'
       | 'call_backends'
       | 'call_signaling_error'
+      | 'call_ended'
       | 'call_terminated'
       | 'call_control_signal';
   }
@@ -102,6 +104,7 @@ const isCallEvent = (event: CoreEvent): event is PendingEvent =>
   event.type === 'call_members' ||
   event.type === 'call_backends' ||
   event.type === 'call_signaling_error' ||
+  event.type === 'call_ended' ||
   event.type === 'call_terminated' ||
   event.type === 'call_control_signal';
 
@@ -214,6 +217,7 @@ export class CallSession {
   #unsubscribeKeys: (() => void) | undefined;
   #buffer: PendingEvent[] = [];
   #pendingKeys: { key: CallEncryptionKey; backendId?: string }[] = [];
+  #pendingOwnKeyIndex: number | undefined;
   #ownKeyPending = false;
   #keysAccepted = false;
   #connected = false;
@@ -585,7 +589,10 @@ export class CallSession {
           this.#ownKey = undefined;
           return;
         }
-        if (keyState.ready) this.#markReady();
+        if (keyState.ready && keyState.keyIndex !== null && attempt === this.#attemptGeneration) {
+          this.#confirmOwnKey(grant.session, keyState.keyIndex);
+          this.#markReady();
+        }
       });
 
       this.#grant = grant;
@@ -656,6 +663,9 @@ export class CallSession {
       }
       this.#connected = true;
       if (attempt !== this.#attemptGeneration) return;
+      if (this.#pendingOwnKeyIndex !== undefined) {
+        this.#confirmOwnKey(grant.session, this.#pendingOwnKeyIndex);
+      }
       if (this.#latestBackends && this.#latestBackends.revision > this.#backendsRevision) {
         const snapshot = this.#latestBackends;
         this.#backendsRevision = snapshot.revision;
@@ -680,6 +690,10 @@ export class CallSession {
       if (attempt !== this.#attemptGeneration) return;
       if (error instanceof CoreError && error.detail.code === 'call_terminated_during_join') {
         await this.#finish(error.detail);
+        return;
+      }
+      if (error instanceof CoreError && error.detail.code === 'call_slot_closed_during_join') {
+        await this.#finish('slot-closed');
         return;
       }
       telemetry.terminal('call.join', error);
@@ -714,17 +728,17 @@ export class CallSession {
     }
   }
 
-  #finish(termination?: CallTermination): Promise<void> {
+  #finish(termination?: CallTermination | 'slot-closed'): Promise<void> {
     if (termination) {
       this.#backendEnded = true;
-      this.#termination ??= termination;
+      if (termination !== 'slot-closed') this.#termination ??= termination;
     }
     if (this.#finishPromise) return this.#finishPromise;
     ++this.#attemptGeneration;
     this.lifecycle = 'leaving';
     this.#finishPromise = (async () => {
       await this.#teardown();
-      this.#telemetry?.finish('cancelled');
+      this.#telemetry?.finish(termination ? 'ended' : 'cancelled');
       this.lifecycle = 'idle';
       this.failure = null;
       this.roomId = null;
@@ -965,7 +979,9 @@ export class CallSession {
   #classify(error: unknown): CallFailure {
     if (error instanceof Error && error.message === 'own-key-timeout') return 'e2ee-failed';
     if (error instanceof LocalNetworkBlockedError) return 'local-network-blocked';
-    return commandErrorCode(error) === 'no_call_focus' ? 'no-focus' : 'setup-failed';
+    const code = commandErrorCode(error);
+    if (code === 'no_call_focus') return 'no-focus';
+    return code === 'denied' ? 'not-allowed' : 'setup-failed';
   }
 
   #fail(failure: CallFailure): void {
@@ -993,6 +1009,11 @@ export class CallSession {
 
   #apply(event: PendingEvent): void {
     if (this.#session === undefined || event.session !== this.#session) return;
+
+    if (event.type === 'call_ended') {
+      void this.#finish('slot-closed');
+      return;
+    }
 
     if (event.type === 'call_terminated') {
       if (event.room_id === this.roomId) void this.#finish(event);
@@ -1076,6 +1097,7 @@ export class CallSession {
     if (!this.#keysAccepted) {
       this.#pendingKeys.push({ key: entry });
       if (event.own) {
+        this.#pendingOwnKeyIndex = event.key_index;
         this.#ownKeyPending = true;
         this.#ownKey?.resolve();
         this.#ownKey = undefined;
@@ -1083,16 +1105,29 @@ export class CallSession {
       return;
     }
 
+    const attempt = this.#attemptGeneration;
     void this.#media?.setEncryptionKey(entry, backendId).then(
       () => {
-        if (event.own) this.#markReady();
+        if (!event.own || attempt !== this.#attemptGeneration) return;
+        // The native transport queues keys until connect() has installed them.
+        if (!this.#connected) {
+          this.#pendingOwnKeyIndex = event.key_index;
+          return;
+        }
+        this.#confirmOwnKey(event.session, event.key_index);
+        this.#markReady();
       },
       (error: unknown) => {
+        if (attempt !== this.#attemptGeneration) return;
         this.#telemetry?.failure('call.encryption.key_import', error);
         this.#ownKey?.reject(new Error('own-key-failed'));
         this.#ownKey = undefined;
       }
     );
+  }
+
+  #confirmOwnKey(session: number, keyIndex: number): void {
+    this.#client.rpc.calls.ownKeyInUse({ session, key_index: keyIndex }).catch(ignoreError);
   }
 
   #markReady(): void {
@@ -1215,6 +1250,7 @@ export class CallSession {
     this.#othersSharing = null;
     this.#buffer = [];
     this.#pendingKeys = [];
+    this.#pendingOwnKeyIndex = undefined;
     this.#ownKeyPending = false;
     this.#keyCount = 0;
     this.#backendsRevision = -1;
