@@ -165,6 +165,9 @@ def main():
                         break
                     except OSError:
                         time.sleep(0.1)
+                state["token_endpoint"] = "http://example.com/token"
+                assert request(base + "/_sable/oidc/start", {"X-Forwarded-For": "192.0.2.240"}).status == 502
+                del state["token_endpoint"]
                 callback = login(base, "valid")
                 assert callback.status == 303, (callback.status, callback.read())
                 cookies = callback.headers.get_all("Set-Cookie")
@@ -203,9 +206,6 @@ def main():
                 for mode in ["nonce", "issuer", "audience", "expired", "signature"]:
                     callback = login(base, mode)
                     assert callback.status == 401, (mode, callback.status, callback.read())
-                state["token_endpoint"] = "http://example.com/token"
-                assert request(base + "/_sable/oidc/start", {"X-Forwarded-For": "192.0.2.240"}).status == 502
-                del state["token_endpoint"]
                 for _ in range(5):
                     assert request(base + "/_sable/oidc/start", {"X-Forwarded-For": "192.0.2.241"}).status == 307
                 assert request(base + "/_sable/oidc/start", {"X-Forwarded-For": "192.0.2.241"}).status == 429
