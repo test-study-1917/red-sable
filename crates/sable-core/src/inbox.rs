@@ -857,11 +857,23 @@ async fn backfill_candidates(
             continue;
         }
         let read = read_state(core, &room).await?;
+        // The room preview can change when back-pagination uncovers an edit's
+        // original message. Only a change at the actual sync head starts a new scan.
+        let head = core
+            .with_open_stores(async || {
+                let (cache, _handles) = client.event_cache()?.room(room.room_id()).await.ok()?;
+                cache
+                    .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+                    .await
+                    .ok()
+                    .flatten()
+            })
+            .await;
         let scan = UnreadScan::for_room(
             stored.unread_scans.get(room.room_id()),
             read.receipt_ts,
             read.remaining,
-            room.latest_event().event_id(),
+            head.or_else(|| room.latest_event().event_id()),
         );
         if !scan.complete {
             candidates.push((room, scan));
