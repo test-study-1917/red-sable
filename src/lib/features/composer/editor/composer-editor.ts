@@ -779,9 +779,7 @@ export class ComposerEditor {
     chainCommands(openFence, openHorizontalRule, closeFence)(state, dispatch, view);
 
   private shiftEnter: Command = (state, dispatch, view) =>
-    !this.options.multiline && this.insertsNewline()
-      ? this.submit()
-      : this.blockBreak(state, dispatch, view) || softBreak(state, dispatch, view);
+    this.blockBreak(state, dispatch, view) || softBreak(state, dispatch, view);
 
   private enter: Command = (state, dispatch, view) => {
     const iosEnter = this.iosEnter;
@@ -1026,7 +1024,6 @@ export class ComposerEditor {
                 event.cancelable &&
                 hasIosKeyboardContextQuirk() &&
                 (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') &&
-                !(this.iosEnter?.shift && this.insertsNewline()) &&
                 (this.blockBreak(view.state, view.dispatch, view) ||
                   (this.iosEnter?.shift
                     ? newlineInCode
