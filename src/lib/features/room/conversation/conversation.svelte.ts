@@ -70,6 +70,7 @@ import { toasts } from '#lib/ui/toasts.svelte.js';
 
 const NO_MENTIONS: OutgoingMentions = { user_ids: [], room: false };
 const SEND_PREVIEW_WAIT_MS = 1_500;
+const GIF_FETCH_TIMEOUT_MS = 60_000;
 
 export type ConversationSendResult = { kind: 'gifSearch'; query: string };
 
@@ -97,6 +98,24 @@ function failed(action: string): (error: unknown) => void {
 
 const ENCRYPTION_PREPARATION_INTERVAL_MS = 60_000;
 
+function withReplyAuthor(userIds: readonly string[], reply: ComposerContext | null): string[] {
+  return reply && !reply.silentReply && reply.senderId && !userIds.includes(reply.senderId)
+    ? [...userIds, reply.senderId]
+    : [...userIds];
+}
+
+interface SendDraft {
+  context: ComposerContext | null;
+  forumTitle: string;
+  dismissed: string[];
+  loadPreview: (url: string) => Promise<UrlPreviewView | null>;
+  edited?: TimelineItemView;
+}
+
+export interface PendingSend extends SendDraft {
+  restore: () => void;
+}
+
 export class Conversation {
   #context = $state<ComposerContext | null>(null);
   readonly restored: ComposerContext | null;
@@ -114,7 +133,7 @@ export class Conversation {
   readonly #threadRoot: string | null;
   readonly #canRedactOwn: () => boolean;
   readonly #findItem: (eventId: string) => TimelineItemView | undefined;
-  readonly #beforeSend: () => Promise<void>;
+  readonly #beforeSend: (target: string) => Promise<void>;
   readonly #afterSend: (roomId: string) => void;
   /* eslint-disable-next-line svelte/prefer-svelte-reactivity */
   readonly #requestedDetails = new Set<string>();
@@ -143,7 +162,7 @@ export class Conversation {
     this.#threadRoot = threadRoot;
     this.#canRedactOwn = canRedactOwn;
     this.#findItem = findItem;
-    this.#beforeSend = beforeSend;
+    this.#beforeSend = (target) => (target === roomId() ? beforeSend() : Promise.resolve());
     this.#afterSend = afterSend;
     this.restored = this.#savedContext();
     this.#context = this.restored;
@@ -184,33 +203,35 @@ export class Conversation {
     return this.#threadRoot;
   }
 
-  readonly loadLinkPreview = async (url: string): Promise<UrlPreviewView | null> => {
-    const preview = await resolveUrlPreview(
-      this.#core.rpc.messages,
-      url,
-      previewSources(this.#encrypted()),
-      usesTunnel(this.#encrypted(), this.#publicRoom())
-    );
-    if (preview !== null) {
-      void this.#core.rpc.messages
-        .preparePreviewImages({ room_id: this.#roomId(), previews: [preview] })
-        .catch((error: unknown) => {
-          console.debug('[sable composer] preview images not prepared', error);
-        });
-    }
-    return preview;
-  };
+  readonly loadLinkPreview = (url: string) => this.#previewLoader()(url);
+
+  #previewLoader() {
+    const roomId = this.#roomId();
+    const sources = previewSources(this.#encrypted());
+    const tunnel = usesTunnel(this.#encrypted(), this.#publicRoom());
+    return async (url: string) => {
+      const preview = await resolveUrlPreview(this.#core.rpc.messages, url, sources, tunnel);
+      if (preview !== null) {
+        void this.#core.rpc.messages
+          .preparePreviewImages({ room_id: roomId, previews: [preview] })
+          .catch((error: unknown) => {
+            console.debug('[sable composer] preview images not prepared', error);
+          });
+      }
+      return preview;
+    };
+  }
 
   async #bundledLinkPreviews(
     html: string | null,
     body: string,
-    dismissed: readonly string[]
+    draft: SendDraft
   ): Promise<{ previews: UrlPreviewView[]; suppressed: boolean }> {
     const links = outgoingPreviewableLinks(html, body).filter((url) => body.includes(url));
-    const wanted = links.filter((url) => !dismissed.includes(url));
+    const wanted = links.filter((url) => !draft.dismissed.includes(url));
     const previews = await Promise.all(
       wanted.map(async (url) => {
-        const preview = await withTimeout(this.loadLinkPreview(url), SEND_PREVIEW_WAIT_MS).catch(
+        const preview = await withTimeout(draft.loadPreview(url), SEND_PREVIEW_WAIT_MS).catch(
           (error: unknown) => {
             if (error instanceof TimeoutError) return null;
             throw error;
@@ -230,194 +251,261 @@ export class Conversation {
       this.dismissedPreviews = [...this.dismissedPreviews, url];
   };
 
+  #draft(context: ComposerContext | null): SendDraft {
+    return {
+      context,
+      forumTitle: this.forumTitle,
+      dismissed: this.dismissedPreviews,
+      loadPreview: this.#previewLoader(),
+      edited:
+        context?.kind === 'edit'
+          ? this.#editTarget(context.eventId, context.timelineItemId)
+          : undefined,
+    };
+  }
+
+  /** Reserve the current draft before the composer waits behind an earlier send. */
+  readonly beginSend = (replyOnly = false): PendingSend => {
+    const key = this.#replyKey();
+    const account = this.#accountId();
+    const reserve = replyOnly ? this.context?.kind === 'reply' : !this.inlineEdit;
+    const draft = this.#draft(reserve ? this.context : null);
+    if (draft.context) this.context = null;
+    if (!replyOnly) {
+      this.forumTitle = '';
+      this.dismissedPreviews = [];
+    }
+    const pending = {
+      ...draft,
+      restore: () => {
+        if (this.#replyKey() !== key || this.#accountId() !== account || this.context) return;
+        this.context = pending.context;
+        this.forumTitle = draft.forumTitle;
+        this.dismissedPreviews = draft.dismissed;
+      },
+    };
+    return pending;
+  };
+
+  async #sending<T>(
+    queued: SendDraft | undefined,
+    send: (draft: SendDraft) => Promise<T>,
+    mode: 'message' | 'reply' | 'schedule' = 'reply'
+  ): Promise<T> {
+    if (queued) return send(queued);
+    if (mode === 'message' && this.inlineEdit) {
+      const context = this.context;
+      const result = await send(this.#draft(context));
+      if (this.context === context) this.context = null;
+      return result;
+    }
+    const draft = this.beginSend(mode === 'reply');
+    try {
+      return await send(draft);
+    } catch (error) {
+      draft.restore();
+      throw error;
+    }
+  }
+
   readonly sendMessage = async (
     targetRoomId: string,
     body: string,
     formatted: string | null = null,
     mentions: OutgoingMentions = NO_MENTIONS,
-    imageSourcePacks: ImageSourcePackReferenceView[] = []
+    imageSourcePacks: ImageSourcePackReferenceView[] = [],
+    queued?: SendDraft
   ): Promise<ConversationSendResult | undefined> => {
-    const pending = this.context;
-    if (body === '' && !(pending?.kind === 'edit' && pending.mediaCaption)) return;
-
-    if (pending?.kind === 'edit') {
-      const edited = this.#editTarget(pending.eventId, pending.timelineItemId);
-      const unchanged =
-        body === pending.body &&
-        (formatted === null || formatted === pending.html) &&
-        (pending.persona ?? null) === (edited?.per_message_profile ?? null) &&
-        this.forumTitle === (edited?.forum_title ?? '');
-      if (unchanged) {
-        this.context = null;
-        return;
-      }
-      await this.#beforeSend();
-      await editMessage(
-        this.#core.rpc,
-        targetRoomId,
-        edited?.event_id ?? (pending.eventId.startsWith('$') ? pending.eventId : null),
-        body,
-        {
-          transaction_id: edited?.event_id ? null : edited?.transaction_id,
-          formatted,
-          mentions: [...mentions.user_ids],
-          mentions_room: mentions.room,
-          kind: editedKind(edited),
-          media_caption: pending.mediaCaption,
-          thread_root: this.#threadRoot,
-          persona: pending.persona ?? null,
-          forum_title: this.forumTitle,
+    if (body === '' && !(queued ? queued.context : this.context)?.mediaCaption) return;
+    return this.#sending(
+      queued,
+      async (draft) => {
+        const pending = draft.context;
+        if (pending?.kind === 'edit') {
+          const edited = draft.edited;
+          const unchanged =
+            body === pending.body &&
+            (formatted === null || formatted === pending.html) &&
+            (pending.persona ?? null) === (edited?.per_message_profile ?? null) &&
+            draft.forumTitle === (edited?.forum_title ?? '');
+          if (unchanged) {
+            return;
+          }
+          await this.#beforeSend(targetRoomId);
+          await editMessage(
+            this.#core.rpc,
+            targetRoomId,
+            edited?.event_id ?? (pending.eventId.startsWith('$') ? pending.eventId : null),
+            body,
+            {
+              transaction_id: edited?.event_id ? null : edited?.transaction_id,
+              formatted,
+              mentions: [...mentions.user_ids],
+              mentions_room: mentions.room,
+              kind: editedKind(edited),
+              media_caption: pending.mediaCaption,
+              thread_root: this.#threadRoot,
+              persona: pending.persona ?? null,
+              forum_title: draft.forumTitle,
+            }
+          );
+          return;
         }
-      );
-      this.forumTitle = '';
-      this.context = null;
-      return;
-    }
 
-    const sed = preferences.sedEdits ? parseSed(body) : null;
-    if (sed) {
-      await this.#sedEdit(targetRoomId, sed);
-      this.context = null;
-      return;
-    }
+        const sed = preferences.sedEdits ? parseSed(body) : null;
+        if (sed) {
+          await this.#sedEdit(targetRoomId, sed);
+          return;
+        }
 
-    await this.#beforeSend();
-    const outcome = await runSlash(body, {
-      roomId: targetRoomId,
-      userId: this.#core.session?.user_id ?? null,
-      formatted,
-      developerTools: preferences.developerTools,
-      rpc: this.#core.rpc,
-      personas: this.#personas,
-      e2eePolicy: () => this.#core.e2eePolicy(),
-      persona: () => this.#personaFor(targetRoomId, '', null).persona,
-    });
-    if (outcome.kind === 'done') {
-      if (outcome.notice) toasts.info(t(outcome.notice.key, outcome.notice.values));
-      this.context = null;
-      return;
-    }
-    if (outcome.kind === 'gifSearch') {
-      this.context = null;
-      return outcome;
-    }
-    if (outcome.kind === 'bugReport') {
-      this.context = null;
-      void reportProblem();
-      return;
-    }
-    if (outcome.kind === 'knock') {
-      this.context = null;
-      // eslint-disable-next-line svelte/no-navigation-without-resolve -- knockPagePath() resolves the route itself
-      void goto(knockPagePath(outcome.address, outcome.via));
-      return;
-    }
+        await this.#beforeSend(targetRoomId);
+        const outcome = await runSlash(body, {
+          roomId: targetRoomId,
+          userId: this.#core.session?.user_id ?? null,
+          formatted,
+          developerTools: preferences.developerTools,
+          rpc: this.#core.rpc,
+          personas: this.#personas,
+          e2eePolicy: () => this.#core.e2eePolicy(),
+          persona: () => this.#personaFor(targetRoomId, '', null).persona,
+        });
+        if (outcome.kind === 'done') {
+          if (outcome.notice) toasts.info(t(outcome.notice.key, outcome.notice.values));
+          return;
+        }
+        if (outcome.kind === 'gifSearch') {
+          return outcome;
+        }
+        if (outcome.kind === 'bugReport') {
+          void reportProblem();
+          return;
+        }
+        if (outcome.kind === 'knock') {
+          // eslint-disable-next-line svelte/no-navigation-without-resolve -- knockPagePath() resolves the route itself
+          void goto(knockPagePath(outcome.address, outcome.via));
+          return;
+        }
 
-    await this.#personas.load();
-    const untouched = outcome.body === body;
-    const outgoing = this.#personaFor(
-      targetRoomId,
-      outcome.body,
-      untouched ? (outcome.formatted ?? formatted) : (outcome.formatted ?? null)
+        await this.#personas.ready();
+        const untouched = outcome.body === body;
+        const outgoing = this.#personaFor(
+          targetRoomId,
+          outcome.body,
+          untouched ? (outcome.formatted ?? formatted) : (outcome.formatted ?? null)
+        );
+        if (outgoing.body === '') return;
+        const { previews: linkPreviews, suppressed } = await this.#bundledLinkPreviews(
+          outgoing.formatted,
+          outgoing.body,
+          draft
+        );
+        await sendMessage(this.#core.rpc, targetRoomId, outgoing.body, {
+          in_reply_to: pending?.eventId ?? null,
+          selected_quote: pending?.selectedQuote ?? null,
+          thread_root: this.#threadRoot,
+          formatted: outgoing.formatted,
+          mentions: withReplyAuthor(
+            untouched || outcome.verbatim === true ? mentions.user_ids : [],
+            pending?.kind === 'reply' ? pending : null
+          ),
+          mentions_room: untouched || outcome.verbatim === true ? mentions.room : false,
+          silent_reply: pending?.silentReply ?? false,
+          kind: outcome.msgtype,
+          persona: outgoing.persona,
+          link_previews: linkPreviews,
+          no_link_previews: suppressed,
+          image_source_packs: imageSourcePacks,
+          forum_title: this.#threadRoot === null && !pending?.eventId ? draft.forumTitle : null,
+        });
+        this.#afterSend(targetRoomId);
+      },
+      'message'
     );
-    if (outgoing.body === '') return;
-    const dismissed = this.dismissedPreviews;
-    this.dismissedPreviews = [];
-    const { previews: linkPreviews, suppressed } = await this.#bundledLinkPreviews(
-      outgoing.formatted,
-      outgoing.body,
-      dismissed
-    );
-    await sendMessage(this.#core.rpc, targetRoomId, outgoing.body, {
-      in_reply_to: pending?.eventId ?? null,
-      selected_quote: pending?.selectedQuote ?? null,
-      thread_root: this.#threadRoot,
-      formatted: outgoing.formatted,
-      mentions: [...(untouched || outcome.verbatim === true ? mentions.user_ids : [])],
-      mentions_room: untouched || outcome.verbatim === true ? mentions.room : false,
-      silent_reply: pending?.silentReply ?? false,
-      kind: outcome.msgtype,
-      persona: outgoing.persona,
-      link_previews: linkPreviews,
-      no_link_previews: suppressed,
-      image_source_packs: imageSourcePacks,
-      forum_title: this.#threadRoot === null && !pending?.eventId ? this.forumTitle : null,
-    });
-    this.#afterSend(targetRoomId);
-    this.forumTitle = '';
-    this.context = null;
   };
 
   readonly sendBotCommand = async (
     targetRoomId: string,
     bot: string,
     body: string,
-    invocation: BotCommandInvocation
+    invocation: BotCommandInvocation,
+    queued?: SendDraft
   ): Promise<void> => {
-    const pending = this.context?.kind === 'reply' ? this.context : null;
-    await this.#beforeSend();
-    const profile = this.#personaFor(targetRoomId, '', null).persona;
-    await sendMessage(this.#core.rpc, targetRoomId, body, {
-      in_reply_to: pending?.eventId ?? null,
-      selected_quote: pending?.selectedQuote ?? null,
-      thread_root: this.#threadRoot,
-      mentions: [bot],
-      mentions_room: false,
-      silent_reply: pending?.silentReply ?? false,
-      bot_command: invocation,
-      persona: profile ? { ...profile, has_fallback: false } : null,
+    await this.#sending(queued, async ({ context: pending }) => {
+      await this.#beforeSend(targetRoomId);
+      const profile = this.#personaFor(targetRoomId, '', null).persona;
+      await sendMessage(this.#core.rpc, targetRoomId, body, {
+        in_reply_to: pending?.eventId ?? null,
+        selected_quote: pending?.selectedQuote ?? null,
+        thread_root: this.#threadRoot,
+        mentions: withReplyAuthor([bot], pending),
+        mentions_room: false,
+        silent_reply: pending?.silentReply ?? false,
+        bot_command: invocation,
+        persona: profile ? { ...profile, has_fallback: false } : null,
+      });
     });
-    if (pending) this.context = null;
   };
 
   readonly sendAttachment = async (
     targetRoomId: string,
     file: File,
-    options: SendAttachmentOptions = {}
+    options: SendAttachmentOptions = {},
+    queued?: SendDraft
   ): Promise<void> => {
-    await this.#beforeSend();
-    const outgoing = this.#personaFor(
-      targetRoomId,
-      options.caption ?? '',
-      options.formattedCaption ?? null
-    );
-    const reply = this.#consumeReply();
-    await this.#core.media.sendAttachment(targetRoomId, file, {
-      ...options,
-      caption: options.caption == null ? options.caption : outgoing.body,
-      formattedCaption: outgoing.formatted,
-      inReplyTo: reply?.eventId ?? null,
-      ...(reply?.selectedQuote ? { selectedQuote: reply.selectedQuote } : {}),
-      silentReply: reply?.silentReply ?? options.silentReply ?? false,
-      threadRoot: this.#threadRoot,
-      persona: outgoing.persona,
+    await this.#sending(queued, async ({ context: reply }) => {
+      await this.#beforeSend(targetRoomId);
+      const outgoing = this.#personaFor(
+        targetRoomId,
+        options.caption ?? '',
+        options.formattedCaption ?? null
+      );
+      await this.#core.media.sendAttachment(targetRoomId, file, {
+        ...options,
+        caption: options.caption == null ? options.caption : outgoing.body,
+        formattedCaption: outgoing.formatted,
+        mentions: {
+          room: options.mentions?.room ?? false,
+          user_ids: withReplyAuthor(options.mentions?.user_ids ?? [], reply),
+        },
+        inReplyTo: reply?.eventId ?? null,
+        ...(reply?.selectedQuote ? { selectedQuote: reply.selectedQuote } : {}),
+        silentReply: reply?.silentReply ?? options.silentReply ?? false,
+        threadRoot: this.#threadRoot,
+        persona: outgoing.persona,
+      });
+      this.#afterSend(targetRoomId);
     });
-    this.#afterSend(targetRoomId);
   };
 
   readonly sendGallery = async (
     targetRoomId: string,
     files: readonly File[],
-    options: SendGalleryOptions = {}
+    options: SendGalleryOptions = {},
+    queued?: SendDraft
   ): Promise<void> => {
-    await this.#beforeSend();
-    const outgoing = this.#personaFor(
-      targetRoomId,
-      options.caption ?? '',
-      options.formattedCaption ?? null
-    );
-    const reply = this.#consumeReply();
-    await this.#core.media.sendGallery(targetRoomId, files, {
-      ...options,
-      caption: options.caption == null ? options.caption : outgoing.body,
-      formattedCaption: outgoing.formatted,
-      persona: outgoing.persona,
-      inReplyTo: reply?.eventId ?? null,
-      ...(reply?.selectedQuote ? { selectedQuote: reply.selectedQuote } : {}),
-      silentReply: reply?.silentReply ?? options.silentReply ?? false,
-      threadRoot: this.#threadRoot,
+    await this.#sending(queued, async ({ context: reply }) => {
+      await this.#beforeSend(targetRoomId);
+      const outgoing = this.#personaFor(
+        targetRoomId,
+        options.caption ?? '',
+        options.formattedCaption ?? null
+      );
+      await this.#core.media.sendGallery(targetRoomId, files, {
+        ...options,
+        caption: options.caption == null ? options.caption : outgoing.body,
+        formattedCaption: outgoing.formatted,
+        persona: outgoing.persona,
+        mentions: {
+          room: options.mentions?.room ?? false,
+          user_ids: withReplyAuthor(options.mentions?.user_ids ?? [], reply),
+        },
+        inReplyTo: reply?.eventId ?? null,
+        ...(reply?.selectedQuote ? { selectedQuote: reply.selectedQuote } : {}),
+        silentReply: reply?.silentReply ?? options.silentReply ?? false,
+        threadRoot: this.#threadRoot,
+      });
+      this.#afterSend(targetRoomId);
     });
-    this.#afterSend(targetRoomId);
   };
 
   readonly sendSticker = async (
@@ -425,57 +513,70 @@ export class Conversation {
     url: string,
     body: string,
     info: PackImageInfoView | null = null,
-    sourcePack: ImageSourcePackView | null = null
+    sourcePack: ImageSourcePackView | null = null,
+    queued?: SendDraft
   ): Promise<void> => {
-    await this.#beforeSend();
-    const reply = this.#consumeReply();
-    await this.#core.rpc.messages.sendSticker({
-      room_id: targetRoomId,
-      url,
-      body,
-      info,
-      source_pack: $state.snapshot(sourcePack),
-      in_reply_to: reply?.eventId ?? null,
-      ...(reply?.selectedQuote ? { selected_quote: $state.snapshot(reply.selectedQuote) } : {}),
-      thread_root: this.#threadRoot,
-      persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+    await this.#sending(queued, async ({ context: reply }) => {
+      await this.#beforeSend(targetRoomId);
+      await this.#core.rpc.messages.sendSticker({
+        room_id: targetRoomId,
+        url,
+        body,
+        info,
+        source_pack: $state.snapshot(sourcePack),
+        in_reply_to: reply?.eventId ?? null,
+        ...(reply?.selectedQuote ? { selected_quote: $state.snapshot(reply.selectedQuote) } : {}),
+        thread_root: this.#threadRoot,
+        persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+      });
     });
   };
 
-  readonly sendGif = async (targetRoomId: string, gif: GifResult): Promise<void> => {
-    if (preferences.reuploadGifs && !isUploadedGifSource(gif.mediaUrl)) {
-      if (!isAllowedGifMediaUrl(gif.mediaUrl)) throw new Error('GIF is not from a known provider');
-      const service = (await runtimeConfig()).embeds.serviceUrl;
-      if (service === null) throw new Error('no embed service to fetch the GIF through');
-      const response = await fetch(embedServiceUrl(service, 'gifs/media', { url: gif.mediaUrl }));
-      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-      const name = gifFilename(gif.title, gif.mimetype);
-      await this.sendAttachment(
-        targetRoomId,
-        new File([await response.blob()], name, { type: gif.mimetype })
-      );
-      return;
-    }
+  readonly sendGif = async (
+    targetRoomId: string,
+    gif: GifResult,
+    queued?: SendDraft
+  ): Promise<void> => {
+    await this.#sending(queued, async (draft) => {
+      if (preferences.reuploadGifs && !isUploadedGifSource(gif.mediaUrl)) {
+        if (!isAllowedGifMediaUrl(gif.mediaUrl))
+          throw new Error('GIF is not from a known provider');
+        const service = (await runtimeConfig()).embeds.serviceUrl;
+        if (service === null) throw new Error('no embed service to fetch the GIF through');
+        const response = await fetch(
+          embedServiceUrl(service, 'gifs/media', { url: gif.mediaUrl }),
+          {
+            signal: AbortSignal.timeout(GIF_FETCH_TIMEOUT_MS),
+          }
+        );
+        if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+        const name = gifFilename(gif.title, gif.mimetype);
+        await this.sendAttachment(
+          targetRoomId,
+          new File([await response.blob()], name, { type: gif.mimetype }),
+          {},
+          draft
+        );
+        return;
+      }
 
-    await this.#beforeSend();
-    const { gifs } = await runtimeConfig();
-    const proxied = proxiedGif(gif, gifs.proxyUrl);
-    if (!proxied) throw new Error('no GIF proxy route for this result');
+      await this.#beforeSend(targetRoomId);
+      const { gifs } = await runtimeConfig();
+      const proxied = proxiedGif(gif, gifs.proxyUrl);
+      if (!proxied) throw new Error('no GIF proxy route for this result');
 
-    const reply = this.#consumeReply();
-    await this.#core.rpc.messages.sendGif({
-      room_id: targetRoomId,
-      url: proxied.mxcUrl,
-      body: gifFilename(gif.title, proxied.mimetype),
-      width: gif.width || null,
-      height: gif.height || null,
-      mimetype: proxied.mimetype,
-      size: gif.size > 0 ? gif.size : null,
-      in_reply_to: reply?.eventId ?? null,
-      ...(reply?.selectedQuote ? { selected_quote: $state.snapshot(reply.selectedQuote) } : {}),
-      silent_reply: reply?.silentReply ?? false,
-      thread_root: this.#threadRoot,
-      persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+      const reply = draft.context;
+      await this.#core.rpc.messages.sendGif({
+        room_id: targetRoomId,
+        url: proxied.mxcUrl,
+        body: gifFilename(gif.title, proxied.mimetype),
+        width: gif.width || null,
+        height: gif.height || null,
+        mimetype: proxied.mimetype,
+        size: gif.size > 0 ? gif.size : null,
+        ...this.#replyTarget(reply),
+        persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+      });
     });
   };
 
@@ -486,7 +587,7 @@ export class Conversation {
     undisclosed: boolean,
     maxSelections: number = 1
   ): Promise<void> => {
-    await this.#beforeSend();
+    await this.#beforeSend(targetRoomId);
     await this.#core.rpc.messages.createPoll({
       room_id: targetRoomId,
       persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
@@ -501,19 +602,18 @@ export class Conversation {
   readonly sendLocation = async (
     targetRoomId: string,
     body: string,
-    geoUri: string
+    geoUri: string,
+    queued?: SendDraft
   ): Promise<void> => {
-    await this.#beforeSend();
-    const reply = this.#consumeReply();
-    await this.#core.rpc.messages.sendLocation({
-      room_id: targetRoomId,
-      persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
-      body,
-      geo_uri: geoUri,
-      in_reply_to: reply?.eventId ?? null,
-      ...(reply?.selectedQuote ? { selected_quote: $state.snapshot(reply.selectedQuote) } : {}),
-      silent_reply: reply?.silentReply ?? false,
-      thread_root: this.#threadRoot,
+    await this.#sending(queued, async ({ context: reply }) => {
+      await this.#beforeSend(targetRoomId);
+      await this.#core.rpc.messages.sendLocation({
+        room_id: targetRoomId,
+        persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+        body,
+        geo_uri: geoUri,
+        ...this.#replyTarget(reply),
+      });
     });
   };
 
@@ -521,26 +621,35 @@ export class Conversation {
     targetRoomId: string,
     body: string,
     formatted: string | null,
-    dueTs: number
+    dueTs: number,
+    queued?: SendDraft
   ): Promise<void> => {
     const delayMs = dueTs - Date.now();
     if (delayMs <= 0) return;
 
-    const replacing = this.context?.kind === 'schedule' ? this.context : null;
-    const outgoing = this.#personaFor(targetRoomId, body, formatted);
-    await this.#core.rpc.messages.schedule({
-      room_id: targetRoomId,
-      body: outgoing.body,
-      formatted: outgoing.formatted,
-      persona: $state.snapshot(outgoing.persona),
-      delay_ms: delayMs,
-    });
+    const current = queued ? queued.context : this.context;
+    const replacing = current?.kind === 'schedule' ? current : null;
+    await this.#sending(
+      queued,
+      async ({ context }) => {
+        const reply = context?.kind === 'reply' ? context : null;
+        const outgoing = this.#personaFor(targetRoomId, body, formatted);
+        await this.#core.rpc.messages.schedule({
+          room_id: targetRoomId,
+          body: outgoing.body,
+          formatted: outgoing.formatted,
+          persona: $state.snapshot(outgoing.persona),
+          delay_ms: delayMs,
+          ...this.#replyTarget(reply),
+        });
+      },
+      'schedule'
+    );
     if (replacing === null) {
       this.scheduledRevision += 1;
       return;
     }
 
-    this.context = null;
     try {
       await this.#core.rpc.messages.cancelScheduled({ delay_id: replacing.eventId });
     } catch (error) {
@@ -619,7 +728,7 @@ export class Conversation {
     key: string,
     sourcePack: ImageSourcePackView | null = null
   ): Promise<void> => {
-    await this.#beforeSend();
+    await this.#beforeSend(targetRoomId);
     if (targetRoomId !== this.#roomId()) throw new Error('Room changed while reacting');
     const items = this.#timeline.items;
     for (let index = items.length - 1; index >= 0; index--) {
@@ -699,6 +808,7 @@ export class Conversation {
       kind: 'reply',
       eventId,
       sender: senderDisplayName(item),
+      senderId: item.sender ?? undefined,
       silentReply: item.sender === this.#core.session?.user_id || !preferences.mentionInReplies,
       body:
         version?.selectedQuote?.text ??
@@ -784,7 +894,7 @@ export class Conversation {
       const rich = formatted === null ? null : applySedToHtml(formatted, sed);
       const body = rich?.body ?? applySed(item.content.body, sed);
       if (body === null) break;
-      await this.#beforeSend();
+      await this.#beforeSend(targetRoomId);
       await editMessage(this.#core.rpc, targetRoomId, item.event_id, body, {
         transaction_id: item.event_id ? null : item.transaction_id,
         formatted: rich?.formatted ?? null,
@@ -898,10 +1008,13 @@ export class Conversation {
     }
   };
 
-  #consumeReply(): ComposerContext | null {
-    const reply = this.context?.kind === 'reply' ? this.context : null;
-    if (reply !== null) this.context = null;
-    return reply;
+  #replyTarget(reply: ComposerContext | null) {
+    return {
+      in_reply_to: reply?.eventId ?? null,
+      ...(reply?.selectedQuote ? { selected_quote: $state.snapshot(reply.selectedQuote) } : {}),
+      silent_reply: reply?.silentReply ?? false,
+      thread_root: this.#threadRoot,
+    };
   }
 
   #personaFor(

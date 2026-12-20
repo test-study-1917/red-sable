@@ -9,9 +9,12 @@
 
   import type { ComposerContext } from '#lib/composer/composer-context.js';
   import RoomComposer from './RoomComposer.svelte';
+  import type { Conversation } from '#lib/features/room/conversation/conversation.svelte.js';
+  import ConversationComposer from '#lib/features/room/conversation/ConversationComposer.svelte';
 
   interface Props {
     core: CoreClient;
+    conversation?: Conversation;
     rooms?: RoomListItemView[];
     composer: ComponentProps<typeof RoomComposer>;
     registerReply?: (reply: () => void) => void;
@@ -19,7 +22,8 @@
     registerRoom?: (set: (roomId: string) => void) => void;
   }
 
-  let { core, rooms, composer, registerReply, registerContext, registerRoom }: Props = $props();
+  let { core, rooms, composer, conversation, registerReply, registerContext, registerRoom }: Props =
+    $props();
   let context = $state.raw<ComposerContext | null>(
     untrack(() => composer.context as ComposerContext | null)
   );
@@ -50,5 +54,13 @@
 </script>
 
 <TooltipProvider>
-  <RoomComposer {...composer} {context} />
+  {#if conversation}
+    <ConversationComposer
+      {conversation}
+      roomId={composer.roomId}
+      threadRoot={conversation.threadRoot}
+    />
+  {:else}
+    <RoomComposer {...composer} {context} />
+  {/if}
 </TooltipProvider>

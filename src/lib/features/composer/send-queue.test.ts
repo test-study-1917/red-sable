@@ -64,3 +64,18 @@ test('disposal drops work that has not started', async () => {
   await expect(queue.enqueue(operation)).resolves.toBeUndefined();
   expect(operation).not.toHaveBeenCalled();
 });
+
+test('a waiting room does not hold up sends to another room', async () => {
+  const queue = new SendQueue();
+  const gate = Promise.withResolvers<undefined>();
+  const later = vi.fn(() => Promise.resolve());
+  const first = queue.enqueue(() => gate.promise, '!one');
+  const second = queue.enqueue(later, '!one');
+
+  await queue.enqueue(() => Promise.resolve(), '!two');
+  expect(later).not.toHaveBeenCalled();
+
+  gate.resolve(undefined);
+  await Promise.all([first, second]);
+  expect(later).toHaveBeenCalledOnce();
+});

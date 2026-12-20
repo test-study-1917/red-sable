@@ -265,8 +265,7 @@ async fn retain_reply_mention(
     else {
         return;
     };
-    // An unavailable reply target must not prevent editing the message.
-    let Ok(reply) = room.load_or_fetch_event(&reply_id, None).await else {
+    let Some(reply) = crate::event_lookup::event(room, &reply_id).await else {
         return;
     };
     let Some(sender) = reply
@@ -476,7 +475,8 @@ impl SignedIn {
         };
         for edit_id in valid_replacements(&event, &replacements).filter_map(TimelineEvent::event_id)
         {
-            room.redact(edit_id, reason, None)
+            room.send_queue()
+                .redact(edit_id.to_owned(), reason)
                 .await
                 .or_failed(self.core(), "redact")?;
         }
@@ -932,6 +932,16 @@ impl SignedIn {
         Ok(UnredactedEventView::Content {
             content: Box::new(item.content),
         })
+    }
+
+    /// Held until a new event is queued, so sends to a room are queued in the order they were issued.
+    pub(crate) async fn send_order(&self, room_id: &RoomId) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut orders = self.state().send_orders.lock();
+            orders.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+            orders.entry(room_id.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     pub(crate) async fn forward_message(
@@ -1677,14 +1687,9 @@ impl Core {
         persona: Option<&PerMessageProfileView>,
         forum_title: Option<String>,
     ) -> Result<(), RpcError> {
-        let (event, replacements) = room
-            .load_or_fetch_event_with_relations(
-                event_id,
-                Some(vec![RelationType::Replacement]),
-                None,
-            )
+        let (event, replacements) = crate::event_lookup::with_edits(room, event_id)
             .await
-            .or_failed(self, "edit_message")?;
+            .ok_or(RpcCode::Unavailable)?;
         let original = raw_content(&event).ok_or(RpcCode::Unsupported)?;
         if [FORWARDED, FAMEDLY_FORWARDED, SABLE_FORWARDED]
             .iter()

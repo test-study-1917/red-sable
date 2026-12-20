@@ -2,6 +2,8 @@
   import { redact } from '#lib/privacy/redact.js';
   import type { ReplyView } from '#src/generated/protocol';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
+  import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
 
   import './timeline-highlight.css';
   import { mediaProgress } from '#lib/ui/media-progress.svelte.js';
@@ -29,7 +31,6 @@
   import ForwardedLine from '../messages/ForwardedLine.svelte';
   import '../members/sender-identity.css';
   import { formatFullTimestamp, formatMessageTimestamp, formatTime } from '#lib/ui/date-time.js';
-  import Spinner from '#lib/ui/primitives/Spinner.svelte';
 
   import { MessageLinkPreviews } from './message-link-previews.svelte';
   import { personaKey } from './timeline-format';
@@ -291,15 +292,31 @@
   {/if}
 {/snippet}
 
+{#snippet pendingStatus()}
+  {@const retrying = row.sendStatus === 'retrying'}
+  {@const label = retrying ? i18n.t('timeline.retrying') : i18n.t('timeline.sending')}
+  <span class="send-status" role="status" title={label}>
+    {#if retrying}
+      <ArrowClockwiseIcon aria-hidden="true" />
+    {:else}
+      <ClockIcon aria-hidden="true" />
+    {/if}
+    <span class="screen-reader-only">{label}</span>
+  </span>
+{/snippet}
+
 {#snippet messageTime(format: (timestamp: number) => string)}
   {#if row.pending}
-    <Spinner small label={i18n.t('timeline.sending')} />
+    {@render pendingStatus()}
   {:else}
     <Tooltip>
       {#snippet content()}{formatFullTimestamp(item.timestamp)}{/snippet}
       {#snippet trigger({ props })}
         <time {...props} datetime={new Date(item.timestamp).toISOString()}>
           {format(item.timestamp)}
+          {#if row.sendStatus === 'sent'}
+            <span class="send-status"><CheckIcon aria-label={i18n.t('timeline.sent')} /></span>
+          {/if}
         </time>
       {/snippet}
     </Tooltip>
@@ -421,9 +438,7 @@
       {/if}
       {@render actions()}
     {:else if layout !== 'compact' && row.pending}
-      <span class="collapsed-pending">
-        <Spinner small label={i18n.t('timeline.sending')} />
-      </span>
+      <span class="collapsed-pending">{@render pendingStatus()}</span>
     {:else if layout !== 'compact' && preferences.showAllTimestamps}
       <span class="collapsed-pending collapsed-time">{@render messageTime(formatTime)}</span>
     {/if}
@@ -842,6 +857,12 @@
     justify-content: center;
     position: absolute;
     width: var(--avatar-size-small);
+  }
+
+  .send-status {
+    color: var(--surface-var-on-container);
+    display: inline-flex;
+    vertical-align: middle;
   }
 
   .collapsed-time {

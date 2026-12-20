@@ -47,6 +47,7 @@ import {
   quoteFocus,
   revealQuote,
 } from '../messages/quote-focus.svelte.js';
+import { sendStatus } from './send-status';
 import { markQuote } from '../messages/selected-quote.js';
 import { selectedQuote, selectedText, withSelectedText } from './timeline-item-selection';
 
@@ -268,11 +269,14 @@ export class TimelineRow {
       roleColor: this.senderRole?.color,
     });
   });
+  readonly sendStatus = $derived.by(() =>
+    sendStatus(this.#options().item.send_state, this.core.accountLocked)
+  );
   readonly stalled = $derived.by(() => {
     const { send_state } = this.#options().item;
-    return send_state?.status === 'failed' ? send_state : null;
+    return this.sendStatus === 'failed' && send_state?.status === 'failed' ? send_state : null;
   });
-  readonly pending = $derived.by(() => this.#options().item.send_state?.status === 'sending');
+  readonly pending = $derived(this.sendStatus === 'sending' || this.sendStatus === 'retrying');
   readonly swipeIndicator = $derived.by(() => {
     if (this.swipe.offset === 0) return undefined;
     const { side, action } = this.swipe;

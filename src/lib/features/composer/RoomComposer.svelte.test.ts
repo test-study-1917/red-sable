@@ -24,6 +24,9 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { flushed } from '#lib/ui/flushed.js';
 
 import { parseBotCommand, type BotCommandInvocation } from './bot-commands';
+import { Conversation } from '#lib/features/room/conversation/conversation.svelte.js';
+import { PersonaStore } from '#lib/personas/personas.svelte.js';
+import { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
 import type { ComposerContext } from '#lib/composer/composer-context.js';
 import { invalidatePacks } from '#lib/emoji/load-packs.js';
 import { pendingReport } from '#lib/features/feedback/report-problem.svelte.js';
@@ -3321,4 +3324,165 @@ test.each([
       expect.anything()
     );
   });
+});
+
+async function openThreadComposer(client: CoreClient, context: ComposerContext) {
+  const roomId = '!room:example.org';
+  const conversation = new Conversation({
+    core: client,
+    personas: new PersonaStore(client),
+    timeline: new RoomTimeline(client),
+    roomId: () => roomId,
+    threadRoot: '$root',
+  });
+  conversation.context = context;
+  render(Harness, {
+    props: {
+      core: client,
+      conversation,
+      composer: {
+        roomId,
+        onSend: conversation.sendMessage,
+        onSendAttachment: conversation.sendAttachment,
+        onTyping: conversation.setTyping,
+      },
+    },
+  });
+  await flushed();
+  screen.getByRole('combobox').focus();
+  return conversation;
+}
+
+test.each([true, false])(
+  'a failed edit restores the submitted text, not the original (rich: %s)',
+  async (rich) => {
+    setPreference('richTextComposer', rich);
+    const client = core();
+    const edit = vi.fn(() => Promise.reject(new Error('offline')));
+    Object.assign(client.rpc.messages, { edit });
+    const conversation = await openThreadComposer(client, {
+      kind: 'edit',
+      eventId: '$one',
+      body: 'typo',
+    });
+    await user.paste(' fixed');
+    const submitted = editorText();
+    expect(submitted).toContain('fixed');
+    submit();
+    expect(conversation.context).toBeNull();
+    await screen.findByRole('alert');
+    expect(edit).toHaveBeenCalledWith(
+      expect.objectContaining({ event_id: '$one', thread_root: '$root', body: submitted })
+    );
+    expect(conversation.context?.eventId).toBe('$one');
+    expect(editorText()).toBe(submitted);
+  }
+);
+
+test.each(['edit', 'reply'] as const)(
+  'retrying a failed %s does not send or replace the newer draft',
+  async (kind) => {
+    const client = core();
+    const gate = Promise.withResolvers<null>();
+    const send = vi.fn(() => Promise.resolve(null)).mockReturnValueOnce(gate.promise);
+    Object.assign(client.rpc.messages, kind === 'edit' ? { edit: send } : { send });
+    const conversation = await openThreadComposer(client, {
+      kind,
+      eventId: '$first',
+      body: 'hello',
+    });
+    await user.paste('my text');
+    const submitted = editorText();
+    submit();
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledOnce();
+    });
+    expect(conversation.context).toBeNull();
+    await user.paste('new draft');
+    gate.reject(Object.assign(new Error('offline'), { detail: { code: 'unavailable' } }));
+    await press(await screen.findByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+    const relation = kind === 'edit' ? { event_id: '$first' } : { in_reply_to: '$first' };
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...relation, thread_root: '$root', body: submitted })
+    );
+    expect(editorText()).toBe('new draft');
+    expect(conversation.context).toBeNull();
+  }
+);
+
+test('a failed reply restores the draft and its exact quoted passage', async () => {
+  const client = core();
+  const send = vi.fn(() => Promise.reject(new Error('offline')));
+  Object.assign(client.rpc.messages, { send });
+  const selectedQuote = { body: 'hello', text: 'ell', start: 1, end: 4 };
+  const conversation = await openThreadComposer(client, {
+    kind: 'reply',
+    eventId: '$first',
+    body: 'ell',
+    selectedQuote,
+    silentReply: true,
+  });
+  await user.paste('my reply');
+  submit();
+  await screen.findByRole('alert');
+  expect(conversation.context).toMatchObject({
+    eventId: '$first',
+    selectedQuote,
+    silentReply: true,
+  });
+  expect(editorText()).toBe('my reply');
+});
+
+test('a queued thread send cannot consume a later reply or inherit an in-flight edit', async () => {
+  const client = core();
+  const gate = Promise.withResolvers<null>();
+  const edit = vi.fn(() => gate.promise);
+  const send = vi.fn(() => Promise.resolve(null));
+  Object.assign(client.rpc.messages, { edit, send });
+  const conversation = await openThreadComposer(client, {
+    kind: 'edit',
+    eventId: '$first',
+    body: 'typo',
+  });
+  await user.paste(' fixed');
+  submit();
+  await vi.waitFor(() => {
+    expect(edit).toHaveBeenCalledOnce();
+  });
+  await user.paste('second');
+  submit();
+  await flushed();
+  expect(send).not.toHaveBeenCalled();
+  conversation.context = { kind: 'reply', eventId: '$third', body: 'third' };
+  gate.resolve(null);
+  await vi.waitFor(() => {
+    expect(send).toHaveBeenCalledOnce();
+  });
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({ thread_root: '$root', in_reply_to: null, body: 'second' })
+  );
+  expect(conversation.context.eventId).toBe('$third');
+  expect(edit).toHaveBeenCalledOnce();
+});
+
+test('a refused reply remains available to copy alongside the new draft', async () => {
+  const client = core();
+  const gate = Promise.withResolvers<null>();
+  const send = vi.fn(() => gate.promise);
+  Object.assign(client.rpc.messages, { send });
+  await openThreadComposer(client, { kind: 'reply', eventId: '$first', body: 'hello' });
+  await user.paste('unsent text');
+  submit();
+  await vi.waitFor(() => {
+    expect(send).toHaveBeenCalledOnce();
+  });
+  await user.paste('new draft');
+  gate.reject(Object.assign(new Error('denied'), { detail: { code: 'denied' } }));
+  await press(await screen.findByRole('button', { name: 'Copy unsent text' }));
+  expect(await navigator.clipboard.readText()).toBe('unsent text');
+  expect(editorText()).toBe('new draft');
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 });
