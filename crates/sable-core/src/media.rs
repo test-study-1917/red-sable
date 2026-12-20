@@ -223,11 +223,7 @@ impl SignedIn {
         let key = source;
         let source: MediaSource = serde_json::from_str(&key)
             .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(key.clone())));
-        if let MediaSource::Plain(uri) = &source
-            && uri.parts().is_err()
-        {
-            return Err(RpcCode::InvalidMedia.into());
-        }
+        let origin = media_origin(&source).ok_or(RpcCode::InvalidMedia)?;
 
         let client = self.client();
         if let Some(bytes) = cached_media(client, &source, width, height).await {
@@ -257,7 +253,7 @@ impl SignedIn {
             Some(permit)
         };
         let media = media_label(&source);
-        let origin = media_origin(&source).filter(|(server, _)| {
+        let origin = Some(origin).filter(|(server, _)| {
             client
                 .user_id()
                 .is_none_or(|user| user.server_name() != server)
@@ -320,6 +316,8 @@ impl SignedIn {
     }
 
     pub(crate) async fn forget_media(&self, source: String) -> Result<(), RpcError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.state().served_media.lock().forget(&source);
         let source: MediaSource = serde_json::from_str(&source)
             .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(source)));
         let uri = match source {

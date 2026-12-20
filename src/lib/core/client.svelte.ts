@@ -21,6 +21,7 @@ import {
 } from '#src/generated/protocol';
 
 import { createMedia } from './media.svelte.js';
+import { clearMediaUrls } from '#lib/ui/media-url.js';
 import { invalidatePacks, isPackAccountDataEvent } from '#lib/emoji/load-packs.js';
 import { createTransport } from '#src/transport/create';
 import type { Transport } from '../../transport';
@@ -1038,6 +1039,7 @@ export class CoreClient {
 
   private resetCachedState(): void {
     clearRoomTimelines(this);
+    clearMediaUrls();
     this.memberPreviews.clear();
     this.profileCache.clear();
     this.profileRequests.clear();

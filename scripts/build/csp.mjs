@@ -6,6 +6,8 @@ import { parse } from 'parse5';
 const NATIVE_SOURCES = new Set([
   'ipc:',
   'http://ipc.localhost',
+  'sable-media:',
+  'http://sable-media.localhost',
   'sable-tiles:',
   'http://sable-tiles.localhost',
 ]);

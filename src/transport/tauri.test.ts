@@ -4,6 +4,7 @@ const invoke = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke,
+  convertFileSrc: (handle: string, scheme: string) => `${scheme}://localhost/${handle}`,
   Channel: class {
     onmessage: ((events: unknown) => void) | null = null;
   },
@@ -40,6 +41,23 @@ test.each([undefined, false, true])(
     });
   }
 );
+
+test('image requests use the native URL converter and do not expose the source', async () => {
+  invoke.mockResolvedValue({ handle: 'opaque', mime: 'image/png', animated: false });
+  const transport = createTauriTransport();
+  await expect(transport.mediaUrl?.('mxc://example.org/photo', 0, 0)).resolves.toEqual({
+    url: 'sable-media://localhost/opaque',
+    mime: 'image/png',
+    animated: false,
+  });
+  expect(invoke).toHaveBeenCalledWith('media_url', {
+    source: 'mxc://example.org/photo',
+    width: 0,
+    height: 0,
+    mime: null,
+  });
+  transport.close();
+});
 
 test('sends an RTC frame as raw bytes with the session in a header', async () => {
   invoke.mockResolvedValue(new Uint8Array([3]).buffer);

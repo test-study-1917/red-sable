@@ -162,6 +162,23 @@ test('passes rich attachment captions and mentions to the WASM core', async () =
   expect(port.messages).toEqual([{ id: 1, uri: null }]);
 });
 
+test('native image requests return the registration metadata instead of the file', async () => {
+  const registered = { handle: 'opaque', mime: 'image/gif', animated: true };
+  const core = {
+    ...fakeCore(),
+    registerMedia: vi.fn(() => Promise.resolve(JSON.stringify(registered))),
+  };
+  const boundary = createCoreWorkerBoundary(Promise.resolve(core));
+  const port = new FakePort();
+  boundary.connect(port);
+  await port.send({
+    id: 9,
+    mediaUrl: { source: 'mxc://example.org/picture', width: 0, height: 0, mime: null },
+  });
+  expect(core.registerMedia).toHaveBeenCalledWith('mxc://example.org/picture', 0, 0, null);
+  expect(port.messages).toEqual([{ id: 9, ok: registered }]);
+});
+
 test('asks the WASM core to forget a media source', async () => {
   const core = fakeCore();
   const forgetMedia = vi.fn(() => Promise.resolve());
@@ -858,6 +875,6 @@ test('carries selected reply metadata through the attachment boundary', async ()
       selectedQuote,
     },
   });
-  const request = JSON.parse(sendAttachment.mock.calls[0]?.[0] ?? '{}');
+  const request: unknown = JSON.parse(sendAttachment.mock.calls[0]?.[0] ?? '{}');
   expect(request).toMatchObject({ in_reply_to: '$source', selected_quote: selectedQuote });
 });
