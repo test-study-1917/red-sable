@@ -1,5 +1,6 @@
 import type {
   CoreEvent,
+  PaginationDirection,
   SubscriptionId,
   TimelineFocusView,
   TimelineItemView,
@@ -144,6 +145,7 @@ export class RoomTimeline {
   private openingUnread: AbortController | null = null;
   private session = 0;
   private paginationGeneration = 0;
+  private pageWaiters: Partial<Record<PaginationDirection, () => void>> = {};
   private resumePromise: Promise<void> | null = null;
   constructor(
     private readonly core: CoreClient,
@@ -294,7 +296,7 @@ export class RoomTimeline {
 
   private async paginate(
     subscription: SubscriptionId,
-    direction: 'backward' | 'forward',
+    direction: PaginationDirection,
     count: number
   ): Promise<boolean> {
     const state = direction === 'backward' ? 'backwardPagination' : 'forwardPagination';
@@ -305,8 +307,12 @@ export class RoomTimeline {
       subscription === this.subscription &&
       generation === this.paginationGeneration;
     this[state] = 'loading';
+    const page = new Promise<void>((resolve) => {
+      this.pageWaiters[direction] = resolve;
+    });
     try {
       const response = await this.core.rpc.timeline.paginate({ subscription, direction, count });
+      if (response.added && current()) await withTimeout(page, RPC_TIMEOUT_MS);
       if (current()) {
         this.error = null;
         this.failedPagination = null;
@@ -320,11 +326,19 @@ export class RoomTimeline {
         this[state] = 'idle';
       }
       throw error;
+    } finally {
+      if (current()) this.pageWaiters[direction] = undefined;
     }
   }
 
   stop(): Promise<void> {
     return this.stopCurrent();
+  }
+
+  private releasePages(): void {
+    this.pageWaiters.backward?.();
+    this.pageWaiters.forward?.();
+    this.pageWaiters = {};
   }
 
   private clearContent(): void {
@@ -349,6 +363,7 @@ export class RoomTimeline {
     if (this.target && this.mode.kind === 'live' && this.hasSnapshot && !this.resumingLive)
       this.rememberLiveSnapshot(this.target.roomId, this.target.hiddenEvents);
     this.session += 1;
+    this.releasePages();
     this.keepLiveOnOpen();
     this.startPromise = null;
     if (!keepContent) this.clearContent();
@@ -381,7 +396,11 @@ export class RoomTimeline {
       unread && mode.kind === 'live' && landing === null ? new AbortController() : null;
     this.openingUnread = openingUnread;
     let awaitingSnapshot = true;
-    const pending: Extract<CoreEvent, { type: 'timeline_diff' }>[] = [];
+    const pending: Extract<CoreEvent, { type: 'timeline_diff' | 'timeline_pagination' }>[] = [];
+    const applyStatus = (event: Extract<CoreEvent, { type: 'timeline_pagination' }>) => {
+      if (this.mode.kind !== 'live' || this.pageWaiters.backward) return;
+      this.backwardPagination = event.loading ? 'loading' : event.reached_start ? 'end' : 'idle';
+    };
     const stopEvents = this.core.subscribeEvents((event) => {
       if (
         event.type !== 'timeline_diff' &&
@@ -390,7 +409,7 @@ export class RoomTimeline {
       )
         return;
       if (
-        event.type === 'timeline_diff' &&
+        event.type !== 'timeline_aggregations' &&
         session === this.session &&
         event.subscription !== this.subscription &&
         awaitingSnapshot
@@ -403,12 +422,17 @@ export class RoomTimeline {
         const before = this.items;
         const items = applyDiffs(before, event.diffs);
         this.items = items;
+        if (items.length > before.length) {
+          this.pageWaiters.backward?.();
+          if (items.at(-1)?.id !== before.at(-1)?.id) this.pageWaiters.forward?.();
+        }
         if (event.diffs.some((diff) => diff.op === 'clear' || diff.op === 'reset')) {
           const oldest = items.find((item) => item.event_id !== null)?.timestamp ?? Infinity;
           this.aggregations = this.aggregations.filter((item) => item.timestamp >= oldest);
         }
         if (before.length > 0 && items.length === 0) {
           this.paginationGeneration += 1;
+          this.releasePages();
           this.backwardPagination = 'idle';
           if (this.forwardPagination === 'loading') this.forwardPagination = 'idle';
         }
@@ -422,20 +446,20 @@ export class RoomTimeline {
         }
         if (event.items.length > 0) this.aggregations = next;
       }
-      if (event.type === 'timeline_pagination' && this.mode.kind === 'live') {
-        this.backwardPagination = event.loading ? 'loading' : event.reached_start ? 'end' : 'idle';
-      }
+      if (event.type === 'timeline_pagination') applyStatus(event);
     });
 
     const activate = (response: RpcResult<Rpc['timeline']['subscribe']>) => {
       awaitingSnapshot = false;
+      this.releasePages();
       this.subscription = response.subscription;
-      this.items = applyDiffs(
-        response.items,
-        pending
-          .filter((event) => event.subscription === response.subscription)
-          .flatMap((event) => event.diffs)
-      );
+      const diffs = [];
+      for (const event of pending) {
+        if (event.subscription !== response.subscription) continue;
+        if (event.type === 'timeline_pagination') applyStatus(event);
+        if (event.type === 'timeline_diff') diffs.push(...event.diffs);
+      }
+      this.items = applyDiffs(response.items, diffs);
       pending.length = 0;
       this.aggregations = response.aggregations;
       this.hasSnapshot = true;

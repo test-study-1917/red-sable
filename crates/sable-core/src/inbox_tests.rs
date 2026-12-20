@@ -896,8 +896,10 @@ async fn unread_backfill_resumes_after_five_empty_pages() {
         let mock = Mock::given(method("GET")).and(path_regex("/messages$"));
         let mock = if page == 0 {
             mock.and(query_param_is_missing("from"))
+                .and(query_param("limit", "50"))
         } else {
             mock.and(query_param("from", format!("p{page}")))
+                .and(query_param("limit", "100"))
         };
         let mut event = message(
             &format!("$p{page}"),
@@ -1054,6 +1056,7 @@ async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
         (Some("older"), None, "$missing", 100),
     ] {
         let mock = Mock::given(method("GET")).and(path_regex("/messages$"));
+        let mock = mock.and(query_param("limit", "50"));
         let mock = if let Some(from) = from {
             mock.and(query_param("from", from))
         } else {
