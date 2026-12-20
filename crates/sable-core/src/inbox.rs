@@ -1591,39 +1591,37 @@ impl SignedIn {
                 }
             }
         }
-        let mut rooms = Vec::new();
+        let mut room_states = Vec::new();
         let mut receipts = Vec::new();
         for (id, threads) in scopes {
             if let Some(room) = client
                 .get_room(id)
                 .filter(|room| room.state() == matrix_sdk::RoomState::Joined)
             {
-                receipts.extend(
-                    threads
-                        .into_iter()
-                        .map(|thread| ((id, thread), room.clone())),
-                );
-                rooms.push(room);
+                for thread in threads {
+                    let room = room.clone();
+                    let timestamps = &timestamps;
+                    receipts.push(async move {
+                        let receipt =
+                            Box::pin(self.focused_receipt(room, thread, timestamps)).await?;
+                        Ok::<_, RpcError>(((id, thread), receipt))
+                    });
+                }
+                room_states.push(async move {
+                    let state =
+                        Box::pin(self.core().with_open_stores(async || {
+                            (is_dm(&room).await, notified(&room).await)
+                        }))
+                        .await;
+                    (id, state)
+                });
             }
         }
-        let mut states = stream::iter(&rooms)
-            .map(|room| async move {
-                let state = self
-                    .core()
-                    .with_open_stores(async || (is_dm(room).await, notified(room).await))
-                    .await;
-                (room.room_id(), state)
-            })
+        let mut states = stream::iter(room_states)
             .buffer_unordered(8)
             .collect::<HashMap<_, _>>()
             .await;
         let resolved = stream::iter(receipts)
-            .map(|(key, room)| {
-                let timestamps = &timestamps;
-                async move {
-                    Ok::<_, RpcError>((key, self.focused_receipt(room, key.1, timestamps).await?))
-                }
-            })
             .buffer_unordered(8)
             .try_collect::<Vec<_>>()
             .await?;
@@ -1641,7 +1639,7 @@ impl SignedIn {
             if entry.is_silent_reaction() {
                 continue;
             }
-            let Some((direct, remaining)) = states.get_mut::<RoomId>(&entry.room_id) else {
+            let Some((direct, remaining)) = states.get_mut(&entry.room_id) else {
                 continue;
             };
             let direct = *direct;

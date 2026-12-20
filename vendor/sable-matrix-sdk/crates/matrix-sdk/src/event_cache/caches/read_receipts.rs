@@ -128,7 +128,7 @@ use tracing::{debug, instrument, trace, warn};
 
 use super::{
     super::back_pagination_queue::{
-        BATCH_SIZE, BackPaginationQueue, BackPaginationRequest, Priority,
+        BATCH_SIZE, BackPaginationLimit, BackPaginationQueue, BackPaginationRequest, Priority,
     },
     event_linked_chunk::EventLinkedChunk,
 };
@@ -153,7 +153,9 @@ fn paginate_for_read_receipt(
         priority: Priority::Normal,
         stop: Box::new(stop_on_event_ids(targets)),
         batch_size: BATCH_SIZE,
-        max_batches: Some(READ_RECEIPT_MAX_BATCHES),
+        // A receipt target that never surfaces mustn't reload the whole stored
+        // history in memory.
+        limit: BackPaginationLimit::StoreAndNetwork(READ_RECEIPT_MAX_BATCHES),
     };
 
     match queue.enqueue(request) {
@@ -634,6 +636,8 @@ pub(crate) async fn compute_unread_counts<T>(
                 .revents()
                 .filter_map(|(_pos, event)| event_filter.filter(event).then_some(event)),
         );
+        read_receipts.has_incomplete_unread_count =
+            has_incomplete_unread_count(linked_chunk, read_receipts);
 
         debug!(?read_receipts, "after finding a better receipt");
         return;
@@ -667,8 +671,35 @@ pub(crate) async fn compute_unread_counts<T>(
     {
         read_receipts.process_event(event, user_id);
     }
+    read_receipts.has_incomplete_unread_count =
+        has_incomplete_unread_count(linked_chunk, read_receipts);
 
     debug!(?read_receipts, "no better receipt");
+}
+
+/// Whether events between the latest receipt and the most recent event may be
+/// missing from `linked_chunk`, so the counts are a lower bound.
+fn has_incomplete_unread_count(
+    linked_chunk: &EventLinkedChunk,
+    read_receipts: &ReadReceipts,
+) -> bool {
+    let receipt_position = read_receipts.latest_active.as_ref().and_then(|receipt| {
+        linked_chunk.events().find_map(|(position, event)| {
+            (event.event_id() == Some(&*receipt.event_id)).then_some(position)
+        })
+    });
+
+    match receipt_position {
+        Some(position) => linked_chunk
+            .rchunks()
+            .take_while(|chunk| chunk.identifier() != position.chunk_identifier())
+            .any(|chunk| chunk.is_gap()),
+        None => {
+            !read_receipts.pending.is_empty()
+                || linked_chunk.chunks().any(|chunk| chunk.is_gap())
+                || linked_chunk.chunks().next().is_none_or(|chunk| !chunk.is_definitive_head())
+        }
+    }
 }
 
 /// Is the event worth marking a timeline as unread?
@@ -806,27 +837,62 @@ impl<'a> Extend<ReadReceiptTuple<'a>> for MaybeReceiptEventContent {
 mod tests {
     use std::{num::NonZeroUsize, ops::Not as _};
 
-    use matrix_sdk_base::{read_receipts::ReadReceipts, store::MemoryStore};
+    use matrix_sdk_base::{
+        event_cache::Gap,
+        read_receipts::{LatestReadReceipt, ReadReceipts},
+        store::MemoryStore,
+    };
     use matrix_sdk_common::{deserialized_responses::TimelineEvent, ring_buffer::RingBuffer};
-    use matrix_sdk_test::{User, event_factory::EventFactory};
+    use matrix_sdk_test::{TestRoom, User, event_factory::EventFactory};
     use ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, RoomId, UserId, event_id,
+        EventId, MilliSecondsSinceUnixEpoch, event_id,
         events::{
             receipt::{Receipt, ReceiptThread, ReceiptType},
             room::{member::MembershipState, message::MessageType},
         },
         owned_event_id,
         push::{Action, HighlightTweakValue, Tweak},
-        room_id, user_id,
     };
 
     use super::{
         EventFilter, MaybeReceiptEventContent, ReadReceiptsExt as _, RoomReadReceiptEventFilter,
-        marks_as_unread, select_best_receipt, stop_on_event_ids,
+        has_incomplete_unread_count, marks_as_unread, select_best_receipt, stop_on_event_ids,
     };
     use crate::event_cache::caches::{
         event_linked_chunk::EventLinkedChunk, pagination::BackPaginationOutcome,
     };
+
+    #[test]
+    fn test_unread_count_incomplete_with_gap_after_receipt() {
+        let f = EventFactory::new().room(TestRoom::Default).sender(User::Alice);
+        let mut linked_chunk = EventLinkedChunk::new();
+        linked_chunk.push_events(vec![f.text_msg("read").event_id(event_id!("$1")).into_event()]);
+        linked_chunk.push_gap(Gap { token: "gap".to_owned() });
+        linked_chunk.push_events(vec![f.text_msg("new").event_id(event_id!("$2")).into_event()]);
+
+        let mut receipts = ReadReceipts {
+            latest_active: Some(LatestReadReceipt { event_id: owned_event_id!("$1") }),
+            ..Default::default()
+        };
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts));
+
+        receipts.latest_active = Some(LatestReadReceipt { event_id: owned_event_id!("$2") });
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts).not());
+    }
+
+    #[test]
+    fn test_unread_count_incomplete_without_loaded_receipt() {
+        let f = EventFactory::new().room(TestRoom::Default).sender(User::Alice);
+        let mut linked_chunk = EventLinkedChunk::new();
+        linked_chunk.push_gap(Gap { token: "history".to_owned() });
+        linked_chunk.push_events(vec![f.text_msg("new").event_id(event_id!("$2")).into_event()]);
+
+        let receipts = ReadReceipts {
+            latest_active: Some(LatestReadReceipt { event_id: owned_event_id!("$1") }),
+            ..Default::default()
+        };
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts));
+    }
 
     /// `stop_on_event_ids` breaks as soon as one of its target ids is loaded;
     /// with no targets it never breaks (falls back to the batch cap).
@@ -836,14 +902,14 @@ mod tests {
 
         use matrix_sdk_test::User;
 
-        let room = room_id!("!omelette:fromage.fr");
-        let f = EventFactory::new().room(room).sender(User::Bob);
+        let f = EventFactory::new().default_room().sender(User::Bob);
         let outcome = BackPaginationOutcome {
             reached_start: false,
             events: vec![
                 f.text_msg("a").event_id(event_id!("$1")).into_event(),
                 f.text_msg("b").event_id(event_id!("$2")).into_event(),
             ],
+            from_network: false,
         };
 
         // A target present in the batch → stop.
@@ -856,24 +922,24 @@ mod tests {
 
     #[test]
     fn test_room_message_marks_as_unread() {
-        let user_id = user_id!("@alice:example.org");
-        let other_user_id = user_id!("@bob:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         let f = EventFactory::new();
 
         // A message from somebody else marks the room as unread...
         let ev = f.text_msg("A").event_id(event_id!("$ida")).sender(other_user_id).into_raw_sync();
-        assert!(marks_as_unread(&ev, user_id));
+        assert!(marks_as_unread(&ev, user_id.into()));
 
         // ... but a message from ourselves doesn't.
         let ev = f.text_msg("A").event_id(event_id!("$ida")).sender(user_id).into_raw_sync();
-        assert!(marks_as_unread(&ev, user_id).not());
+        assert!(marks_as_unread(&ev, user_id.into()).not());
     }
 
     #[test]
     fn test_room_edit_does_not_mark_as_unread() {
-        let user_id = user_id!("@alice:example.org");
-        let other_user_id = user_id!("@bob:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         // An edit to a message from somebody else doesn't mark the room as
         // unread.
@@ -887,13 +953,13 @@ mod tests {
             .sender(other_user_id)
             .into_raw_sync();
 
-        assert!(marks_as_unread(&ev, user_id).not());
+        assert!(marks_as_unread(&ev, user_id.into()).not());
     }
 
     #[test]
     fn test_redaction_does_not_mark_room_as_unread() {
-        let user_id = user_id!("@alice:example.org");
-        let other_user_id = user_id!("@bob:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         // A redact of a message from somebody else doesn't mark the room as
         // unread.
@@ -903,13 +969,13 @@ mod tests {
             .event_id(event_id!("$151957878228ssqrJ:localhost"))
             .into_raw_sync();
 
-        assert!(marks_as_unread(&ev, user_id).not());
+        assert!(marks_as_unread(&ev, user_id.into()).not());
     }
 
     #[test]
     fn test_reaction_does_not_mark_room_as_unread() {
-        let user_id = user_id!("@alice:example.org");
-        let other_user_id = user_id!("@bob:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         // A reaction from somebody else to a message doesn't mark the room as
         // unread.
@@ -919,12 +985,12 @@ mod tests {
             .event_id(event_id!("$15275047031IXQRi:localhost"))
             .into_raw_sync();
 
-        assert!(marks_as_unread(&ev, user_id).not());
+        assert!(marks_as_unread(&ev, user_id.into()).not());
     }
 
     #[test]
     fn test_state_event_does_not_mark_as_unread() {
-        let user_id = user_id!("@alice:example.org");
+        let user_id = User::Alice;
         let event_id = event_id!("$1");
 
         let ev = EventFactory::new()
@@ -933,18 +999,18 @@ mod tests {
             .display_name("Alice")
             .event_id(event_id)
             .into_raw_sync();
-        assert!(marks_as_unread(&ev, user_id).not());
+        assert!(marks_as_unread(&ev, user_id.into()).not());
 
-        let other_user_id = user_id!("@bob:example.org");
-        assert!(marks_as_unread(&ev, other_user_id).not());
+        let other_user_id = User::Bob;
+        assert!(marks_as_unread(&ev, other_user_id.into()).not());
     }
 
     #[test]
     fn test_redacted_event_does_not_count_as_notification() {
         use ruma::events::room::message::RedactedRoomMessageEventContent;
 
-        let user_id = user_id!("@alice:example.org");
-        let other_user_id = user_id!("@bob:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         // An event that notified when it arrived (e.g. because it was
         // undecryptable) and was redacted since: it keeps its push actions.
@@ -955,14 +1021,14 @@ mod tests {
         event.set_push_actions(vec![Action::Notify]);
 
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 0);
         assert_eq!(receipts.num_notifications, 0, "redacted event counted as a notification");
     }
 
     #[test]
     fn test_count_unread_and_mentions() {
-        fn make_event(user_id: &UserId, push_actions: Vec<Action>) -> TimelineEvent {
+        fn make_event(user_id: User, push_actions: Vec<Action>) -> TimelineEvent {
             let mut ev = EventFactory::new()
                 .text_msg("A")
                 .sender(user_id)
@@ -972,59 +1038,60 @@ mod tests {
             ev
         }
 
-        let user_id = user_id!("@alice:example.org");
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
 
         // An interesting event from oneself doesn't count as a new unread
         // message.
         let event = make_event(user_id, Vec::new());
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 0);
         assert_eq!(receipts.num_mentions, 0);
         assert_eq!(receipts.num_notifications, 0);
 
         // An interesting event from someone else does count as a new unread
         // message.
-        let event = make_event(user_id!("@bob:example.org"), Vec::new());
+        let event = make_event(other_user_id, Vec::new());
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 1);
         assert_eq!(receipts.num_mentions, 0);
         assert_eq!(receipts.num_notifications, 0);
 
         // Push actions computed beforehand are respected.
-        let event = make_event(user_id!("@bob:example.org"), vec![Action::Notify]);
+        let event = make_event(other_user_id, vec![Action::Notify]);
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 1);
         assert_eq!(receipts.num_mentions, 0);
         assert_eq!(receipts.num_notifications, 1);
 
         let event = make_event(
-            user_id!("@bob:example.org"),
+            other_user_id,
             vec![Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes))],
         );
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 1);
         assert_eq!(receipts.num_mentions, 1);
         assert_eq!(receipts.num_notifications, 0);
 
         let event = make_event(
-            user_id!("@bob:example.org"),
+            other_user_id,
             vec![Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)), Action::Notify],
         );
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 1);
         assert_eq!(receipts.num_mentions, 1);
         assert_eq!(receipts.num_notifications, 1);
 
         // Technically this `push_actions` set would be a bug somewhere else,
         // but let's make sure to resist against it.
-        let event = make_event(user_id!("@bob:example.org"), vec![Action::Notify, Action::Notify]);
+        let event = make_event(other_user_id, vec![Action::Notify, Action::Notify]);
         let mut receipts = ReadReceipts::default();
-        receipts.process_event(&event, user_id);
+        receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 1);
         assert_eq!(receipts.num_mentions, 0);
         assert_eq!(receipts.num_notifications, 1);
@@ -1033,12 +1100,12 @@ mod tests {
     #[test]
     fn test_find_and_process_events() {
         let ev0 = event_id!("$0");
-        let user_id = user_id!("@alice:example.org");
+        let user_id = User::Alice;
 
         // When provided with no events, we report not finding the event to
         // which the receipt relates.
         let mut receipts = ReadReceipts::default();
-        assert!(receipts.find_and_process_events(ev0, user_id, [].iter().rev()).not());
+        assert!(receipts.find_and_process_events(ev0, user_id.into(), [].iter().rev()).not());
         assert_eq!(receipts.num_unread, 0);
         assert_eq!(receipts.num_notifications, 0);
         assert_eq!(receipts.num_mentions, 0);
@@ -1046,11 +1113,7 @@ mod tests {
         // When provided with one event, that's not the receipt event, we don't
         // count it.
         fn make_event(event_id: &EventId) -> TimelineEvent {
-            EventFactory::new()
-                .text_msg("A")
-                .sender(user_id!("@bob:example.org"))
-                .event_id(event_id)
-                .into()
+            EventFactory::new().text_msg("A").sender(User::Bob).event_id(event_id).into()
         }
 
         let mut receipts = ReadReceipts {
@@ -1061,7 +1124,11 @@ mod tests {
         };
         assert!(
             receipts
-                .find_and_process_events(ev0, user_id, [make_event(event_id!("$1"))].iter().rev())
+                .find_and_process_events(
+                    ev0,
+                    user_id.into(),
+                    [make_event(event_id!("$1"))].iter().rev()
+                )
                 .not()
         );
         assert_eq!(receipts.num_unread, 42);
@@ -1077,7 +1144,11 @@ mod tests {
             num_mentions: 37,
             ..Default::default()
         };
-        assert!(receipts.find_and_process_events(ev0, user_id, [make_event(ev0)].iter().rev()));
+        assert!(receipts.find_and_process_events(
+            ev0,
+            user_id.into(),
+            [make_event(ev0)].iter().rev()
+        ));
         assert_eq!(receipts.num_unread, 0);
         assert_eq!(receipts.num_notifications, 0);
         assert_eq!(receipts.num_mentions, 0);
@@ -1094,7 +1165,7 @@ mod tests {
             receipts
                 .find_and_process_events(
                     ev0,
-                    user_id,
+                    user_id.into(),
                     [
                         make_event(event_id!("$1")),
                         make_event(event_id!("$2")),
@@ -1120,7 +1191,7 @@ mod tests {
         assert!(
             receipts.find_and_process_events(
                 ev0,
-                user_id,
+                user_id.into(),
                 [
                     make_event(event_id!("$1")),
                     make_event(ev0),
@@ -1146,7 +1217,7 @@ mod tests {
         assert!(
             receipts.find_and_process_events(
                 ev0,
-                user_id,
+                user_id.into(),
                 [
                     make_event(ev0),
                     make_event(event_id!("$1")),
@@ -1166,8 +1237,8 @@ mod tests {
     #[test]
     fn test_compute_unread_counts_with_threading_enabled() {
         fn make_in_thread_event(
-            user_id: &UserId,
-            room_id: &RoomId,
+            user_id: User,
+            room_id: TestRoom,
             thread_root: &EventId,
         ) -> TimelineEvent {
             EventFactory::new()
@@ -1182,12 +1253,12 @@ mod tests {
         let mut receipts = ReadReceipts::default();
 
         let state_store = MemoryStore::new();
-        let room_id = room_id!("!r");
-        let own_alice = user_id!("@alice:example.org");
-        let bob = user_id!("@bob:example.org");
+        let room_id = TestRoom::Default;
+        let own_alice = User::Alice;
+        let bob = User::Bob;
 
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: true,
             state_store: &state_store,
         };
@@ -1203,7 +1274,7 @@ mod tests {
         .into_iter()
         .filter(|event| event_filter.filter(event))
         {
-            receipts.process_event(&event, own_alice);
+            receipts.process_event(&event, own_alice.into());
         }
 
         assert_eq!(receipts.num_unread, 0);
@@ -1220,7 +1291,7 @@ mod tests {
         .into_iter()
         .filter(|event| event_filter.filter(event))
         {
-            receipts.process_event(&event, own_alice);
+            receipts.process_event(&event, own_alice.into());
         }
 
         assert_eq!(receipts.num_unread, 1);
@@ -1230,7 +1301,7 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_noop() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
 
         // Create a non-empty linked chunk, with no messages sent by the current
@@ -1243,10 +1314,10 @@ mod tests {
         ]);
 
         let state_store = MemoryStore::new();
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
@@ -1260,7 +1331,7 @@ mod tests {
 
         // Then there's no best receipt.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1274,9 +1345,9 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_implicit() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // Create a non-empty linked chunk, with one message sent by the current
         // user, which will act as an implicit read receipt.
@@ -1296,14 +1367,14 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
 
         // Then there's a new best receipt, which is the implicit one.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1317,7 +1388,7 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_active_receipt() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
 
         // Create a non-empty linked chunk, with no messages sent by the current
@@ -1329,7 +1400,7 @@ mod tests {
             f.text_msg("Event 3").event_id(event_id!("$3")).into_event(),
         ]);
 
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // When there are no pending receipts,
         let mut pending_receipts = RingBuffer::new(NonZeroUsize::new(16).unwrap());
@@ -1340,14 +1411,14 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
 
         // Then the best receipt is still $2.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1361,9 +1432,9 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_new_receipt_event() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // Create a non-empty linked chunk, with no messages sent by the current
         // user.
@@ -1389,7 +1460,7 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
@@ -1397,7 +1468,7 @@ mod tests {
         // Then there's a new best receipt, which is the explicit one from the
         // event
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1411,9 +1482,9 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_stashes_pending_receipts() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // Create a non-empty linked chunk, with no messages sent by the current
         // user.
@@ -1439,14 +1510,14 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
 
         // Then there's no new best receipts.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1462,9 +1533,9 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_matched_pending_receipt() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // Create a non-empty linked chunk, with no messages sent by the current
         // user.
@@ -1487,7 +1558,7 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
@@ -1495,7 +1566,7 @@ mod tests {
         // Then there's a new best receipt, which is the matched pending
         // receipt.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1509,9 +1580,9 @@ mod tests {
 
     #[test]
     fn test_select_best_receipt_mixed() {
-        let room_id = room_id!("!roomid:example.org");
+        let room_id = TestRoom::Default;
         let f = EventFactory::new().room(room_id).sender(User::Alice);
-        let own_user_id = user_id!("@not_alice:example.org");
+        let own_user_id = User::Default;
 
         // Create a non-empty linked chunk, with one message sent by the current
         // user, which will act as an implicit read receipt.
@@ -1542,7 +1613,7 @@ mod tests {
 
         let state_store = MemoryStore::new();
         let event_filter = RoomReadReceiptEventFilter {
-            room_id,
+            room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
         };
@@ -1550,7 +1621,7 @@ mod tests {
         // Then there's a new best receipt, which is the most advanced in the
         // linked chunk: $4.
         let receipt = select_best_receipt(
-            own_user_id,
+            own_user_id.into(),
             &linked_chunk,
             &event_filter,
             &mut pending_receipts,
@@ -1579,7 +1650,7 @@ mod tests {
             &event_id!("$ev").to_owned(),
             (
                 &ReceiptType::Read,
-                (user_id!("@ali:ce"), &Receipt::new(MilliSecondsSinceUnixEpoch::now())),
+                (User::Alice.into(), &Receipt::new(MilliSecondsSinceUnixEpoch::now())),
             ),
         )]
         .into_iter()
