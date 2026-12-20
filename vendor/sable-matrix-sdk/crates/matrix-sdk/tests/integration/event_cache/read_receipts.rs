@@ -35,15 +35,15 @@ use matrix_sdk::{
     test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate},
 };
 use matrix_sdk_base::event_cache::store::{EventCacheStore, MemoryStore};
-use matrix_sdk_test::{JoinedRoomBuilder, User, async_test, event_factory::EventFactory};
+use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, User, async_test, event_factory::EventFactory};
 use ruma::{
+    api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType,
     event_id,
     events::{
         Mentions,
         receipt::{ReceiptThread, ReceiptType},
         room::{member::MembershipState, message::RedactedRoomMessageEventContent},
     },
-    room_id,
 };
 
 /// Test that the unread count increases when new messages arrive and no read
@@ -53,12 +53,12 @@ async fn test_unread_count_new_message_no_receipt() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -85,12 +85,12 @@ async fn test_unread_count_new_message_with_known_receipt() {
     let client = server.client_builder().build().await;
 
     let own_user_id = client.user_id().unwrap();
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -128,13 +128,13 @@ async fn test_unread_count_implicit_receipt_own_message() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
     let own_user_id = client.user_id().unwrap();
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -166,13 +166,13 @@ async fn test_unread_count_receipt_only_no_new_message() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
     let own_user_id = client.user_id().unwrap();
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -216,13 +216,13 @@ async fn test_unread_count_pending_receipt() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
     let own_user_id = client.user_id().unwrap();
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -286,12 +286,12 @@ async fn test_unread_count_accumulates_across_syncs() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -331,12 +331,12 @@ async fn test_state_event_does_not_increment_unread() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -363,12 +363,12 @@ async fn test_reaction_does_not_increment_unread() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -394,12 +394,12 @@ async fn test_redaction_does_not_increment_unread() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -429,12 +429,12 @@ async fn test_gappy_sync_keeps_then_next_sync_resets_unread_count() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -496,12 +496,12 @@ async fn test_mentions_increments_unread_mentions() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -540,13 +540,13 @@ async fn test_compute_unread_counts_considers_active_receipt() {
     let client = server.client_builder().build().await;
     let own_user_id = client.user_id().unwrap();
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
 
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -614,13 +614,13 @@ async fn test_select_best_receipt_considers_thread_config() {
         .await;
     let own_user_id = client.user_id().unwrap();
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
 
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -657,13 +657,13 @@ async fn test_unread_counts_updated_after_duplicate_only_sync_response() {
     let client = server.client_builder().build().await;
     let own_user_id = client.user_id().unwrap();
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
 
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -724,13 +724,13 @@ async fn test_compute_unread_counts_triggers_backpaginations() {
         .await;
     let own_user_id = client.user_id().unwrap();
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     let room = server.sync_joined_room(&client, room_id).await;
 
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -795,7 +795,7 @@ async fn test_read_receipt_from_store_used_as_latest_active() {
     let event_cache_store = MemoryStore::new();
     let server = MatrixMockServer::new().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     // Important test note: the read receipt must be in the state store _before_
@@ -850,9 +850,9 @@ async fn test_read_receipt_from_store_used_as_latest_active() {
         .build()
         .await;
 
-    let room = client.get_room(room_id).unwrap();
+    let room = client.get_room(room_id.into()).unwrap();
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -880,7 +880,7 @@ async fn test_all_read_receipts_from_store_used_as_latest_active() {
     let event_cache_store = MemoryStore::new();
     let server = MatrixMockServer::new().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     // Important test note: the read receipt must be in the state store _before_
@@ -941,9 +941,9 @@ async fn test_all_read_receipts_from_store_used_as_latest_active() {
         .build()
         .await;
 
-    let room = client.get_room(room_id).unwrap();
+    let room = client.get_room(room_id.into()).unwrap();
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
     assert!(room_cache_updates.is_empty());
 
@@ -968,7 +968,7 @@ async fn test_all_read_receipts_from_store_used_as_latest_active() {
 /// network.
 #[async_test]
 async fn test_compute_unread_counts_after_backfill_from_disk() {
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
     // Set up the event cache store with two item chunks, and no gap: only the
@@ -977,7 +977,7 @@ async fn test_compute_unread_counts_after_backfill_from_disk() {
     let event_cache_store = MemoryStore::new();
     event_cache_store
         .handle_linked_chunk_updates(
-            LinkedChunkId::Room(room_id),
+            LinkedChunkId::Room(room_id.into()),
             vec![
                 Update::NewItemsChunk { previous: None, new: ChunkIdentifier::new(0), next: None },
                 Update::PushItems {
@@ -1022,7 +1022,7 @@ async fn test_compute_unread_counts_after_backfill_from_disk() {
 
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
-        client.event_cache().unwrap().room(room_id).await.unwrap();
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     let (initial_events, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
 
     // Only the last chunk is loaded: $4 and $5. $1, $2 and $3 are in the store.
@@ -1059,7 +1059,7 @@ async fn test_refresh_unread_counts_uses_stored_receipts() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
-    let room_id = room_id!("!omelette:fromage.fr");
+    let room_id = ruma::room_id!("!omelette:fromage.fr");
     let f = EventFactory::new().room(room_id).sender(User::Bob);
     let own_user_id = client.user_id().unwrap();
 
@@ -1109,4 +1109,90 @@ async fn test_refresh_unread_counts_uses_stored_receipts() {
     room_event_cache.refresh_unread_counts().await.unwrap();
 
     assert_eq!(room.num_unread_messages(), 0);
+}
+
+#[async_test]
+async fn test_sent_receipt_updates_unread_count() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("ev1").event_id(event_id!("$1")))
+                .add_timeline_event(f.text_msg("ev2").event_id(event_id!("$2")))
+                .add_timeline_event(f.text_msg("ev3").event_id(event_id!("$3"))),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+    assert_eq!(room.num_unread_messages(), 3);
+
+    server.mock_send_receipt(CreateReceiptType::Read).ok().mount().await;
+    room.send_single_receipt(
+        CreateReceiptType::Read,
+        ReceiptThread::Unthreaded,
+        event_id!("$2").to_owned(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(room.num_unread_messages(), 1);
+}
+
+#[async_test]
+async fn test_sent_unthreaded_receipt_on_thread_reply_counts_from_main_timeline() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder.with_threading_support(ThreadingSupport::Enabled { with_subscriptions: false })
+        })
+        .build()
+        .await;
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+    let thread_root = event_id!("$1");
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("root").event_id(thread_root))
+                .add_timeline_event(f.text_msg("main").event_id(event_id!("$2")))
+                .add_timeline_event(
+                    f.text_msg("reply")
+                        .in_thread(thread_root, thread_root)
+                        .event_id(event_id!("$3")),
+                )
+                .add_timeline_event(f.text_msg("latest").event_id(event_id!("$4"))),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+    assert_eq!(room.num_unread_messages(), 3);
+
+    server.mock_send_receipt(CreateReceiptType::Read).ok().mount().await;
+    room.send_single_receipt(
+        CreateReceiptType::Read,
+        ReceiptThread::Unthreaded,
+        event_id!("$3").to_owned(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(room.num_unread_messages(), 1);
 }
