@@ -5,7 +5,7 @@ mod invites;
 mod keys;
 mod membership;
 mod notify;
-pub(crate) use invite_service::validate_invite;
+pub(crate) use invite_service::{IncomingCalls, validate_invite};
 
 pub(crate) struct ValidatedInvite {
     pub(crate) ring: bool,
@@ -1568,9 +1568,8 @@ impl SignedIn {
         runtime::join(self, room_id, livekit_service_url, mode, intent).await
     }
 
-    pub(crate) fn watch_incoming_calls(&self, generation: u64) {
-        let client = self.client();
-        invite_service::watch(self, client, generation);
+    pub(crate) fn watch_incoming_calls(&self, generation: u64) -> IncomingCalls {
+        invite_service::watch(self, self.client(), generation)
     }
 }
 
