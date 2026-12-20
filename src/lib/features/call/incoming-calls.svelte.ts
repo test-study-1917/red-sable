@@ -7,6 +7,8 @@ import {
   reportIncomingSystemCall,
   systemCallKey,
 } from '#lib/platform/calls.js';
+import { appName } from '#lib/deployment/brand.js';
+import { streamerMode } from '#lib/privacy/streamer-mode.svelte.js';
 import { isAndroid } from '#lib/platform/os.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { type NotificationSound } from '../notifications/sound';
@@ -189,7 +191,9 @@ export class IncomingCalls {
     const taken = await reportIncomingSystemCall({
       callId: call.notificationEventId,
       uuid,
-      callerName: call.senderName ?? call.roomName ?? call.sender,
+      callerName: streamerMode.active
+        ? appName()
+        : (call.senderName ?? call.roomName ?? call.sender),
       hasVideo: call.hasVideo,
       roomId: call.roomId,
     });
@@ -226,6 +230,7 @@ export class IncomingCalls {
       // Web Audio bypasses Android's ringer mode.
       !isAndroid() &&
       preferences.incomingCallSound &&
+      !streamerMode.mutesSounds &&
       this.calls.some(
         (call) =>
           (call.ring || preferences.ringForGroupCalls) &&

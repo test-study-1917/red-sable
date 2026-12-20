@@ -1230,6 +1230,15 @@
           "type": "boolean",
           "default": false
         },
+        "confirmExternalLinks": {
+          "title": "Ask before opening links",
+          "type": "boolean",
+          "default": false
+        },
+        "trustedLinkDomains": {
+          "type": "string",
+          "default": ""
+        },
         "imageMetadata": {
           "title": "Image metadata",
           "enum": [
@@ -1323,6 +1332,34 @@
         },
         "sendPresence": {
           "title": "Online status",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerMode": {
+          "title": "Turn on manually",
+          "type": "boolean",
+          "default": false
+        },
+        "streamerModeAuto": {
+          "title": "Turn on automatically",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerHidePersonalInfo": {
+          "title": "Hide personal information",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerNotifications": {
+          "title": "Notifications",
+          "enum": [
+            "hide",
+            "suppress"
+          ],
+          "default": "hide"
+        },
+        "streamerMuteSounds": {
+          "title": "Mute notification sounds",
           "type": "boolean",
           "default": true
         },
@@ -2960,6 +2997,15 @@
           "type": "boolean",
           "default": false
         },
+        "confirmExternalLinks": {
+          "title": "Ask before opening links",
+          "type": "boolean",
+          "default": false
+        },
+        "trustedLinkDomains": {
+          "type": "string",
+          "default": ""
+        },
         "imageMetadata": {
           "title": "Image metadata",
           "enum": [
@@ -3053,6 +3099,34 @@
         },
         "sendPresence": {
           "title": "Online status",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerMode": {
+          "title": "Turn on manually",
+          "type": "boolean",
+          "default": false
+        },
+        "streamerModeAuto": {
+          "title": "Turn on automatically",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerHidePersonalInfo": {
+          "title": "Hide personal information",
+          "type": "boolean",
+          "default": true
+        },
+        "streamerNotifications": {
+          "title": "Notifications",
+          "enum": [
+            "hide",
+            "suppress"
+          ],
+          "default": "hide"
+        },
+        "streamerMuteSounds": {
+          "title": "Mute notification sounds",
           "type": "boolean",
           "default": true
         },

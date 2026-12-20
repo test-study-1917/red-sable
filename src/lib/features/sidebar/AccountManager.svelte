@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import PageTitle from '#lib/ui/primitives/PageTitle.svelte';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
@@ -70,7 +71,7 @@
   let profile = $state.raw<ProfileView | null>(null);
   let activeAccountId = $derived(core.session?.account_id);
   let activeUserId = $derived(core.session?.user_id ?? '');
-  let displayName = $derived(profile?.display_name ?? activeUserId);
+  let displayName = $derived(profile?.display_name ?? redact(activeUserId));
   let userStatus = $derived(resolveUserStatus(profile, presenceStore.get(activeUserId)));
   let profileColor = $derived(profile?.hero_color ?? 'var(--primary-container)');
   let presence = $derived(ownPresence());
@@ -289,7 +290,7 @@
             class="account-select"
             aria-pressed={active}
             aria-busy={switchingAccountId === account.account_id}
-            aria-label={`${i18n.t(active ? 'nav.activeAccount' : account.needs_reauth ? 'nav.accountSignInAgain' : 'nav.switchAccount')}: ${identity.displayName}, ${account.user_id}`}
+            aria-label={`${i18n.t(active ? 'nav.activeAccount' : account.needs_reauth ? 'nav.accountSignInAgain' : 'nav.switchAccount')}: ${identity.displayName}, ${redact(account.user_id)}`}
             disabled={active || switchingAccountId !== null}
             onclick={() =>
               void (account.needs_reauth
@@ -304,7 +305,7 @@
             />
             <span class="account-copy">
               <span class="account-name">{identity.displayName}</span>
-              <span class="account-id">{account.user_id}</span>
+              <span class="account-id">{redact(account.user_id)}</span>
               {#if active}
                 <StatusBadge variant="success" label={i18n.t('nav.activeAccount')} />
               {:else}
@@ -328,14 +329,14 @@
             {#if active}<CheckCircleIcon aria-hidden="true" />{/if}
           </Button>
           {#if !active}
-            <ActionMenu label={`${i18n.t('common.moreOptions')}: ${account.user_id}`}>
+            <ActionMenu label={`${i18n.t('common.moreOptions')}: ${redact(account.user_id)}`}>
               {#snippet trigger({ props })}
                 <IconButton
                   {...props}
                   variant="ghost"
                   size="large"
                   class="selection-open"
-                  label={`${i18n.t('common.moreOptions')}: ${account.user_id}`}
+                  label={`${i18n.t('common.moreOptions')}: ${redact(account.user_id)}`}
                 >
                   <DotsThreeVerticalIcon />
                 </IconButton>
@@ -431,7 +432,7 @@
     {#if accountToRemove}
       <p class="remove-account-identity">
         <strong>{accountProfiles.identity(accountToRemove.user_id).displayName}</strong>
-        <span>{accountToRemove.user_id}</span>
+        <span>{redact(accountToRemove.user_id)}</span>
       </p>
     {/if}
     <p>{i18n.t('nav.removeAccountDescription')}</p>

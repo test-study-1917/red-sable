@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { i18n } from '#lib/i18n.js';
   import ResponsiveInfoDialog from '#lib/ui/primitives/ResponsiveInfoDialog.svelte';
   import type { SharedByView } from '#src/generated/protocol';
@@ -11,7 +12,7 @@
   const { sharedBy }: Props = $props();
 
   let detailsOpen = $state(false);
-  let name = $derived(sharedBy.name ?? sharedBy.user_id);
+  let name = $derived(sharedBy.name ?? redact(sharedBy.user_id));
 </script>
 
 <button

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { roomPermissionsFor } from '#lib/rooms/room-permissions.svelte.js';
   import { onDestroy, untrack } from 'svelte';
 
@@ -253,7 +254,7 @@
       <div class="profile-hero" aria-label={i18n.t('settings.profilePreview')}>
         <ProfileCard
           {userId}
-          displayName={draft.name.trim() || profile.display_name || userId}
+          displayName={draft.name.trim() || profile.display_name || redact(userId)}
           avatarUrl={shownAvatar}
           bannerUrl={profile.banner_url}
           color={profile.hero_color || senderColor(userId)}
@@ -271,7 +272,7 @@
                 id="space-display-name"
                 class="inline-edit hero-name"
                 bind:value={draft.name}
-                placeholder={profile.display_name ?? userId}
+                placeholder={profile.display_name ?? redact(userId)}
                 disabled={loading}
                 maxlength={MAX_DISPLAY_NAME_LENGTH}
               />

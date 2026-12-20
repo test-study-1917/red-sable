@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import type { ReplyView } from '#src/generated/protocol';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 
@@ -139,6 +140,10 @@
     onSenderProfile,
     onMentionUser,
   }));
+  const senderName = $derived(sender.name === item.sender ? redact(sender.name) : sender.name);
+  const accountName = $derived(
+    sender.accountName === item.sender ? redact(sender.accountName) : sender.accountName
+  );
   let replyPreviewHeight = $state(0);
   let replyTarget = $derived(
     item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? fetchedReply) : null
@@ -267,7 +272,7 @@
   <TimelineSenderAvatar
     src={sender.avatar}
     id={sender.tint ? null : item.sender}
-    name={sender.name}
+    name={senderName}
     {size}
     onOpenProfile={item.sender && onSenderProfile ? sender.openProfile : undefined}
   />
@@ -395,7 +400,7 @@
         aria-checked={row.multiSelected}
         aria-label={i18n.t(
           row.multiSelected ? 'timeline.deselectMessageFrom' : 'timeline.selectMessageFrom',
-          { sender: sender.name }
+          { sender: senderName }
         )}
       >
         <span class="select-box" aria-hidden="true">
@@ -434,7 +439,7 @@
               {@render senderAvatar('tiny')}
             {/if}
             <SenderName
-              displayName={sender.name}
+              displayName={senderName}
               colors={row.senderColors}
               nameClass="compact-name"
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
@@ -451,8 +456,8 @@
         <header>
           {#if !emote && !(ownBubble && !sender.persona)}
             <SenderName
-              displayName={sender.name}
-              accountName={sender.persona ? sender.accountName : undefined}
+              displayName={senderName}
+              accountName={sender.persona ? accountName : undefined}
               colors={row.senderColors}
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
               onProfile={sender.nameAction === 'profile' ? sender.openProfile : undefined}
@@ -476,8 +481,8 @@
               <button
                 class="via via-hidden"
                 type="button"
-                aria-label={i18n.t('timeline.senderProfile', { name: item.sender })}
-                onclick={openSenderProfile}>{item.sender}</button
+                aria-label={i18n.t('timeline.senderProfile', { name: redact(item.sender) })}
+                onclick={openSenderProfile}>{redact(item.sender)}</button
               >
             {/if}
             {#if timeAction}
@@ -516,7 +521,9 @@
             {@attach inlineReceipts ? receiptReserve : undefined}
           >
             * <SenderName
-              displayName={sender.emoteName}
+              displayName={sender.emoteName === sender.emoteSender
+                ? redact(sender.emoteName)
+                : sender.emoteName}
               colors={emoteColors}
               onMention={sender.emoteNameAction === 'mention' ? sender.mentionEmote : undefined}
               onProfile={sender.emoteNameAction === 'profile' ? sender.openEmoteProfile : undefined}
@@ -593,7 +600,7 @@
           <UndecryptableNotice
             cause={item.content.reason}
             userId={item.sender ?? ''}
-            displayName={sender.name}
+            displayName={senderName}
           />
         {:else}
           <div class={{ 'content-bubble': layout === 'bubble' && nonTextContent }}>

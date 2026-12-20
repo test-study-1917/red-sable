@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import type { PresenceSharingEdit, PresenceUserSharingView } from '#src/generated/protocol';
   import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
   import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
@@ -148,10 +149,10 @@
         <ul class="settings-item-list">
           {#each people as { id, sharing } (id)}
             <li>
-              <span class="settings-item-text">{id}</span>
+              <span class="settings-item-text">{redact(id)}</span>
               <Select
                 class="settings-item-control"
-                aria-label={i18n.t('settings.presenceSharingUserFor', { name: id })}
+                aria-label={i18n.t('settings.presenceSharingUserFor', { name: redact(id) })}
                 value={sharing}
                 disabled={busy}
                 items={userChoices}
@@ -169,7 +170,7 @@
                 variant="subtle"
                 size="large"
                 disabled={busy}
-                label={i18n.t('settings.presenceSharingRemove', { name: id })}
+                label={i18n.t('settings.presenceSharingRemove', { name: redact(id) })}
                 onclick={() => void apply({ kind: 'user', user_id: id, sharing: null })}
               >
                 <TrashIcon />

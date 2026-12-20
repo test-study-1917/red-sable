@@ -40,6 +40,7 @@ import type {
 
 import { deepLinksIn, deepLinkSchemes } from './deep-links';
 import { AuthLoopback } from './auth-loopback';
+import { CaptureAppMonitor, listProcessNames } from './capture-apps';
 import { CallShortcuts, validBindings } from './call-shortcuts';
 import { autostartAvailable, setLaunchAtLogin } from './autostart';
 import { installMethod } from './install-method';
@@ -540,6 +541,20 @@ ipcMain.handle('sable-gpu-video-status', (event) => {
   return { encode: status.video_encode, decode: status.video_decode };
 });
 
+const captureApps = new CaptureAppMonitor(listProcessNames, (running) => {
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send('sable-capture-apps', running);
+});
+
+ipcMain.on('sable-capture-apps-watch', (event, on: unknown) => {
+  if (
+    isAppFrame(event.senderFrame) &&
+    event.sender === mainWindow?.webContents &&
+    typeof on === 'boolean'
+  )
+    captureApps.watch(on);
+});
+
 ipcMain.handle('sable-call-shortcuts', (event, bindings: unknown) => {
   if (
     !isAppFrame(event.senderFrame) ||
@@ -660,6 +675,7 @@ function createWindow(): BrowserWindow {
     if (mainWindow !== window) return;
     screenAudio.stop();
     callShortcuts.stop();
+    captureApps.watch(false);
     mainWindow = null;
     pageListening = false;
   });
@@ -729,10 +745,12 @@ function createWindow(): BrowserWindow {
     cancelPicks();
     screenAudio.stop();
     callShortcuts.stop();
+    captureApps.watch(false);
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     screenAudio.stop();
     callShortcuts.stop();
+    captureApps.watch(false);
     if (details.reason === 'clean-exit' || quitting) return;
     const now = Date.now();
     if (now - lastCrashReload < CRASH_RELOAD_INTERVAL_MS) return;
@@ -971,6 +989,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     callShortcuts.stop();
+    captureApps.watch(false);
     screenAudio.stop();
     if (mainWindow && !mainWindow.isDestroyed()) rememberWindowState(mainWindow);
     persistWindowState();

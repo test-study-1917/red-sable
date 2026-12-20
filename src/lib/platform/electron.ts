@@ -34,6 +34,7 @@ export interface ElectronBridge {
   screenAudioAvailable: boolean;
   autostartAvailable: boolean;
   setCallShortcuts(bindings: DesktopCallShortcut[]): Promise<void>;
+  onCaptureApps(callback: (running: boolean) => void): () => void;
   onCallShortcut(callback: (event: DesktopCallShortcutEvent) => void): () => void;
   setBadge(count: number, overlay: string | null): Promise<void>;
   requestAttention(): void;

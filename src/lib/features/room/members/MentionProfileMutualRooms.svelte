@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
   import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
   import type { MutualRoomView } from '#src/generated/protocol';
@@ -52,10 +53,10 @@
       <Avatar
         id={room.room_id}
         src={roomList.byId(room.room_id)?.display_avatar_url}
-        name={room.name ?? room.room_id}
+        name={room.name ?? redact(room.room_id)}
         size="small"
       />
-      <span class="profile-mutual-name">{room.name ?? room.room_id}</span>
+      <span class="profile-mutual-name">{room.name ?? redact(room.room_id)}</span>
     </ActionMenuItem>
   {/each}
 {/snippet}

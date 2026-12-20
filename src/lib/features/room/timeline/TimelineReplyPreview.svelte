@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { flushSync } from 'svelte';
   import { validQuote } from '../messages/selected-quote.js';
   import { setQuoteFocus } from '../messages/quote-focus.svelte.js';
@@ -87,7 +88,9 @@
     return member ? member.display_name : (reply.sender_name ?? target?.sender_name ?? null);
   });
   let nameBase = $derived(
-    persona?.display_name ?? roomName ?? sender ?? i18n.t('timeline.unknownSender')
+    persona?.display_name ??
+      roomName ??
+      (sender ? redact(sender) : i18n.t('timeline.unknownSender'))
   );
   let name = $derived(
     reply.sender_mentioned && !nameBase.startsWith('@') ? `@${nameBase}` : nameBase

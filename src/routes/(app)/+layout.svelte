@@ -127,6 +127,8 @@
     type IncomingCall,
     type SystemAnswer,
   } from '#lib/features/call/incoming-calls.svelte.js';
+  import { streamerMode, watchCaptureApps } from '#lib/privacy/streamer-mode.svelte.js';
+  import { redact } from '#lib/privacy/redact.js';
   import { CallSession, provideCallSession } from '#lib/features/call/call-session.svelte.js';
   import { SystemCalls } from '#lib/features/call/system-calls.svelte.js';
   import {
@@ -221,18 +223,26 @@
       void core.rpc.members.member({ room_id: roomId, user_id: userId }).then(
         (member) => {
           if (accountRevision !== core.accountRevision) return;
-          const name = member?.display_name?.trim() || userId;
+          const name = member?.display_name?.trim() || redact(userId);
           toasts.info(i18n.t('call.endedBy', { name }));
         },
         () => {
           if (accountRevision === core.accountRevision) {
-            toasts.info(i18n.t('call.endedBy', { name: userId }));
+            toasts.info(i18n.t('call.endedBy', { name: redact(userId) }));
           }
         }
       );
     },
   });
   provideCallSession(callSession);
+  $effect(() => streamerMode.setCallShare(callSession.capturingScreen));
+  onDestroy(() => streamerMode.setCallShare(false));
+  $effect(() => {
+    if (preferences.streamerModeAuto) return watchCaptureApps();
+  });
+  $effect(() => {
+    if (streamerMode.notifications !== 'show') notifications.hidePreviews();
+  });
   onMount(() => registerDesktopCallShortcuts(callSession));
   $effect(() => {
     if (!callSession.active) return;
@@ -538,12 +548,16 @@
     void core.accountRevision;
     if (core.status !== 'ready') return;
 
+    // Native notification templates include room/sender names even without message text.
+    const nativeAlerts = preferences.systemNotifications && streamerMode.notifications === 'show';
+    const showsContent = preferences.notificationContent && streamerMode.notifications === 'show';
+    const playsSounds = preferences.notificationSounds && !streamerMode.mutesSounds;
     void core.rpc.notifications
       .setOptions({
-        enabled: preferences.systemNotifications,
-        content: preferences.notificationContent,
+        enabled: nativeAlerts,
+        content: showsContent,
         encrypted_content: preferences.notificationEncryptedContent,
-        sounds: preferences.notificationSounds,
+        sounds: playsSounds,
         notify_once: preferences.notifyOnce,
         in_app_banners: preferences.inAppBanners,
       })
@@ -552,10 +566,10 @@
       });
 
     void setNativeNotificationPolicy({
-      enabled: preferences.systemNotifications,
-      content: preferences.notificationContent,
-      encryptedContent: preferences.notificationContent && preferences.notificationEncryptedContent,
-      sounds: preferences.notificationSounds,
+      enabled: nativeAlerts,
+      content: showsContent,
+      encryptedContent: showsContent && preferences.notificationEncryptedContent,
+      sounds: playsSounds,
       notifyOnce: preferences.notifyOnce,
       clearOnRead: preferences.clearNotificationsOnRead,
       privateReceipts: readReceiptIsPrivate(),
@@ -567,7 +581,9 @@
     });
 
     void putPushContentPolicy({
-      content: preferences.notificationContent,
+      streamerNotifications: streamerMode.notifications,
+      muteSounds: streamerMode.mutesSounds,
+      content: showsContent,
       encryptedContent: preferences.notificationEncryptedContent,
       notifyOnce: preferences.notifyOnce,
       clearOnRead: preferences.clearNotificationsOnRead,
@@ -1188,6 +1204,9 @@
             // eslint-disable-next-line svelte/no-navigation-without-resolve -- createRoomPath() resolves the route itself
             void goto(createRoomPath(roomList.rooms, space, canAddChildren));
           });
+        },
+        'app.toggleStreamerMode': (event) => {
+          if (!event.repeat) streamerMode.toggle();
         },
         'app.showShortcuts': () => {
           shortcutsHelpState.open = true;

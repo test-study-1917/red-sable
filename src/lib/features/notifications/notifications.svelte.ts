@@ -19,7 +19,8 @@ import { parsePushPayload, webPushValidation } from '#lib/notifications/push-pay
 import { isRingingCall, type PresentedAlertData } from './call-alert';
 import { InAppBanners, showsBanner, type Banner } from './in-app-banners.svelte';
 import { performNotificationAction } from './native-actions';
-import { body, enabled, title } from './present';
+import { streamerMode } from '#lib/privacy/streamer-mode.svelte.js';
+import { body, enabled, hidesNotificationDetails, suppressesNotifications, title } from './present';
 import { type ListedLatest, listReached, retireReadAlerts, retireRoomAlerts } from './retire';
 import { playNotificationSound } from './sound';
 import { roomTag } from './tag';
@@ -116,6 +117,15 @@ export class NotificationCenter {
     this.banners.clear();
   }
 
+  hidePreviews(): void {
+    this.banners.clear();
+    for (const id of this.callAlerts.keys()) this.closeCall(id);
+    for (const shown of this.presented.values()) {
+      for (const notification of [...shown]) notification.close();
+    }
+    this.presented.clear();
+  }
+
   openBanner(banner: Banner): void {
     this.banners.dismiss(banner.roomId);
     this.open?.(banner.roomId, banner.eventId);
@@ -155,7 +165,8 @@ export class NotificationCenter {
     };
     // eslint-disable-next-line no-restricted-properties -- no profile here
     const sender = event.sender_name ?? event.room_name ?? event.sender;
-    const name = preferences.notificationContent ? sender : appName();
+    const name =
+      preferences.notificationContent && !hidesNotificationDetails() ? sender : appName();
     const shown = callBanner(name, options, () => {
       const electron = electronBridge();
       if (electron) electron.showWindow();
@@ -321,7 +332,11 @@ export class NotificationCenter {
     }
 
     const allowed = soundsAllowed();
-    const chime = view.noisy !== false && preferences.notificationSounds && allowed;
+    const chime =
+      view.noisy !== false &&
+      preferences.notificationSounds &&
+      !streamerMode.mutesSounds &&
+      allowed;
     recordDebugLog('debug', 'notification', 'sound', chime ? 'chime' : 'silent', {
       noisy: view.noisy,
       sounds: preferences.notificationSounds,
@@ -336,7 +351,7 @@ export class NotificationCenter {
       });
     }
 
-    if (this.reading === view.room_id) return;
+    if (this.reading === view.room_id || suppressesNotifications()) return;
     if (showsBanner(view)) {
       this.banners.show(view);
       return;
@@ -381,17 +396,19 @@ export class NotificationCenter {
     const open = this.open;
     if (core === null || open === null) return;
 
+    const icon = hidesNotificationDetails() ? fallbackIcon() : await avatar(core, view);
+    if (suppressesNotifications()) return;
     const options = {
       body: body(view),
       tag:
         view.event_id === null
           ? roomTag(view.user_id, view.room_id)
           : `${roomTag(view.user_id, view.room_id)}:${view.event_id}`,
-      icon: await avatar(core, view),
+      icon: hidesNotificationDetails() ? fallbackIcon() : icon,
       silent: true,
     };
     const fromWorker = () =>
-      showFromWorker(title(view), {
+      showFromWorker(view, {
         ...options,
         data: {
           roomId: view.room_id,
@@ -479,10 +496,15 @@ async function closeExpiredCalls(): Promise<void> {
   }
 }
 
-async function showFromWorker(title: string, options: NotificationOptions): Promise<void> {
+async function showFromWorker(view: NotificationView, options: NotificationOptions): Promise<void> {
   if (!('serviceWorker' in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration();
-  await registration?.showNotification(title, options);
+  if (suppressesNotifications()) return;
+  await registration?.showNotification(title(view), {
+    ...options,
+    body: body(view),
+    icon: hidesNotificationDetails() ? fallbackIcon() : options.icon,
+  });
 }
 
 const fallbackIcon = (): string => faviconUrl() ?? '/icons/logo-192x192.png';

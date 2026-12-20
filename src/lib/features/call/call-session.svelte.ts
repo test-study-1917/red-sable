@@ -173,6 +173,7 @@ export class CallSession {
   listenOnly = $state(false);
   #deviceErrorTimer: ReturnType<typeof setTimeout> | undefined;
   choosingScreenAudio = $state(false);
+  #startingScreenShare = $state(false);
   endStatus = $state<CallEndStatus>('idle');
   moderationPending = $state(false);
   moderationError = $state<CallModerationErrorCode | null>(null);
@@ -182,6 +183,10 @@ export class CallSession {
     this.watchedScreenShareIds = this.watchedScreenShareIds.includes(trackId)
       ? this.watchedScreenShareIds.filter((id) => id !== trackId)
       : [...this.watchedScreenShareIds, trackId];
+  }
+
+  get capturingScreen(): boolean {
+    return this.#startingScreenShare || this.transport.screenShareEnabled;
   }
 
   get startedAt(): number | null {
@@ -944,9 +949,12 @@ export class CallSession {
   }
 
   async #shareScreen(audio: ScreenAudioChoice | undefined) {
+    // Protect the first captured frame, before the transport reports publication.
+    this.#startingScreenShare = true;
     const shared = await this.#device('screen', () =>
       this.#media?.capabilities.screenShare?.setEnabled(true, audio)
     );
+    this.#startingScreenShare = false;
     if (shared) this.#cue('screenshare_start');
   }
 
@@ -1201,6 +1209,7 @@ export class CallSession {
     this.listenOnly = false;
     this.choosingScreenAudio = false;
     this.#session = undefined;
+    this.#startingScreenShare = false;
     this.#screenSharing = false;
     this.#publishedDeafened = false;
     this.#othersSharing = null;

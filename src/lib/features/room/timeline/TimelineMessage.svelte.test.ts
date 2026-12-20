@@ -315,6 +315,28 @@ test('keeps the sender header for an ordinary message', async () => {
   expect(document.querySelector('.emote')).toBeNull();
 });
 
+test('streaming masks the sender button and its accessible name, not the copy identity or profile action', async () => {
+  const message = item(false);
+  const onSenderProfile = vi.fn();
+  render(TimelineItemHarness, {
+    props: { core, item: { item: message, collapsed: false, onSenderProfile } },
+  });
+  setPreference('streamerMode', true);
+  await tick();
+  const button = document.querySelector<HTMLButtonElement>('header .via-hidden');
+  expect(button?.textContent).toBe('@••••••••');
+  expect(screen.getByText('waves')).toBeInTheDocument();
+  expect(button?.getAttribute('aria-label')).not.toContain(message.sender);
+  expect(document.querySelector('[data-copy-sender-id]')?.getAttribute('data-copy-sender-id')).toBe(
+    message.sender
+  );
+  button?.click();
+  expect(onSenderProfile.mock.calls[0]?.[0]).toBe(message.sender);
+  setPreference('streamerMode', false);
+  await tick();
+  expect(button?.textContent).toBe(message.sender);
+});
+
 test('an undecryptable message keeps its sender and avatar', async () => {
   render(TimelineItemHarness, {
     props: {
@@ -1031,7 +1053,7 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
       );
       const aboveHeader = replyPreviewStyle === 'connected' || layout === 'compact';
       expect(preview?.parentElement).toHaveClass(aboveHeader ? 'message-content' : 'message-main');
-      expect(preview?.querySelector('.quote-toggle')?.textContent?.trim()).toBe('');
+      expect(preview?.querySelector('.quote-toggle')?.textContent.trim()).toBe('');
     }
   );
 }

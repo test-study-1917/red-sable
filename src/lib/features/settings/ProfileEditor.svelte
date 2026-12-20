@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { onMount, onDestroy, untrack } from 'svelte';
 
   import type { BrightnessView, ProfileFieldView, ProfileView } from '#src/generated/protocol';
@@ -418,7 +419,7 @@
       <div class="profile-hero" aria-label={i18n.t('settings.profilePreview')}>
         <ProfileCard
           {userId}
-          displayName={draft.name.trim() || userId}
+          displayName={draft.name.trim() || redact(userId)}
           avatarUrl={avatarPreview ?? (draft.avatarRemoved ? null : profile.avatar_url)}
           bannerUrl={draft.banner}
           onAvatarEdit={() => avatarInput?.click()}

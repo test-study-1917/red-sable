@@ -1545,7 +1545,8 @@
       "previews": "预览",
       "callCompat": "兼容性",
       "font": "字体",
-      "performance": "性能"
+      "performance": "性能",
+      "streamerMode": "投屏隐私模式"
     },
     "navGroups": {
       "interface": "界面",
@@ -1596,7 +1597,8 @@
       "typing": "正在输入指示器、正在输入",
       "urlPreviews": "嵌入、展开、链接卡片、URL 预览",
       "weekStart": "星期一、星期日、日历、周",
-      "timeZone": "时区、UTC、GMT、时钟偏移、指纹识别、抵御指纹识别"
+      "timeZone": "时区、UTC、GMT、时钟偏移、指纹识别、抵御指纹识别",
+      "streamerMode": "直播、投屏、屏幕共享、录屏、OBS、隐藏个人信息、隐私"
     },
     "resetRecoveryKey": "重置恢复密钥",
     "roomKeys": "本地密钥备份",
@@ -2620,7 +2622,30 @@
     "troubleshootDesktop": "桌面应用在运行时提醒，且不使用推送服务。",
     "troubleshootGatewayActivated": "你的家服务器已通过 {{host}} 到达此设备。",
     "troubleshootLoopbackUnforwarded": "{{host}} 无法将测试推送转发给你的推送服务，后者可能已宕机或正在限流。若此问题持续出现，请改用自带 Matrix 网关的推送服务，例如 ntfy 或 NextPush。",
-    "settingExcludedFromSync": "此设置不会在设备间同步"
+    "settingExcludedFromSync": "此设置不会在设备间同步",
+    "streamerMode": "手动开启",
+    "streamerModeHint": "隐藏个人信息并减少通知干扰。手动开启后，停止共享不会自动关闭。",
+    "streamerModeAuto": "自动开启",
+    "streamerModeAutoHint": "通话中共享屏幕或桌面端检测到 OBS 等录屏应用时开启。停止共享并退出录屏应用后自动关闭。",
+    "streamerHidePersonalInfo": "隐藏个人信息",
+    "streamerHidePersonalInfoHint": "遮蔽 Matrix ID、邮箱、房间地址、设备 ID 和恢复密钥，不改动聊天正文。",
+    "streamerNotifications": "消息通知",
+    "streamerNotificationsHint": "移动端系统通知无法隐藏房间名，隐私模式下暂停显示。",
+    "streamerNotificationsHide": "隐藏来源和内容",
+    "streamerNotificationsSuppress": "不显示通知",
+    "streamerMuteSounds": "静音通知提示音",
+    "streamerBannerTitle": "投屏隐私模式已开启",
+    "streamerBannerManual": "已手动开启，停止共享后仍然生效。",
+    "streamerBannerAutomatic": "共享屏幕或运行录屏应用时自动开启。",
+    "streamerBannerTurnOff": "关闭",
+    "confirmExternalLinks": "打开外部网站前确认",
+    "confirmExternalLinksHint": "打开未信任的网站前询问。链接文字与实际域名不符时，始终需要确认。",
+    "trustedLinkDomains": "信任的域名",
+    "trustedLinkDomainsHint": "这些网站无需确认即可打开。输入 *.example.com 可同时信任 example.com 及其所有子域名。",
+    "trustedLinkDomainsEmpty": "尚未信任任何域名。",
+    "trustedLinkDomainsLabel": "域名",
+    "trustedLinkDomainsPlaceholder": "example.com 或 *.example.com",
+    "trustedLinkDomainsRemove": "取消信任 {{domain}}"
   },
   "supporter": {
     "shapes": {
@@ -3423,7 +3448,8 @@
     "toggleEmojiPicker": "切换表情选择器",
     "toggleGifPicker": "切换 GIF 选择器",
     "toggleStickerPicker": "切换贴纸选择器",
-    "closeRoom": "关闭当前打开的聊天"
+    "closeRoom": "关闭当前打开的聊天",
+    "toggleStreamerMode": "切换投屏隐私模式"
   },
   "search": {
     "close": "关闭搜索",
@@ -3721,5 +3747,15 @@
     "call_leave": "离开通话",
     "mic_off": "静音",
     "deafen_on": "关闭声音"
+  },
+  "externalLink": {
+    "title": "在其他应用中打开此链接？",
+    "description": "这不是网页地址，系统将交给对应的应用打开。",
+    "confirm": "打开链接",
+    "webTitle": "打开外部链接？",
+    "webDescription": "即将访问以下地址。",
+    "mismatch": "链接文字显示的是 {{claimed}}，实际将访问 {{actual}}。",
+    "credentials": "此链接包含登录信息，实际将访问 {{actual}}。",
+    "trust": "始终信任 {{domain}}"
   }
 }

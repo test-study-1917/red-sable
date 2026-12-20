@@ -153,10 +153,13 @@ function workerAppName(): Promise<string> {
 
 /** Safari revokes the subscription of a push that shows nothing. */
 async function showFallback(): Promise<void> {
+  const policy = await pushContentPolicy();
+  if (policy.streamerNotifications === 'suppress') return;
   await record('FALLBACK_SHOWN');
   await worker.registration.showNotification(await workerAppName(), {
     body: 'New message',
     tag: 'sable-fallback',
+    silent: policy.muteSounds,
     icon: favicon,
     badge: favicon,
   });
@@ -426,7 +429,22 @@ async function present(
     await record('ALREADY_SHOWN', trace);
     return;
   }
-  await worker.registration.showNotification(showing.title, options);
+  // A share can start while this worker is fetching the event or checking other clients.
+  const privacy = await pushContentPolicy();
+  if (privacy.streamerNotifications === 'suppress') {
+    await record('STREAMER_SUPPRESSED', trace);
+    return;
+  }
+  if (privacy.muteSounds) options.silent = true;
+  const hidden = privacy.streamerNotifications === 'hide';
+  if (hidden) {
+    options.body = showing.ring ? 'Incoming call' : 'New message';
+    options.icon = favicon;
+  }
+  await worker.registration.showNotification(
+    hidden ? await workerAppName() : showing.title,
+    options
+  );
   await record('POSTED', trace);
 }
 
