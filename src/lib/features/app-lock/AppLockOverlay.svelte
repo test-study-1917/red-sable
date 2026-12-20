@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import LockKeyIcon from 'phosphor-svelte/lib/LockKeyIcon';
 
   import { appName } from '#lib/deployment/brand.js';
@@ -6,12 +7,14 @@
   import { appLock } from '#lib/platform/app-lock.svelte.js';
   import Button from '#lib/ui/primitives/Button.svelte';
 
-  function promptWhenVisible(): void {
-    if (appLock.locked && document.visibilityState === 'visible') void appLock.unlock();
-  }
+  let visibilityState = $state<DocumentVisibilityState>();
+
+  $effect(() => {
+    if (appLock.locked && visibilityState === 'visible') untrack(() => void appLock.unlock());
+  });
 </script>
 
-<svelte:document onvisibilitychange={promptWhenVisible} />
+<svelte:document bind:visibilityState />
 
 <dialog
   class="lock"
@@ -22,7 +25,6 @@
   {@attach (dialog) => {
     if (!appLock.locked) return;
     dialog.showModal();
-    promptWhenVisible();
     return () => {
       dialog.close();
     };
