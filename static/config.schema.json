@@ -1884,6 +1884,12 @@
           "maximum": 2,
           "default": 1
         },
+        "soundsCallReactionVolume": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 1
+        },
         "soundsIncomingCallVolume": {
           "type": "number",
           "minimum": 0,
@@ -3661,6 +3667,12 @@
           "default": 1
         },
         "soundsCallLeaveVolume": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 1
+        },
+        "soundsCallReactionVolume": {
           "type": "number",
           "minimum": 0,
           "maximum": 2,

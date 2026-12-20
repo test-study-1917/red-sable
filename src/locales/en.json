@@ -3510,6 +3510,18 @@
     "appLockGrace5m": "5 minutes",
     "appLockGrace15m": "15 minutes",
     "appLockNeedsCredential": "Set a device passcode in system settings, then try again.",
+    "callReactionSounds": "Your call reaction sounds",
+    "callReactionSoundsHint": "Pick an emoji and a name, then an audio file up to {{size}} MB and {{seconds}} seconds. It’s uploaded to your homeserver and appears in the reactions menu during calls. Element Call plays its generic sound instead.",
+    "callReactionSoundEmoji": "Emoji",
+    "callReactionSoundName": "Name",
+    "callReactionSoundPlay": "Play {{name}}",
+    "callReactionSoundRemove": "Remove {{name}}",
+    "notificationChimeUpload": "Choose file",
+    "notificationChimeErrors": {
+      "tooLarge": "That file is over {{size}} MB.",
+      "tooLong": "That sound is longer than {{seconds}} seconds.",
+      "undecodable": "This device can’t play that file."
+    },
     "streamerBannerTitle": "Streamer mode is on",
     "streamerBannerManual": "Manually enabled. Stays on when sharing ends.",
     "streamerBannerAutomatic": "Turned on automatically while you stream or share your screen.",
@@ -4184,6 +4196,10 @@
     "sortFlagsHidden": "Hide from the picker"
   },
   "call": {
+    "reacted": "{{name}} reacted with {{reaction}}",
+    "reactions": "Reactions",
+    "react": "React with {{name}}",
+    "reactionFailed": "Couldn’t send that reaction.",
     "activeSpeakers": "Speaking now",
     "collapseParticipants": "Collapse participant panel",
     "expandParticipants": "Expand participant panel",
@@ -4755,6 +4771,7 @@
     "screenshare_start": "Start screensharing",
     "screenshare_stop": "Stop screensharing",
     "call_join": "Call join",
+    "call_reaction": "Call reactions",
     "call_leave": "Call leave"
   },
   "banner": {

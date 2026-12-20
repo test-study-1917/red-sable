@@ -194,7 +194,7 @@ fn own_member(
         created_ts: now,
         joined_ts: now,
         expires_at_ms: None,
-        sticky_event_id: None,
+        membership_event_id: None,
         foci: vec![service.clone()],
         screen_sharing: false,
         deafened: false,

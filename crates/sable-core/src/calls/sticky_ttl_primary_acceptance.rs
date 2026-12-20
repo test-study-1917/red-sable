@@ -223,7 +223,7 @@ async fn primary_2_first_sdk_read_at_expiry_reconciles_only_the_same_event() {
         let same_id = old_only.sticky.members(first_read_at);
         let different_id = replaced.sticky.members(first_read_at);
         assert_eq!(different_id.len(), 1);
-        assert_eq!(different_id[0].sticky_event_id.as_deref(), Some("$new"));
+        assert_eq!(different_id[0].membership_event_id.as_deref(), Some("$new"));
         assert!(
             same_id.is_empty(),
             "the first SDK snapshot at/after its own deadline must still revoke the independent copy of $old"

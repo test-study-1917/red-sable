@@ -37,6 +37,9 @@
     audioRoutes: undefined,
     audioInputs: undefined,
     rooms: [],
+    reactions: new Map<string, string>(),
+    customReactions: { list: [], load: () => Promise.resolve() },
+    ownReactionActive: false,
     members: [
       {
         user_id: '@here:example.org',
