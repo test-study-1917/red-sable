@@ -25,7 +25,6 @@
     tombstoneJoin: TombstoneJoin;
     rules: RoomRules;
     tombstoned: boolean;
-    mounted: boolean;
     canPost: boolean;
     canReact: boolean;
     composer?: ConversationComposer;
@@ -44,7 +43,6 @@
     tombstoneJoin,
     rules,
     tombstoned,
-    mounted,
     canPost,
     canReact,
     composer = $bindable(),
@@ -89,31 +87,29 @@
   <RoomRulesBanner onView={() => (rules.open = true)} />
 {:else}
   <RoomPresencePrompt {roomId} roomName={room ? roomName : ''} />
-  {#if mounted}
-    <ScheduledMessages
-      {roomId}
-      revision={conversation.scheduledRevision}
-      editing={conversation.context?.kind === 'schedule' ? conversation.context.eventId : null}
-      onEdit={conversation.editScheduled}
-    />
-    <ConversationComposer
-      bind:this={composer}
-      {conversation}
-      {roomId}
-      roomMembers={members}
-      {roomMentionAudience}
-      onSchedule={schedulingSupported && room?.encrypted === false
-        ? conversation.schedule
-        : undefined}
-      {canReact}
-      {roomName}
-      readOnly={!canPost}
-      encrypted={room?.encrypted ?? null}
-      onDeleteEdited={conversation.redact}
-      onEditLast={conversation.editLast}
-      onEditNext={conversation.editNext}
-      {onReplyStep}
-      {onJumpToContext}
-    />
-  {/if}
+  <ScheduledMessages
+    {roomId}
+    revision={conversation.scheduledRevision}
+    editing={conversation.context?.kind === 'schedule' ? conversation.context.eventId : null}
+    onEdit={conversation.editScheduled}
+  />
+  <ConversationComposer
+    bind:this={composer}
+    {conversation}
+    {roomId}
+    roomMembers={members}
+    {roomMentionAudience}
+    onSchedule={schedulingSupported && room?.encrypted === false
+      ? conversation.schedule
+      : undefined}
+    {canReact}
+    {roomName}
+    readOnly={!canPost}
+    encrypted={room?.encrypted ?? null}
+    onDeleteEdited={conversation.redact}
+    onEditLast={conversation.editLast}
+    onEditNext={conversation.editNext}
+    {onReplyStep}
+    {onJumpToContext}
+  />
 {/if}
