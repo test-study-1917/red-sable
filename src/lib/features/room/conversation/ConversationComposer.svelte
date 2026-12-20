@@ -9,6 +9,7 @@
 
   type Props = Omit<
     ComposerProps,
+    | 'onBeginSend'
     | 'onSend'
     | 'onSendBotCommand'
     | 'onSendAttachment'
@@ -49,6 +50,7 @@
   bind:this={composer}
   {...rest}
   {onSend}
+  onBeginSend={conversation.beginSend}
   onSendBotCommand={conversation.sendBotCommand}
   onSendAttachment={conversation.sendAttachment}
   onSendGallery={conversation.sendGallery}

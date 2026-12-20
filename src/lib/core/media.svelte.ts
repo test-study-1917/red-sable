@@ -53,7 +53,7 @@ export function createMedia(transport: () => Transport) {
 
   async function validateAttachments(files: readonly File[]): Promise<void> {
     const upload_size = await rpc.messages.mediaConfig().then((config) => config.upload_size);
-    if (files.some((file) => file.size > upload_size)) {
+    if (upload_size !== null && files.some((file) => file.size > upload_size)) {
       throw new Error(`Attachment exceeds the ${formatByteSize(upload_size)} limit`);
     }
   }
@@ -65,7 +65,11 @@ export function createMedia(transport: () => Transport) {
       dueTs: number,
       spoiler = false,
       persona: PerMessageProfileView | null = null,
-      gif?: boolean
+      gif?: boolean,
+      reply?: Pick<
+        SendAttachmentOptions,
+        'inReplyTo' | 'threadRoot' | 'silentReply' | 'selectedQuote'
+      >
     ): Promise<string> {
       const file = withResolvedMime(picked);
       await validateAttachments([file]);
@@ -95,6 +99,12 @@ export function createMedia(transport: () => Transport) {
         spoiler,
         persona: $state.snapshot(persona),
         delay_ms: Math.max(0, dueTs - Date.now()),
+        ...(reply && {
+          in_reply_to: reply.inReplyTo,
+          thread_root: reply.threadRoot,
+          silent_reply: reply.silentReply,
+          selected_quote: $state.snapshot(reply.selectedQuote),
+        }),
       });
     },
 

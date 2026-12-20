@@ -451,10 +451,19 @@
     targetRoomId,
     body,
     formatted,
-    mentions
+    mentions,
+    imageSourcePacks,
+    queued
   ) => {
     const sentAfter = Date.now();
-    const result = await conversation.sendMessage(targetRoomId, body, formatted, mentions);
+    const result = await conversation.sendMessage(
+      targetRoomId,
+      body,
+      formatted,
+      mentions,
+      imageSourcePacks,
+      queued
+    );
     if (result !== undefined) return result;
     const eventId = await findJustSent(body, sentAfter);
     if (eventId) threadRootId = eventId;

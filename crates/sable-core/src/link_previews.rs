@@ -3,6 +3,7 @@ use crate::protocol::{
     PostAuthorView, PostMediaKindView, PostMediaView, PostSensitivityView, PostStatsView, PostView,
     RpcError, UrlPreviewVideoView, UrlPreviewView,
 };
+use matrix_sdk::EncryptionState;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomId};
@@ -301,6 +302,8 @@ const MAX_PREVIEW_IMAGE_BYTES: usize = 1024 * 1024;
 
 const MAX_POST_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
+const PREVIEW_IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 const MAX_BUNDLED_IMAGES: usize = 10;
 pub(crate) const MAX_PREPARED_IMAGES: usize = 32;
 
@@ -429,6 +432,46 @@ impl SignedIn {
             }
         }
         images
+    }
+
+    /// Waits for uploads the composer started, so a message sent right after the link keeps its images.
+    pub(crate) async fn send_preview_images(
+        &self,
+        room_id: &OwnedRoomId,
+        previews: &[UrlPreviewView],
+    ) -> HashMap<String, PreviewImage> {
+        matrix_sdk::timeout::timeout(
+            self.prepare_preview_images(room_id, previews),
+            PREVIEW_IMAGE_WAIT,
+        )
+        .await
+        .unwrap_or_else(|_| self.ready_preview_images(room_id, previews))
+    }
+
+    fn ready_preview_images(
+        &self,
+        room_id: &OwnedRoomId,
+        previews: &[UrlPreviewView],
+    ) -> HashMap<String, PreviewImage> {
+        let Ok(room) = self.room(room_id) else {
+            return HashMap::new();
+        };
+        let encrypted = match room.encryption_state() {
+            EncryptionState::Encrypted => true,
+            EncryptionState::NotEncrypted => false,
+            EncryptionState::Unknown => return HashMap::new(),
+        };
+        let state = self.state();
+        let mut prepared = state.preview_images.lock();
+        previews
+            .iter()
+            .flat_map(preview_images)
+            .filter_map(|wanted| {
+                let key = (room_id.clone(), encrypted, wanted.source.to_owned());
+                let image = prepared.get(&key)?.get()?.clone();
+                Some((wanted.source.to_owned(), image))
+            })
+            .collect()
     }
 
     /// Shared by the composer's early preparation and the send, so an image uploads once.

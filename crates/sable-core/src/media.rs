@@ -25,7 +25,7 @@ use crate::ResultExt;
 use crate::SignedIn;
 use crate::media_health::Admission;
 use crate::messages::outgoing_mentions;
-use crate::outgoing::thread_reply;
+use crate::outgoing::{cached_reply, with_relation};
 use crate::personas::profile_extra_content;
 use crate::protocol::{
     AttachmentInfoView, AudioMetadataView, CoreEvent, PerMessageProfileView, RpcCode, RpcError,
@@ -43,6 +43,7 @@ const MEDIA_DOWNLOAD_TIMEOUT: Duration = Duration::from_hours(1);
 /// A remote homeserver may need this long to fetch the file from its origin first.
 const MEDIA_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(60);
 const MEDIA_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const UPLOAD_SIZE_WAIT: Duration = Duration::from_secs(3);
 const MEDIA_THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
 const UNSIZED_PROGRESS_STEP: u64 = 256 * 1024;
@@ -169,13 +170,27 @@ impl Core {
     }
 }
 
+fn too_large(len: usize, limit: Option<u64>) -> bool {
+    limit.is_some_and(|limit| u64::try_from(len).unwrap_or(u64::MAX) > limit)
+}
+
 impl SignedIn {
-    pub(crate) async fn max_upload_size(&self) -> Result<u64, RpcError> {
-        self.client()
-            .load_or_fetch_max_upload_size()
-            .await
-            .map(u64::from)
-            .or_failed(self.core(), "media_config")
+    pub(crate) async fn max_upload_size(&self) -> Result<Option<u64>, RpcError> {
+        matrix_sdk::timeout::timeout(
+            self.client().load_or_fetch_max_upload_size(),
+            UPLOAD_SIZE_WAIT,
+        )
+        .await
+        .map_or_else(
+            |_| {
+                tracing::warn!("upload size limit unknown, leaving it to the server");
+                Ok(None)
+            },
+            |size| {
+                size.map(|size| Some(u64::from(size)))
+                    .or_failed(self.core(), "media_config")
+            },
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -344,21 +359,27 @@ impl SignedIn {
         request: SendAttachmentRequest,
         payload: Vec<u8>,
     ) -> Result<(), RpcError> {
+        let _order = self.send_order(&request.room_id).await;
         let mut body = payload.as_slice();
         let (bytes, thumbnail) = attachment_data(&mut body)?;
         if !body.is_empty() {
             return Err(RpcCode::InvalidMedia.into());
         }
         drop(payload);
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_upload_size().await? {
+        if too_large(bytes.len(), self.max_upload_size().await?) {
             return Err(RpcCode::InvalidMedia.into());
         }
         let mime: Mime = request.mime.parse().map_err(|_| RpcCode::InvalidMedia)?;
-        let reply = thread_reply(
-            request.outgoing.in_reply_to.clone(),
-            request.outgoing.thread_root.clone(),
-            request.outgoing.silent_reply,
-        );
+        let room = self.room(&request.room_id)?;
+        let reply = self
+            .outgoing_reply(
+                &request.room_id,
+                request.outgoing.in_reply_to.clone(),
+                request.outgoing.thread_root.as_ref(),
+                request.outgoing.silent_reply,
+            )
+            .await?;
+        let (reply, relation) = cached_reply(&room, reply).await;
 
         let (caption, formatted_caption, persona) = match request.outgoing.persona {
             Some(persona) => match request.caption {
@@ -398,19 +419,21 @@ impl SignedIn {
             reply,
             info: Some(attachment_info(&mime, &info, &bytes)),
             thumbnail,
-            extra_content: crate::outgoing::with_selected_quote(
-                attachment_extra_content(
-                    persona.as_ref(),
-                    request.spoiler,
-                    audio_metadata.as_ref(),
-                    gif,
+            extra_content: with_relation(
+                crate::outgoing::with_selected_quote(
+                    attachment_extra_content(
+                        persona.as_ref(),
+                        request.spoiler,
+                        audio_metadata.as_ref(),
+                        gif,
+                    ),
+                    request.outgoing.selected_quote,
                 ),
-                request.outgoing.selected_quote,
+                relation,
             ),
             ..AttachmentConfig::default()
         };
 
-        let room = self.room(&request.room_id)?;
         Box::pin(
             room.send_queue()
                 .send_attachment(request.filename, mime, bytes, config),
@@ -426,6 +449,7 @@ impl SignedIn {
         request: SendGalleryRequest,
         bytes: Vec<u8>,
     ) -> Result<(), RpcError> {
+        let _order = self.send_order(&request.room_id).await;
         if request.attachments.len() < 2 {
             return Err(RpcCode::InvalidMedia.into());
         }
@@ -436,7 +460,7 @@ impl SignedIn {
             .into_iter()
             .map(|item| {
                 let (bytes, thumbnail) = attachment_data(&mut body)?;
-                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_upload_size {
+                if too_large(bytes.len(), max_upload_size) {
                     return Err(RpcCode::InvalidMedia.into());
                 }
                 Ok((item, bytes, thumbnail))
@@ -452,8 +476,18 @@ impl SignedIn {
             .as_ref()
             .map(|profile| attachment_profile(&crate::personas::without_fallback(profile)));
         let extra = crate::outgoing::with_selected_quote(extra, request.outgoing.selected_quote);
+        let room = self.room(&request.room_id)?;
+        let reply = self
+            .outgoing_reply(
+                &request.room_id,
+                request.outgoing.in_reply_to,
+                request.outgoing.thread_root.as_ref(),
+                request.outgoing.silent_reply,
+            )
+            .await?;
+        let (reply, relation) = cached_reply(&room, reply).await;
         let mut gallery = GalleryConfig::new()
-            .extra_content(extra)
+            .extra_content(with_relation(extra, relation))
             .caption(attachment_caption(
                 request.caption,
                 request.formatted_caption,
@@ -462,11 +496,7 @@ impl SignedIn {
                 request.outgoing.mentions,
                 request.outgoing.mentions_room,
             )))
-            .reply(thread_reply(
-                request.outgoing.in_reply_to,
-                request.outgoing.thread_root,
-                request.outgoing.silent_reply,
-            ));
+            .reply(reply);
         for (item, bytes, thumbnail) in attachments {
             let mime: Mime = item.mime.parse().map_err(|_| RpcCode::InvalidMedia)?;
             let view = item.info.unwrap_or_default();
@@ -486,8 +516,7 @@ impl SignedIn {
             });
         }
 
-        self.room(&request.room_id)?
-            .send_queue()
+        room.send_queue()
             .send_gallery(gallery)
             .await
             .or_failed(self.core(), "send_gallery")?;

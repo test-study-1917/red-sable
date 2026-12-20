@@ -3276,13 +3276,18 @@ export type Rpc = {
 	thread_root?: string | null,
 }) => Promise<boolean>;
     schedule: (params: {
+	selected_quote?: SelectedQuote | null,
 	room_id: string,
 	body: string,
 	formatted?: string | null,
 	delay_ms: number,
 	persona?: PerMessageProfileView | null,
+	in_reply_to?: string | null,
+	silent_reply?: boolean,
+	thread_root?: string | null,
 }) => Promise<string>;
     scheduleAttachment: (params: {
+	selected_quote?: SelectedQuote | null,
 	room_id: string,
 	filename: string,
 	mime: string,
@@ -3292,6 +3297,9 @@ export type Rpc = {
 	spoiler?: boolean,
 	delay_ms: number,
 	persona?: PerMessageProfileView | null,
+	in_reply_to?: string | null,
+	silent_reply?: boolean,
+	thread_root?: string | null,
 }) => Promise<string>;
     scheduled: (params: {
 	room_id?: string | null,
@@ -3387,7 +3395,7 @@ export type Rpc = {
 	room_id: string,
 }) => Promise<null>;
     mediaConfig: (params?: Record<string, never>) => Promise<{
-	upload_size: number,
+	upload_size: number | null,
 }>;
   };
   notifications: {
@@ -3536,7 +3544,9 @@ export type Rpc = {
 }) => Promise<PackAddressView[]>;
   };
   personas: {
-    list: (params?: Record<string, never>) => Promise<PersonaCatalogView>;
+    list: (params: {
+	stored?: boolean,
+}) => Promise<PersonaCatalogView>;
     save: (params: {
 	persona: PersonaView,
 	base_persona: PersonaView,
@@ -4874,7 +4884,7 @@ export function createRpc(call: RpcCall): Rpc {
       setSubscriptions: (params) => call('packs.set_subscriptions', params) as ReturnType<Rpc['packs']['setSubscriptions']>,
     },
     personas: {
-      list: (params = {}) => call('personas.list', params) as ReturnType<Rpc['personas']['list']>,
+      list: (params) => call('personas.list', params) as ReturnType<Rpc['personas']['list']>,
       save: (params) => call('personas.save', params) as ReturnType<Rpc['personas']['save']>,
       remove: (params) => call('personas.remove', params) as ReturnType<Rpc['personas']['remove']>,
       reorder: (params) => call('personas.reorder', params) as ReturnType<Rpc['personas']['reorder']>,

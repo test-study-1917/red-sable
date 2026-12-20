@@ -1,7 +1,5 @@
 use matrix_sdk::ruma::api::client::authenticated_media::get_media_preview;
-use matrix_sdk::ruma::events::relation::{InReplyTo, Reply, Thread};
 use matrix_sdk::ruma::events::room::ImageInfo;
-use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::{OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId};
 use matrix_sdk_ui::timeline::{Error as TimelineError, RedactError, TimelineEventItemId};
@@ -24,7 +22,7 @@ use crate::outgoing::image_source_pack_references;
 use crate::outgoing::message_extra_content;
 use crate::outgoing::reaction_shortcode;
 use crate::outgoing::sticker_info;
-use crate::outgoing::{gif_content, location_content, message_content, reply_to, thread_reply};
+use crate::outgoing::{gif_content, location_content, message_content};
 use crate::protocol::{
     AttachmentInfoView, GestureView, ImageSourcePackReferenceView, ImageSourcePackView,
     MessageKind, PackImageInfoView, PerMessageProfileView, ReactionGroup, ReactionShortcodeView,
@@ -123,6 +121,7 @@ impl SessionHandler for SendParams {
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
         let (body, formatted, persona) = match self.persona {
@@ -141,9 +140,16 @@ impl SessionHandler for SendParams {
             self.mentions_room,
         );
 
-        let reply = thread_reply(self.in_reply_to, thread_root.clone(), self.silent_reply);
+        let reply = session
+            .outgoing_reply(
+                &room_id,
+                self.in_reply_to,
+                thread_root.as_ref(),
+                self.silent_reply,
+            )
+            .await?;
         let content = session
-            .with_reply(&room_id, content, reply, thread_root.clone(), "send_reply")
+            .with_reply(&room_id, content, reply, "send_reply")
             .await?;
 
         let mut seen = std::collections::HashSet::new();
@@ -160,9 +166,7 @@ impl SessionHandler for SendParams {
             .collect();
         let opt_out = (self.no_link_previews || (had_previews && link_previews.is_empty()))
             .then(|| serde_json::Value::Array(Vec::new()));
-        let images = session
-            .prepare_preview_images(&room_id, &link_previews)
-            .await;
+        let images = session.send_preview_images(&room_id, &link_previews).await;
         let mut bot_command = self.bot_command;
         if let Some(command) = &mut bot_command {
             crate::bot_commands::route_rooms(session.client(), command).await;
@@ -288,6 +292,7 @@ impl SessionHandler for SendStickerParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        let _order = session.send_order(&self.room_id).await;
         let url = OwnedMxcUri::from(self.url);
         if url.parts().is_err() {
             return Err(RpcCode::InvalidMedia.into());
@@ -299,14 +304,15 @@ impl SessionHandler for SendStickerParams {
             .await?;
         let mut content = StickerEventContent::new(self.body, sticker_info(self.info), url);
 
-        content.relates_to = match (self.thread_root, self.in_reply_to) {
-            (Some(root), reply) => {
-                let fallback = reply.unwrap_or_else(|| root.clone());
-                Some(Relation::Thread(Thread::plain(root, fallback)))
-            }
-            (None, Some(event_id)) => Some(Relation::Reply(Reply::new(InReplyTo::new(event_id)))),
-            (None, None) => None,
-        };
+        content.relates_to = session
+            .outgoing_reply(
+                &self.room_id,
+                self.in_reply_to,
+                self.thread_root.as_ref(),
+                false,
+            )
+            .await?
+            .map(|reply| reply.relation());
 
         let extra = extra_content(
             self.persona.as_ref().map(|persona| {
@@ -377,13 +383,21 @@ impl SessionHandler for SendGifParams {
         info.size = self.size.map(Into::into);
 
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
         let content = gif_content(self.body, url, info);
 
-        let reply = thread_reply(self.in_reply_to, thread_root.clone(), self.silent_reply);
+        let reply = session
+            .outgoing_reply(
+                &room_id,
+                self.in_reply_to,
+                thread_root.as_ref(),
+                self.silent_reply,
+            )
+            .await?;
         let content = session
-            .with_reply(&room_id, content, reply, thread_root, "send_gif_reply")
+            .with_reply(&room_id, content, reply, "send_gif_reply")
             .await?;
         timeline
             .send_with_extra_content(
@@ -514,9 +528,6 @@ impl SessionHandler for RedactParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
-        session
-            .redact_edits(&self.room_id, &self.event_id, self.reason.as_deref())
-            .await?;
         let redacted = session
             .timeline_for(&self.room_id, self.thread_root.as_ref())
             .await?
@@ -536,6 +547,12 @@ impl SessionHandler for RedactParams {
             other => other.or_failed(session.core(), "redact")?,
         }
 
+        if let Err(error) = session
+            .redact_edits(&self.room_id, &self.event_id, self.reason.as_deref())
+            .await
+        {
+            tracing::warn!(?error, "edits of a deleted message were not redacted");
+        }
         Ok(())
     }
 }
@@ -709,15 +726,21 @@ impl SessionHandler for SendLocationParams {
         }
 
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let silent_reply = self.silent_reply;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
         let content = location_content(self.body, self.geo_uri);
-        let reply = self
-            .in_reply_to
-            .map(|event_id| reply_to(event_id, thread_root.is_some(), silent_reply));
+        let reply = session
+            .outgoing_reply(
+                &room_id,
+                self.in_reply_to,
+                thread_root.as_ref(),
+                silent_reply,
+            )
+            .await?;
         let content = session
-            .with_reply(&room_id, content, reply, thread_root, "send_location")
+            .with_reply(&room_id, content, reply, "send_location")
             .await?;
         timeline
             .send_with_extra_content(
@@ -855,6 +878,8 @@ impl SessionHandler for CancelSendParams {
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
 pub struct ScheduleParams {
+    #[serde(default)]
+    pub selected_quote: Option<crate::protocol::SelectedQuote>,
     #[cfg_attr(feature = "typegen", specta(type = String))]
     pub room_id: OwnedRoomId,
     pub body: String,
@@ -864,6 +889,14 @@ pub struct ScheduleParams {
     pub delay_ms: u64,
     #[serde(default)]
     pub persona: Option<PerMessageProfileView>,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub in_reply_to: Option<OwnedEventId>,
+    #[serde(default)]
+    pub silent_reply: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub thread_root: Option<OwnedEventId>,
 }
 
 impl SessionHandler for ScheduleParams {
@@ -878,8 +911,25 @@ impl SessionHandler for ScheduleParams {
             Vec::new(),
             false,
         );
+        let reply = session
+            .outgoing_reply(
+                &self.room_id,
+                self.in_reply_to,
+                self.thread_root.as_ref(),
+                self.silent_reply,
+            )
+            .await?;
+        let content = session
+            .with_reply(&self.room_id, content, reply, "schedule_reply")
+            .await?;
         session
-            .schedule_message(&self.room_id, content, self.delay_ms, self.persona.as_ref())
+            .schedule_message(
+                &self.room_id,
+                content,
+                self.delay_ms,
+                self.persona.as_ref(),
+                self.selected_quote,
+            )
             .await
     }
 }
@@ -887,6 +937,8 @@ impl SessionHandler for ScheduleParams {
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
 pub struct ScheduleAttachmentParams {
+    #[serde(default)]
+    pub selected_quote: Option<crate::protocol::SelectedQuote>,
     #[cfg_attr(feature = "typegen", specta(type = String))]
     pub room_id: OwnedRoomId,
     pub filename: String,
@@ -902,6 +954,14 @@ pub struct ScheduleAttachmentParams {
     pub delay_ms: u64,
     #[serde(default)]
     pub persona: Option<PerMessageProfileView>,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub in_reply_to: Option<OwnedEventId>,
+    #[serde(default)]
+    pub silent_reply: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub thread_root: Option<OwnedEventId>,
 }
 
 impl SessionHandler for ScheduleAttachmentParams {
@@ -989,6 +1049,7 @@ impl SessionHandler for CreatePollParams {
         .ok_or(RpcCode::InvalidPoll)?;
         let content =
             ruma::events::poll::unstable_start::UnstablePollStartEventContent::from(content);
+        let _order = session.send_order(&self.room_id).await;
 
         session
             .timeline_for(&self.room_id, self.thread_root.as_ref())
@@ -1384,8 +1445,8 @@ pub struct MediaConfigParams {}
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
 pub struct MediaConfigOk {
-    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
-    pub upload_size: u64,
+    #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
+    pub upload_size: Option<u64>,
 }
 
 impl SessionHandler for MediaConfigParams {
