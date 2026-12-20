@@ -38,6 +38,7 @@ const KEY: &[u8] = b"sable.inbox.notifications";
 const MAX_ENTRIES: usize = 20_000;
 const PREVIEW_LIMIT: usize = 120;
 const PAGE_SIZE: u16 = 50;
+const SPARSE_UNREAD_PAGE_SIZE: u16 = 100;
 const MAX_PAGES: usize = 5;
 const INBOX_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1855,7 +1856,11 @@ impl SignedIn {
                 }
                 pages += 1;
                 let mut options = MessagesOptions::backward().from(scan.from.as_deref());
-                options.limit = UInt::from(PAGE_SIZE);
+                let sparse = !include_read && scan.from.is_some() && scan.found == 0;
+                options.limit = UInt::from(match sparse {
+                    true => SPARSE_UNREAD_PAGE_SIZE,
+                    false => PAGE_SIZE,
+                });
                 let messages = match room.messages(options).await {
                     Ok(messages) => messages,
                     Err(error) => {

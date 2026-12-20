@@ -800,11 +800,13 @@ impl SignedIn {
         let timeline = self
             .open_timeline(&room, &room_id, &focus, hidden_events)
             .await?;
-        fill_sender_profiles(&room, &timeline);
+        // A limited sync can mark members missing immediately after we loaded them.
+        if !self.members_recently_loaded(&room_id) {
+            fill_sender_profiles(&room, &timeline);
+        }
         let overlay = core.new_overlay();
 
-        let _subscribed = self
-            .register_timeline(subscription, &room, &focus, &timeline, &overlay)
+        self.register_timeline(subscription, &room, &focus, &timeline, &overlay)
             .await?;
         let (items, stream) = timeline.subscribe().await;
         let (echoes, queue_updates) = match room.send_queue().subscribe().await {
@@ -816,7 +818,6 @@ impl SignedIn {
         };
         let local_content = view::LocalContent::new(&echoes);
         let stream_content = view::LocalContent::new(&echoes);
-        let pagination = timeline.live_back_pagination_status().await;
         let own_user_id = self.client().user_id().map(ToOwned::to_owned);
         let items = snapshot_items(
             &room,
@@ -849,21 +850,6 @@ impl SignedIn {
             .run(stream),
         )
         .abort_on_drop();
-        let (initial_status, status_task) = pagination.map_or((None, None), |(status, stream)| {
-            let core = Arc::clone(core);
-            (
-                Some(status),
-                Some(
-                    spawn(async move {
-                        let mut status = Box::pin(stream);
-                        while let Some(status) = status.next().await {
-                            core.emit(timeline_pagination_event(subscription, status));
-                        }
-                    })
-                    .abort_on_drop(),
-                ),
-            )
-        });
         let (aggregations, aggregation_task) = self
             .watch_aggregations(
                 subscription,
@@ -874,12 +860,25 @@ impl SignedIn {
             .await;
 
         let threads_task = self.watch_threads(&room_id);
+        let pagination = timeline.live_back_pagination_status().await;
         let bridge_task = (encrypted && !stored_bridge).then(|| self.watch_bridge(&room));
 
         let mut subscriptions = self.state().subscriptions.lock();
         let Some(entry) = subscriptions.get_mut(&subscription) else {
             return Err(RpcCode::Unavailable.into());
         };
+        // Send the snapshot before forwarding changes so it cannot overwrite a newer status.
+        let status_task = pagination.map(|(status, stream)| {
+            core.emit(timeline_pagination_event(subscription, status));
+            let core = Arc::clone(core);
+            spawn(async move {
+                pin_mut!(stream);
+                while let Some(status) = stream.next().await {
+                    core.emit(timeline_pagination_event(subscription, status));
+                }
+            })
+            .abort_on_drop()
+        });
         entry.tasks = status_task
             .into_iter()
             .chain(aggregation_task)
@@ -887,9 +886,6 @@ impl SignedIn {
             .chain(threads_task)
             .chain([task])
             .collect();
-        if let Some(status) = initial_status {
-            core.emit(timeline_pagination_event(subscription, status));
-        }
 
         Ok(SubscribeOk {
             subscription,
@@ -967,15 +963,14 @@ impl SignedIn {
         focus: &TimelineFocusView,
         timeline: &Arc<Timeline>,
         overlay: &Arc<parking_lot::Mutex<TimelineOverlay>>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<std::collections::BTreeSet<OwnedRoomId>>, RpcError>
-    {
+    ) -> Result<(), RpcError> {
         let live = matches!(focus, TimelineFocusView::Live);
         let room_id = &room.room_id().to_owned();
         // The SDK replaces its explicit-room set wholesale. Register before
         // computing the union so concurrent live subscriptions see each other.
         tracing::debug!(%room_id, "subscribe_timeline: waiting for room_subscriptions");
         let session_state = self.state();
-        let mut subscribed = session_state.room_subscriptions.clone().lock_owned().await;
+        let mut subscribed = session_state.room_subscriptions.lock().await;
         tracing::debug!(%room_id, "subscribe_timeline: holding room_subscriptions");
         if self.has_ended() {
             return Err(RpcCode::NotLoggedIn.into());
@@ -1006,7 +1001,7 @@ impl SignedIn {
             return Err(error);
         }
         tracing::debug!(%room_id, "subscribe_timeline: subscriptions synced");
-        Ok(subscribed)
+        Ok(())
     }
 
     /// Sliding sync never asks for bridge state, so the store only has it when

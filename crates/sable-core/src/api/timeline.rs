@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures_util::StreamExt;
 use matrix_sdk::room::{ListThreadsOptions, Receipts};
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
@@ -198,6 +199,9 @@ pub struct PaginateParams {
 pub struct PaginateOk {
     pub direction: PaginationDirection,
     pub reached_end: bool,
+    /// The page added items, so a timeline diff carrying them follows. It can arrive after
+    /// this reply.
+    pub added: bool,
 }
 
 impl SessionHandler for PaginateParams {
@@ -232,18 +236,44 @@ impl SessionHandler for PaginateParams {
             return Ok(PaginateOk {
                 direction,
                 reached_end: true,
+                added: false,
             });
         }
         let _foreground = session.core().begin_foreground_pagination();
+        let before = timeline.items().await;
         let reached_end = match direction {
             PaginationDirection::Backward => timeline.paginate_backwards(count).await,
             PaginationDirection::Forward => timeline.paginate_forwards(count).await,
         }
         .or_failed(session.core(), "paginate")?;
 
+        // The SDK updates the timeline on a separate task after the cache replies.
+        // A page of filtered events emits no additions, so only wait briefly for that task.
+        let added = async {
+            let (_, mut changes) = timeline.subscribe().await;
+            loop {
+                let items = timeline.items().await;
+                if items.len() > before.len()
+                    && (matches!(direction, PaginationDirection::Backward)
+                        || items.back().map(|item| item.unique_id())
+                            != before.back().map(|item| item.unique_id()))
+                {
+                    return true;
+                }
+                if changes.next().await.is_none() {
+                    return false;
+                }
+            }
+        };
         Ok(PaginateOk {
             direction,
             reached_end,
+            added: matrix_sdk::timeout::timeout(
+                Box::pin(added),
+                std::time::Duration::from_millis(100),
+            )
+            .await
+            .unwrap_or(false),
         })
     }
 }
