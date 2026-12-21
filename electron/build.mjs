@@ -55,6 +55,8 @@ if (process.platform === 'linux') {
 const { csp } = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app
   .security;
 const policy = browserCsp(csp);
+policy['img-src'] += ' sable-media:';
+policy['connect-src'] += ' sable-media:';
 
 await build({
   entryPoints: {

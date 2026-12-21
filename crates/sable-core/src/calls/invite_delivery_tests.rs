@@ -99,7 +99,7 @@ async fn setup_room(
         created_ts: crate::now_ms(),
         joined_ts: crate::now_ms(),
         expires_at_ms: None,
-        sticky_event_id: None,
+        membership_event_id: None,
         foci: vec!["wss://focus.example.org".to_owned()],
         screen_sharing: false,
         deafened: false,
@@ -211,7 +211,7 @@ async fn draft_invitations_are_sent_sticky_in_both_wire_formats() {
                     .contains("/send/org.matrix.msc4075.rtc.notification/")
             );
             assert_eq!(content["msc4354_sticky_key"], wire.slot());
-            assert!(content.get("sticky_key").is_none());
+            assert_eq!(content["sticky_key"], wire.slot());
             assert_eq!(
                 content["notification_type"],
                 if direct { "ring" } else { "notification" }
@@ -258,6 +258,34 @@ async fn compatibility_calls_announce_without_sticky_support() {
     let content: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert!(content.get("slot_id").is_none());
     assert_eq!(content["m.relates_to"]["event_id"], "$membership");
+}
+
+#[tokio::test]
+async fn a_new_call_invites_peers_who_left_through_legacy_membership() {
+    let (server, core, room, own) = setup(RtcWire::Deployed, true, false).await;
+    let session = core.signed_in().unwrap();
+    invite_sent(&room, &own, RtcWire::Deployed).await;
+    server
+        .mock_sync()
+        .ok_and_run(&room.client(), |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room.room_id()).add_state_event(
+                    Raw::new(&json!({
+                        "type": "org.matrix.msc3401.call.member",
+                        "state_key": "_@peer:example.org_PEER_m.call",
+                        "event_id": "$peer-left", "sender": "@peer:example.org",
+                        "origin_server_ts": crate::now_ms() + 1, "content": {},
+                    }))
+                    .unwrap()
+                    .cast_unchecked(),
+                ),
+            );
+        })
+        .await;
+    session
+        .announce_call(&room, event_id!("$membership"), &own)
+        .await;
+    assert_eq!(sends(&server).await.len(), 1);
 }
 
 #[tokio::test]
@@ -375,7 +403,10 @@ async fn withdrawal_keeps_other_participants_invited_until_the_slot_closes() {
         assert_eq!(requests.len(), 1);
         assert_sticky(&requests[0]);
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body, json!({"msc4354_sticky_key":wire.slot()}));
+        assert_eq!(
+            body,
+            json!({"msc4354_sticky_key":wire.slot(), "sticky_key":wire.slot()})
+        );
     }
 }
 
@@ -390,7 +421,10 @@ async fn the_last_participant_withdraws_their_invitation_on_leave() {
         assert_eq!(requests.len(), 1);
         assert_sticky(&requests[0]);
         let content: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(content, json!({"msc4354_sticky_key":wire.slot()}));
+        assert_eq!(
+            content,
+            json!({"msc4354_sticky_key":wire.slot(), "sticky_key":wire.slot()})
+        );
     }
 }
 
@@ -428,7 +462,10 @@ async fn withdrawal_preserves_the_current_invitation_sticky_duration() {
                 .contains("/send/org.matrix.msc4075.rtc.notification/")
         );
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body, json!({"msc4354_sticky_key":wire.slot()}));
+        assert_eq!(
+            body,
+            json!({"msc4354_sticky_key":wire.slot(), "sticky_key":wire.slot()})
+        );
     }
 }
 

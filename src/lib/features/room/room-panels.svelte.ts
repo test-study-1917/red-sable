@@ -10,6 +10,14 @@ function preferDesktopMembers(open: boolean): void {
   writeText(membersStorageKey, String(open));
 }
 
+const threadsStorageKey = 'sable-threads-open';
+let desktopThreadsPreferred = readText(threadsStorageKey) === 'true';
+
+function preferDesktopThreads(open: boolean): void {
+  desktopThreadsPreferred = open;
+  writeText(threadsStorageKey, String(open));
+}
+
 export type SidePanel =
   | 'threads'
   | 'attachments'
@@ -90,10 +98,17 @@ export class RoomPanels {
   }
 
   /** Called from a room-change effect, which must not come to depend on the open panel. */
-  reset(): void {
+  reset(desktop = false): void {
     this.threadRootId = null;
     const side = untrack(() => this.side);
-    if (side !== 'members' && side !== 'desktopMembers' && side !== 'widgets') {
+    if (side === 'widgets') return;
+    if (desktop && desktopThreadsPreferred) {
+      untrack(() => {
+        this.#show('threads');
+      });
+      return;
+    }
+    if (side !== 'members' && side !== 'desktopMembers') {
       untrack(() => {
         this.#show(null);
       });
@@ -120,8 +135,14 @@ export class RoomPanels {
     return open;
   }
 
-  toggleThreads(): void {
-    this.#toggle('threads');
+  toggleThreads(desktop: boolean): void {
+    const open = this.#toggle('threads');
+    if (desktop) preferDesktopThreads(open);
+  }
+
+  closeThreads(desktop: boolean): void {
+    this.#set('threads', false);
+    if (desktop) preferDesktopThreads(false);
   }
 
   toggleAttachments(): void {
@@ -143,6 +164,7 @@ export class RoomPanels {
   toggleMembers(desktop: boolean): boolean {
     const open = this.#toggle(desktop ? 'desktopMembers' : 'members');
     if (desktop) preferDesktopMembers(open);
+    if (desktop && open) preferDesktopThreads(false);
     return open;
   }
 

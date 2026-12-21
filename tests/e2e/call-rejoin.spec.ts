@@ -111,11 +111,11 @@ async function inboundAudioBytes(page: Page): Promise<number> {
 }
 
 for (const encrypted of [false, true]) {
-  test(`a call still carries audio after one side leaves and rejoins in ${encrypted ? 'an encrypted' : 'a plain'} room`, async ({
+  test(`audio and reactions work after rejoining and redialling in ${encrypted ? 'an encrypted' : 'a plain'} room`, async ({
     browser,
   }) => {
-    await startCallStack();
     try {
+      await startCallStack();
       const alice = await registerCallUser('alice');
       const bob = await registerCallUser('bob');
       const roomId = await createCallRoom(alice.accessToken, ROOM_NAME, [bob.userId], encrypted);
@@ -146,13 +146,13 @@ for (const encrypted of [false, true]) {
       }
       const alicePage = await aliceContext.newPage();
       const bobPage = await bobContext.newPage();
-      for (const [name, page] of [
-        ['alice', alicePage],
-        ['bob', bobPage],
-      ] as const) {
-        page.on('console', (message) => {
-          console.log(`[${name}] ${message.type()} ${message.text()}`);
-        });
+      const party = alicePage.getByRole('img', { name: /bob.* reacted with 🎉/i });
+      async function reactAndCheckAudio(): Promise<void> {
+        await bobPage.locator('.stage').first().hover();
+        await bobPage.getByRole('button', { name: 'Reactions', exact: true }).first().click();
+        await bobPage.getByRole('button', { name: 'React with party', exact: true }).click();
+        await expect(party).toBeVisible({ timeout: 10_000 });
+        await expectRemoteAudio(alicePage, (await inboundAudioBytes(alicePage)) + 2_000);
       }
 
       try {
@@ -180,17 +180,24 @@ for (const encrypted of [false, true]) {
           await expectRemoteAudio(stayer, stayerBefore + 2_000);
         }
 
+        await reactAndCheckAudio();
         await leaveCall(alicePage);
         await leaveCall(bobPage);
         await enterCall(alicePage, /^Start call$/);
         await enterCall(bobPage, 'Accept');
         await expectRemoteAudio(alicePage, 0);
         await expectRemoteAudio(bobPage, 0);
+        // A retrying assertion could let a leaked reaction expire in the new call.
+        expect(await party.count()).toBe(0);
+        await reactAndCheckAudio();
+        await expect(party).toHaveCount(0, { timeout: 8_000 });
       } catch (error) {
         console.log(await callStackLogs());
         await alicePage.screenshot({ path: 'test-results/alice.png' });
         await bobPage.screenshot({ path: 'test-results/bob.png' });
         throw error;
+      } finally {
+        await Promise.all(contexts.map((context) => context.close()));
       }
     } finally {
       await stopCallStack();

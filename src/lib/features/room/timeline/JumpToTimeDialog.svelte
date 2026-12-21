@@ -60,8 +60,7 @@
     }
   }
 
-  async function jump(): Promise<void> {
-    const at = value === '' ? Number.NaN : new Date(value).getTime();
+  async function jump(at = value === '' ? Number.NaN : new Date(value).getTime()): Promise<void> {
     if (Number.isNaN(at) || searching) return;
 
     searching = true;
@@ -123,6 +122,9 @@
           setDay(7);
         }}>{i18n.t('room.jumpLastWeek')}</Button
       >
+      <Button size="small" variant="secondary" disabled={searching} onclick={() => void jump(0)}>
+        {i18n.t('room.jumpBeginning')}
+      </Button>
     </div>
 
     {#if outcome === 'missing'}

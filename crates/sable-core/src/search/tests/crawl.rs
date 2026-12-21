@@ -199,7 +199,7 @@ async fn test_back_pagination_reaches_the_index_and_notifies_it() {
 }
 
 #[async_test]
-async fn test_the_crawler_deepens_a_room_and_records_reaching_its_start() {
+async fn test_the_crawler_deepens_a_room_past_an_empty_page_and_records_reaching_its_start() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
 
@@ -245,6 +245,22 @@ async fn test_the_crawler_deepens_a_room_and_records_reaching_its_start() {
 
     server
         .mock_room_messages()
+        .match_from("previous")
+        .ok(RoomMessagesResponseTemplate::default().end_token("page-two"))
+        .mock_once()
+        .mount()
+        .await;
+    assert!(matches!(
+        session.crawl_once(&room_id).await.unwrap(),
+        CrawlOutcome::Batch(CrawlBatch {
+            reached_start: false,
+            exhausted: false,
+            ..
+        })
+    ));
+    server
+        .mock_room_messages()
+        .match_from("page-two")
         .ok(RoomMessagesResponseTemplate::default().events(vec![
             factory
                 .text_msg("older archaeology")

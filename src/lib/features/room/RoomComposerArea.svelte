@@ -20,11 +20,11 @@
     roomName: string;
     room: RoomListItemView | undefined;
     members: readonly MemberView[];
+    roomMentionAudience: number | null;
     roomSession: RoomSession;
     tombstoneJoin: TombstoneJoin;
     rules: RoomRules;
     tombstoned: boolean;
-    mounted: boolean;
     canPost: boolean;
     canReact: boolean;
     composer?: ConversationComposer;
@@ -38,11 +38,11 @@
     roomName,
     room,
     members,
+    roomMentionAudience,
     roomSession,
     tombstoneJoin,
     rules,
     tombstoned,
-    mounted,
     canPost,
     canReact,
     composer = $bindable(),
@@ -86,31 +86,30 @@
 {:else if rules.blocking}
   <RoomRulesBanner onView={() => (rules.open = true)} />
 {:else}
-  <RoomPresencePrompt {roomId} roomName={room?.display_name ?? ''} />
-  {#if mounted}
-    <ScheduledMessages
-      {roomId}
-      revision={conversation.scheduledRevision}
-      editing={conversation.context?.kind === 'schedule' ? conversation.context.eventId : null}
-      onEdit={conversation.editScheduled}
-    />
-    <ConversationComposer
-      bind:this={composer}
-      {conversation}
-      {roomId}
-      roomMembers={members}
-      onSchedule={schedulingSupported && room?.encrypted === false
-        ? conversation.schedule
-        : undefined}
-      {canReact}
-      {roomName}
-      readOnly={!canPost}
-      encrypted={room?.encrypted ?? null}
-      onDeleteEdited={conversation.redact}
-      onEditLast={conversation.editLast}
-      onEditNext={conversation.editNext}
-      {onReplyStep}
-      {onJumpToContext}
-    />
-  {/if}
+  <RoomPresencePrompt {roomId} roomName={room ? roomName : ''} />
+  <ScheduledMessages
+    {roomId}
+    revision={conversation.scheduledRevision}
+    editing={conversation.context?.kind === 'schedule' ? conversation.context.eventId : null}
+    onEdit={conversation.editScheduled}
+  />
+  <ConversationComposer
+    bind:this={composer}
+    {conversation}
+    {roomId}
+    roomMembers={members}
+    {roomMentionAudience}
+    onSchedule={schedulingSupported && room?.encrypted === false
+      ? conversation.schedule
+      : undefined}
+    {canReact}
+    {roomName}
+    readOnly={!canPost}
+    encrypted={room?.encrypted ?? null}
+    onDeleteEdited={conversation.redact}
+    onEditLast={conversation.editLast}
+    onEditNext={conversation.editNext}
+    {onReplyStep}
+    {onJumpToContext}
+  />
 {/if}

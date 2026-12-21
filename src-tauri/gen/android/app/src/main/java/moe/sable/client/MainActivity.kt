@@ -82,6 +82,7 @@ class MainActivity : TauriActivity() {
     nativeProxyRelay(filesDir.absolutePath)?.let(::routeWebViewThrough)
     val reporting = getSharedPreferences("sentry", MODE_PRIVATE).getBoolean("enabled", false)
     NativeSentry.apply(this, reporting)
+    UploadKeepAlive.attach(this)
     enableEdgeToEdge()
     val heldAnswer = intent.takeIf { CallAnswer.waitsForUnlock(this, it) }
     if (heldAnswer != null) setIntent(Intent(Intent.ACTION_MAIN))
@@ -620,6 +621,11 @@ class MainActivity : TauriActivity() {
     @Keep
     @JvmStatic
     @Suppress("unused")
+    fun reportUploadsNative(loaded: Long, total: Long) = UploadKeepAlive.report(loaded, total)
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
     fun setKeepScreenOnNative(on: Boolean) {
       val activity = instance ?: return
       activity.runOnUiThread {
@@ -627,6 +633,20 @@ class MainActivity : TauriActivity() {
           activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
           activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+      }
+    }
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
+    fun setSecureWindowNative(secure: Boolean) {
+      val activity = instance ?: return
+      activity.runOnUiThread {
+        if (secure) {
+          activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+          activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
       }
     }

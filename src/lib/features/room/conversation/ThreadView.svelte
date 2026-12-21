@@ -14,6 +14,7 @@
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
   import { useThreadSidebar } from '#lib/features/sidebar/thread-sidebar.svelte.js';
   import PanelHeader from '#lib/ui/primitives/PanelHeader.svelte';
@@ -48,6 +49,7 @@
     sidePanel?: boolean;
     backLabel?: string;
     members?: readonly MemberView[];
+    roomMentionAudience?: number | null;
     readOnly?: boolean;
     canRedactOwn?: boolean;
     canRedactOthers?: boolean;
@@ -70,6 +72,7 @@
     sidePanel = false,
     backLabel,
     members = [],
+    roomMentionAudience,
     readOnly = false,
     canRedactOwn = true,
     canRedactOthers = false,
@@ -110,7 +113,7 @@
     publicRoom: () => roomList.byId(roomId)?.join_rule === 'public',
     threadRoot: untrack(() => rootEventId),
     canRedactOwn: () => canRedactOwn,
-    beforeSend: () => returnToThread(),
+    beforeSend: () => (preferences.jumpToLatestOnSend ? returnToThread() : Promise.resolve()),
     afterSend: (id) => {
       donateSentMessage(core, roomList.byId(id));
       threadSidebar?.noteReply(id, rootEventId, original);
@@ -368,6 +371,7 @@
       {conversation}
       {roomId}
       threadRoot={rootEventId}
+      {roomMentionAudience}
       {roomName}
       {readOnly}
       {canReact}

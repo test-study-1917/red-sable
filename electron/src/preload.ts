@@ -38,6 +38,17 @@ ipcRenderer.on('sable-pick-screen', (_event, request: number, sources: ScreenSha
 contextBridge.exposeInMainWorld('sableElectron', {
   setCallShortcuts: (bindings: DesktopCallShortcut[]) =>
     ipcRenderer.invoke('sable-call-shortcuts', bindings) as Promise<void>,
+  onCaptureApps: (callback: (running: boolean) => void) => {
+    const listener = (_event: IpcRendererEvent, running: boolean) => {
+      callback(running);
+    };
+    ipcRenderer.on('sable-capture-apps', listener);
+    ipcRenderer.send('sable-capture-apps-watch', true);
+    return () => {
+      ipcRenderer.removeListener('sable-capture-apps', listener);
+      ipcRenderer.send('sable-capture-apps-watch', false);
+    };
+  },
   onCallShortcut: (callback: (event: DesktopCallShortcutEvent) => void) => {
     const listener = (_event: IpcRendererEvent, value: DesktopCallShortcutEvent) => {
       callback(value);
@@ -53,6 +64,9 @@ contextBridge.exposeInMainWorld('sableElectron', {
   autostartAvailable: process.argv.includes('--sable-autostart'),
   setBadge: (count: number, overlay: string | null) =>
     ipcRenderer.invoke('sable-badge', count, overlay) as Promise<void>,
+  keepDisplayAwake: (on: boolean) => {
+    ipcRenderer.send('sable-keep-display-awake', on);
+  },
   requestAttention: () => {
     ipcRenderer.send('sable-request-attention');
   },

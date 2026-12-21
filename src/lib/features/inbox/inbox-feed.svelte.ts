@@ -7,6 +7,46 @@ import { backfillSignal, NOTIFICATION_GROUP_LIMIT } from './inbox';
 
 export type InboxFeedCommands = Pick<Rpc['notifications'], 'inbox' | 'backfillInbox'>;
 
+// A sync burst can announce the same inbox through messages, receipts and counts.
+// Keep the first update responsive and always read again after the last change.
+export class InboxRefresh {
+  #running = false;
+  #pending = false;
+  #disposed = false;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly load: () => Promise<void>) {}
+
+  get current(): boolean {
+    return !this.#disposed && !this.#pending;
+  }
+
+  request(reason: 'initial' | 'change' = 'change'): void {
+    if (this.#disposed) return;
+    if (this.#running || this.#timer !== undefined) {
+      this.#pending = true;
+      return;
+    }
+    this.#pending = false;
+    this.#running = true;
+    if (reason === 'change') {
+      this.#timer = setTimeout(() => {
+        this.#timer = undefined;
+        if (this.#pending) this.request();
+      }, 200);
+    }
+    void this.load().finally(() => {
+      this.#running = false;
+      if (this.#pending) this.request();
+    });
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    clearTimeout(this.#timer);
+  }
+}
+
 export class InboxFeed {
   items = $state.raw<InboxItemView[]>([]);
   counts = $state.raw<InboxCounts>({

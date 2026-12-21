@@ -936,6 +936,55 @@ async fn permalink_timeline_loads_and_contains_its_target() {
 }
 
 #[tokio::test]
+async fn forward_pagination_reports_only_pages_that_added_items() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!forward:example.org");
+    let target = event_id!("$target");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    server
+        .mock_room_event_context()
+        .match_event_id()
+        .ok(RoomContextResponseTemplate::new(
+            factory.text_msg("target").event_id(target).into_event(),
+        )
+        .end("next"))
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_room_messages()
+        .match_from("next")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            factory.text_msg("newer").event_id(event_id!("$newer")),
+        ]))
+        .mock_once()
+        .mount()
+        .await;
+
+    let core = core_for(&server, client).await;
+    let response = core
+        .run(SubscribeParams {
+            room_id: room_id.to_owned(),
+            focus: TimelineFocusView::Event {
+                event_id: target.to_owned(),
+            },
+            hidden_events: false,
+        })
+        .await
+        .unwrap();
+    let page = || crate::api::timeline::PaginateParams {
+        subscription: response.subscription,
+        direction: crate::protocol::PaginationDirection::Forward,
+        count: 20,
+    };
+    assert!(core.run(page()).await.unwrap().added);
+    assert!(!core.run(page()).await.unwrap().added);
+}
+
+#[tokio::test]
 async fn history_page_without_a_search_database_uses_the_date_anchors_and_decrypts() {
     check_dated_history_pages(false).await;
 }
@@ -1386,6 +1435,13 @@ async fn a_limited_sync_right_after_a_member_load_does_not_refetch_members() {
         )
         .await;
     assert!(!client.get_room(room_id).unwrap().are_members_synced());
+    core.run(SubscribeParams {
+        room_id: room_id.to_owned(),
+        focus: TimelineFocusView::Live,
+        hidden_events: false,
+    })
+    .await
+    .unwrap();
     core.run(members()).await.unwrap();
 }
 
@@ -2039,10 +2095,25 @@ async fn concurrent_first_access_returns_one_live_timeline() {
 
     let owned_room_id = room_id.to_owned();
     let (first, second) = tokio::join!(
-        session.timeline(&owned_room_id),
-        session.timeline(&owned_room_id)
+        session.live_timeline(&owned_room_id, false),
+        session.live_timeline(&owned_room_id, false)
     );
     assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+}
+
+#[tokio::test]
+async fn one_off_timeline_reads_leave_the_cache_alone() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!once:example.org");
+    server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+
+    session.timeline(&room_id.to_owned()).await.unwrap();
+    assert!(session.state().timelines.lock().get(room_id).is_none());
 }
 
 #[tokio::test]
@@ -2466,7 +2537,7 @@ async fn media_config_is_cached_per_account_and_supports_legacy_servers() {
                 .run(crate::api::messages::MediaConfigParams {})
                 .await
                 .unwrap();
-            assert_eq!(response.upload_size, upload_size);
+            assert_eq!(response.upload_size, Some(upload_size));
         }
     }
 }
@@ -2817,6 +2888,94 @@ async fn a_room_read_elsewhere_reports_the_server_unread_count() {
     assert_eq!(item.num_unread_messages(), 2);
     assert_eq!(summary.unread, 0);
     assert_eq!(summary.highlight, 0);
+    assert!(!summary.counts.partial);
+}
+
+#[tokio::test]
+async fn a_gap_after_the_receipt_marks_the_local_count_partial() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!gap-after-receipt:example.org");
+    let me = client
+        .user_id()
+        .expect("the mock client is logged in")
+        .to_owned();
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let receipt = factory
+        .read_receipts()
+        .add(
+            event_id!("$one"),
+            &me,
+            ReceiptType::Read,
+            ReceiptThread::Unthreaded,
+        )
+        .into_event();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("one").event_id(event_id!("$one")))
+                .add_receipt(receipt),
+        )
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap")
+                .add_timeline_event(factory.text_msg("two").event_id(event_id!("$two")))
+                .add_timeline_event(factory.text_msg("three").event_id(event_id!("$three")))
+                .set_unread_notifications_count(json!({
+                    "notification_count": 0,
+                    "highlight_count": 0,
+                })),
+        )
+        .await;
+    let item =
+        matrix_sdk_ui::room_list_service::RoomListItem::from(client.get_room(room_id).unwrap());
+
+    let counts = || {
+        super::view::room_list_item(
+            &item,
+            &std::collections::HashMap::new(),
+            &ruma::push::Ruleset::new(),
+            &crate::nicknames::Nicknames::default(),
+        )
+        .counts
+    };
+    assert_eq!(counts().unread, 2);
+    assert!(counts().partial);
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).set_unread_notifications_count(json!({
+                "notification_count": 45, "highlight_count": 0,
+            })),
+        )
+        .await;
+    assert_eq!(counts().unread, 45);
+    assert!(!counts().partial);
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                factory
+                    .read_receipts()
+                    .add(
+                        event_id!("$three"),
+                        &me,
+                        ReceiptType::Read,
+                        ReceiptThread::Unthreaded,
+                    )
+                    .into_event(),
+            ),
+        )
+        .await;
+    assert_eq!(counts().unread, 0);
+    assert!(!counts().partial);
 }
 
 #[tokio::test]

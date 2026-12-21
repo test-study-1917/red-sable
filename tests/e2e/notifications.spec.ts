@@ -54,7 +54,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 for (const opened of [false, true]) {
-  test(`shows ordinary channel messages in browser notifications and the inbox (opened: ${String(opened)})`, async ({
+  test(`notifies for channel messages but only puts mentions in the focused inbox (opened: ${String(opened)})`, async ({
     page,
     app,
     admin,
@@ -97,12 +97,15 @@ for (const opened of [false, true]) {
       )
       .toEqual([{ title: roomName, body: `${GUEST_DISPLAY_NAME}: ${body}` }]);
 
-    await page.goto('/inbox');
-    const entry = page
-      .getByRole('region', { name: 'Notifications' })
-      .getByRole('listitem')
-      .filter({ hasText: body });
-    await expect(entry.getByRole('link', { name: roomName })).toBeVisible();
+    await expect(app.roomLink(roomName)).toHaveClass(/\bunread\b/);
+    const mention = `${admin.userId}: please review the patch`;
+    await guest.sendMessage(roomId, mention, { 'm.mentions': { user_ids: [admin.userId] } });
+    await app.openInbox();
+    const entries = page.getByRole('region', { name: 'Notifications' }).getByRole('listitem');
+    await expect(
+      entries.filter({ hasText: mention }).getByRole('link', { name: roomName })
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(entries.filter({ hasText: body })).toHaveCount(0);
   });
 }
 

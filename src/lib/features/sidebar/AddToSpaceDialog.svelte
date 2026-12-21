@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type { RoomListItemView } from '#src/generated/protocol';
   import { i18n } from '#lib/i18n.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -52,9 +53,9 @@
     if (!next) close();
   }}
   variant="verification"
-  label={i18n.t('room.addToSpaceTitle', { name: room.name ?? room.room_id })}
+  label={i18n.t('room.addToSpaceTitle', { name: redactName(room.name, room.room_id) })}
 >
-  <h2>{i18n.t('room.addToSpaceTitle', { name: room.name ?? room.room_id })}</h2>
+  <h2>{i18n.t('room.addToSpaceTitle', { name: redactName(room.name, room.room_id) })}</h2>
   <TextInput
     id={fieldId}
     bind:value={search}
@@ -66,6 +67,7 @@
   {:else}
     <ul class="targets" {@attach scrollHint}>
       {#each targets as space (space.room_id)}
+        {@const name = redactName(space.name, space.room_id)}
         <li>
           <label class="menu-item target">
             <input
@@ -75,13 +77,8 @@
                 toggle(space.room_id);
               }}
             />
-            <Avatar
-              size="small"
-              id={space.room_id}
-              src={space.display_avatar_url}
-              name={space.name}
-            />
-            <span class="name">{space.name ?? space.room_id}</span>
+            <Avatar size="small" id={space.room_id} src={space.display_avatar_url} {name} />
+            <span class="name">{name}</span>
           </label>
         </li>
       {/each}

@@ -1,3 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { CDPSession } from '@playwright/test';
+
 import { expect, test, SIGNED_OUT } from './fixtures/test';
 import { historyItems, readMarkerItem, timelineItem } from './fixtures/timeline-items';
 import {
@@ -360,6 +363,37 @@ async function loadScrollableHistory(core: FakeCoreDriver, timeline: RoomTimelin
   await timeline.waitForScrollSettled();
 }
 
+// Pace each contact at 60 Hz so Chromium derives the fling from the finger's release velocity.
+async function flick(
+  client: CDPSession,
+  { x, y, yDistance, speed }: { x: number; y: number; yDistance: number; speed: number }
+) {
+  const start = Date.now() / 1000;
+  const duration = yDistance / speed;
+  const steps = Math.ceil(duration * 60);
+  await client.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    timestamp: start,
+    touchPoints: [{ x, y }],
+  });
+  for (let step = 1; step <= steps; step++) {
+    const progress = step / steps;
+    const timestamp = start + duration * progress;
+    const waitMs = timestamp * 1000 - Date.now();
+    if (waitMs > 0) await delay(waitMs);
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      timestamp,
+      touchPoints: [{ x, y: y + yDistance * progress }],
+    });
+  }
+  await client.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    timestamp: start + duration + 0.001,
+    touchPoints: [],
+  });
+}
+
 const PROBE_HTML =
   '<div id="probe" style="height:300px;overflow:auto;position:relative"><div style="height:2000px"><div class="item" data-event-id="probe" style="position:absolute;top:600px">Reader</div></div></div>';
 
@@ -643,13 +677,11 @@ test('mobile native momentum crosses the original rendered window', async ({
   if (!box) throw new Error('missing timeline bounds');
   await timeline.viewport.evaluate(instrumentSelfWrites);
   const client = await page.context().newCDPSession(page);
-  await client.send('Input.synthesizeScrollGesture', {
+  await flick(client, {
     x: box.x + box.width / 2,
     y: box.y + box.height / 3,
     yDistance: initialExtent + box.height * 2,
     speed: 4000,
-    preventFling: false,
-    gestureSourceType: 'touch',
   });
   expect(initialOffset - (await timeline.scrollTop())).toBeGreaterThan(initialExtent);
   expect(await page.evaluate(() => window.__e2eSelfWriteCount)).toBe(0);
@@ -989,13 +1021,11 @@ test.describe('touch', () => {
       });
       const x = box.x + box.width / 2;
       const y = box.y + 60;
-      await client.send('Input.synthesizeScrollGesture', {
+      await flick(client, {
         x,
         y,
         yDistance: 96,
         speed: 1000,
-        preventFling: false,
-        gestureSourceType: 'touch',
       });
       await nextFrames(page, 30);
       expect(await viewport.evaluate((node) => node.scrollTop)).toBeLessThan(888);
@@ -1034,13 +1064,11 @@ test.describe('touch', () => {
           });
 
           if (momentum) {
-            await client.send('Input.synthesizeScrollGesture', {
+            await flick(client, {
               x,
               y: startY,
               yDistance: STEP * STEPS,
               speed: 1000,
-              preventFling: false,
-              gestureSourceType: 'touch',
             });
           } else {
             await client.send('Input.dispatchTouchEvent', {

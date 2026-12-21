@@ -96,6 +96,40 @@ test.each([
   expect(labels.some((label) => label.includes('Pin message'))).toBe(offered);
 });
 
+test.each([false, true])(
+  'the message bookmark follows the menu action when collapsed=%s',
+  async (collapsed) => {
+    const roomId = '!room:example.org';
+    const bookmark = {
+      bookmark_id: 'bmk_item',
+      event_id: '$item',
+      room_id: roomId,
+      room_name: null,
+      sender: null,
+      body_preview: null,
+      event_ts: 0,
+      bookmarked_ts: 0,
+    };
+    const commands = {
+      ...core,
+      setBookmark: ({ bookmarked }: { bookmarked: boolean }) => Promise.resolve(bookmarked),
+      bookmarks: () => Promise.resolve([bookmark]),
+    };
+    render(TimelineItemHarness, {
+      props: { core: commands, item: { item: item(false), collapsed, roomId } },
+    });
+    const message = document.querySelector('.message');
+    await openMenu(message);
+    await press(menuItem('Bookmark'));
+
+    const mark = await screen.findByLabelText('Bookmarked');
+    expect(mark.closest(collapsed ? '.collapsed-time' : 'time')).not.toBeNull();
+    await openMenu(message);
+    await press(menuItem('Remove bookmark'));
+    expect(mark).not.toBeInTheDocument();
+  }
+);
+
 test('edits an own image caption without dropping its media details', async () => {
   const onEdit = vi.fn();
   core.fetchMedia.mockResolvedValue(new Uint8Array());

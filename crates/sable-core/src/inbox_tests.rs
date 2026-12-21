@@ -264,6 +264,55 @@ async fn the_inbox_can_be_searched_by_sender() {
 }
 
 #[tokio::test]
+async fn mentions_read_one_receipt_set_and_pick_up_profile_changes_without_full_member_lookups() {
+    let server = MatrixMockServer::new().await;
+    let (client, reads) = crate::store_reads::counting_client(&server).await;
+    let (core, _events) = crate::test_support::signed_in_core(&server, client.clone()).await;
+    let session = core.signed_in().unwrap();
+    let room_id = room_id!("!room:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    for (name, event_id) in [("Alice", "$first"), ("Renamed", "$second")] {
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_state_event(factory.member(User::Alice).display_name(name))
+                    .set_unread_notifications_count(
+                        json!({"notification_count": 2, "highlight_count": 2}),
+                    ),
+            )
+            .await;
+        let raw =
+            Raw::from_json_string(message(event_id, 200, client.user_id()).to_string()).unwrap();
+        reads.reset();
+        let mut entry = session
+            .inbox_entry(&room, &raw, &[Action::Notify])
+            .await
+            .unwrap();
+        assert_eq!(entry.sender_name.as_deref(), Some(name));
+        assert_eq!(reads.state(), 0);
+        entry.highlight = true;
+        session
+            .record_inbox(notifying(vec![entry]), BTreeMap::new(), BTreeMap::new())
+            .await
+            .unwrap();
+    }
+    reads.reset();
+    let (items, _) = session
+        .inbox_notifications(
+            InboxFilter::Mentions,
+            false,
+            30,
+            None,
+            InboxScope::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(reads.of("get_user_room_receipt_event"), 4);
+}
+
+#[tokio::test]
 async fn highlights_keep_inbox_notifications_unread() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 1).await;
@@ -391,6 +440,57 @@ async fn a_direct_room_records_messages_the_push_rules_did_not_notify() {
         .await
         .unwrap();
     assert!(entry.is_direct);
+}
+
+#[tokio::test]
+async fn a_room_rule_that_notifies_every_event_records_messages_and_upgrades_but_not_state_changes()
+{
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room) = setup(&server, 1).await;
+    room.request_encryption_state().await.unwrap();
+    core.settings
+        .notification_content
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let state = |event_id: &str, kind: &str, content: serde_json::Value| {
+        json!({"type": kind, "state_key": "", "event_id": event_id,
+            "sender": User::Alice, "origin_server_ts": 1, "content": content})
+    };
+    let record = async |event: serde_json::Value| {
+        let raw = serde_json::from_value(event).unwrap();
+        core.signed_in()
+            .unwrap()
+            .inbox_entry(&room, &raw, &[Action::Notify])
+            .await
+    };
+
+    assert!(
+        record(state("$name", "m.room.name", json!({"name": "new"})))
+            .await
+            .is_none()
+    );
+    assert!(
+        record(state("$topic", "m.room.topic", json!({"topic": "new"})))
+            .await
+            .is_none()
+    );
+    assert!(
+        record(state(
+            "$create",
+            "m.room.create",
+            json!({"room_version": "11"})
+        ))
+        .await
+        .is_none()
+    );
+    assert!(record(message("$message", 1, None)).await.is_some());
+    let upgrade = record(state(
+        "$upgrade",
+        "m.room.tombstone",
+        json!({"body": "moved", "replacement_room": "!new:example.org"}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(upgrade.body.as_deref(), Some("upgraded this room"));
 }
 
 #[tokio::test]
@@ -896,8 +996,10 @@ async fn unread_backfill_resumes_after_five_empty_pages() {
         let mock = Mock::given(method("GET")).and(path_regex("/messages$"));
         let mock = if page == 0 {
             mock.and(query_param_is_missing("from"))
+                .and(query_param("limit", "50"))
         } else {
             mock.and(query_param("from", format!("p{page}")))
+                .and(query_param("limit", "100"))
         };
         let mut event = message(
             &format!("$p{page}"),
@@ -1054,6 +1156,7 @@ async fn a_cached_notification_does_not_stop_backfill_before_a_missing_one() {
         (Some("older"), None, "$missing", 100),
     ] {
         let mock = Mock::given(method("GET")).and(path_regex("/messages$"));
+        let mock = mock.and(query_param("limit", "50"));
         let mock = if let Some(from) = from {
             mock.and(query_param("from", from))
         } else {
@@ -1134,6 +1237,71 @@ async fn a_silent_reaction_does_not_hide_an_unread_mention() {
     let counts = page.counts.unwrap();
     assert_eq!((counts.total, counts.mentions), (1, 1));
     assert!(!counts.room_events);
+}
+
+#[tokio::test]
+async fn revealing_an_edits_original_does_not_repeat_unread_backfill() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue};
+
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let factory = EventFactory::new().room(room.room_id()).sender(User::Alice);
+    let edit = factory
+        .text_msg("edited")
+        .edit(
+            event_id!("$original"),
+            RoomMessageEventContent::text_plain("edited").into(),
+        )
+        .event_id(event_id!("$edit"));
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room.room_id())
+                .set_timeline_limited()
+                .set_timeline_prev_batch("older")
+                .add_timeline_event(edit)
+                .set_unread_notifications_count(
+                    json!({"notification_count": 1, "highlight_count": 1}),
+                ),
+        )
+        .await;
+
+    let original = message("$original", 100, client.user_id());
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "chunk": [original], "state": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (1, false)
+    );
+    let stored = session.stored_inbox().await.unwrap();
+    assert_eq!(
+        stored.unread_scans[room.room_id()].head.as_deref(),
+        Some(event_id!("$edit"))
+    );
+
+    room.update_and_save_room_info(|mut info| {
+        info.set_latest_event(LatestEventValue::Remote(TimelineEvent::from_plaintext(
+            Raw::from_json_string(original.to_string()).unwrap(),
+        )));
+        (info, RoomInfoNotableUpdateReasons::LATEST_EVENT)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        session
+            .backfill_inbox(false, Some(room.room_id()))
+            .await
+            .unwrap(),
+        (0, false)
+    );
 }
 
 #[test]
@@ -1624,7 +1792,7 @@ fn merge_drops_the_oldest_past_the_cap() {
 #[test]
 fn unread_stops_at_the_receipt_and_the_server_count() {
     let mut state = RoomReadState {
-        receipt_ts: 15,
+        receipt_ts: Some(15),
         remaining: 1,
     };
 
@@ -1988,8 +2156,8 @@ async fn focused_counts_exclude_room_badges_and_count_each_reply_once() {
         .await
         .unwrap();
     let state = serde_json::from_value(json!({
-        "type": "m.room.name", "event_id": "$rename", "sender": User::Alice, "state_key": "",
-        "origin_server_ts": 600, "content": {"name": "New name"}
+        "type": "m.room.tombstone", "event_id": "$upgrade", "sender": User::Alice, "state_key": "",
+        "origin_server_ts": 600, "content": {"body": "moved", "replacement_room": "!new:example.org"}
     }))
     .unwrap();
     let state = session

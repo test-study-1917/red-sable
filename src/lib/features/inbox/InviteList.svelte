@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeIcon';
   import LockSimpleIcon from 'phosphor-svelte/lib/LockSimpleIcon';
@@ -57,7 +60,7 @@
   );
   let groups = $derived.by(() => {
     const triaged = invites.map((room) =>
-      triageInvite(room, triage.get(room.room_id), (userId) => names.name(userId))
+      triageInvite(room, triage.get(room.room_id), (userId) => names.rawName(userId))
     );
     return INVITE_GROUPS.map((group) => ({
       group,
@@ -86,6 +89,32 @@
   $effect(() => {
     triage.refresh(pending.map((invite) => invite.room_id));
   });
+
+  let highlighted = $state<string | null>(null);
+
+  $effect(() => {
+    const roomId = page.url.searchParams.get('room');
+    if (!roomId || !triage.ready) return;
+    const target = groups.find(({ members }) =>
+      members.some((invite) => invite.room.room_id === roomId)
+    );
+    if (!target) return;
+    if (target.group === 'spam') spamOpen = true;
+    highlighted = roomId;
+
+    const url = new URL(page.url.href);
+    url.searchParams.delete('room');
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- rewrites the query of the current, already resolved URL
+    void goto(`${url.pathname}${url.search}`, { replace: true, reset: false, state: page.state });
+  });
+
+  function highlightInvite(card: HTMLElement): () => void {
+    card.scrollIntoView({ block: 'nearest' });
+    const timer = setTimeout(() => {
+      highlighted = null;
+    }, 3000);
+    return () => clearTimeout(timer);
+  }
 
   function setDismissed(roomId: string, next: boolean): void {
     const write = next ? dismissedInvites.dismiss(roomId) : dismissedInvites.restore(roomId);
@@ -231,7 +260,7 @@
       {#each blockSenders as sender (sender)}
         <li>
           <span class="sender-name">{names.name(sender)}</span>
-          <span class="sender-id">{sender}</span>
+          <span class="sender-id">{redact(sender)}</span>
         </li>
       {/each}
     </ul>
@@ -251,11 +280,16 @@
 
 {#snippet card(invite: TriagedInvite)}
   {@const room = invite.room}
-  {@const name = room.display_name}
+  {@const name = redactName(room.display_name, room.room_id)}
   {@const from = invite.inviter}
   {@const fromName = from ? names.name(from) : null}
   {@const busy = answers.isAnswering(room.room_id)}
-  <li class="card">
+  {@const focused = highlighted === room.room_id}
+  <li
+    class={['card', { highlighted: focused }]}
+    data-room-id={room.room_id}
+    {@attach focused ? highlightInvite : undefined}
+  >
     <div class="head">
       <Avatar
         id={room.room_id}
@@ -295,11 +329,11 @@
               }}
             >
               {i18n.t('inbox.invitedBy', { name: fromName })}
-              <span>({from})</span>
+              <span>({redact(from)})</span>
             </button>
           {/if}
           {#if room.canonical_alias}
-            <span class="alias">{room.canonical_alias}</span>
+            <span class="alias">{redact(room.canonical_alias)}</span>
           {/if}
         </p>
       </div>
@@ -411,6 +445,20 @@
     display: grid;
     gap: var(--space-400);
     padding: var(--space-400);
+  }
+
+  .card.highlighted {
+    background: var(--primary-container);
+    border-color: var(--primary-main);
+    color: var(--primary-on-container);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .card {
+      transition:
+        background-color var(--motion-slow) var(--motion-easing-standard),
+        border-color var(--motion-slow) var(--motion-easing-standard);
+    }
   }
 
   .head {

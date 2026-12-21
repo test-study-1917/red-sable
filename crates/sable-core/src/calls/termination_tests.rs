@@ -1269,6 +1269,102 @@ async fn rpc_fixture() -> RpcFixture {
 }
 
 #[tokio::test]
+async fn reactions_reference_the_current_device_and_cannot_double_as_controls() {
+    use crate::calls::{content::content, runtime::receive_termination};
+    use crate::protocol::CoreEvent;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{body_json, method, path_regex},
+    };
+
+    let mut f = rpc_fixture().await;
+    let own = f.state.lock().await.own_member();
+    let room_id = f.room.room_id().to_owned();
+    let membership = json!({
+        "type": "org.matrix.msc3401.call.member", "event_id": "$membership", "sender": own.user_id,
+        "state_key": format!("_{}_{}_m.call", own.user_id, own.own_device_id()),
+        "origin_server_ts": 100, "content": content(&room_id, &own, None),
+    });
+    f.server
+        .sync_room(
+            &f.room.client(),
+            JoinedRoomBuilder::new(&room_id)
+                .add_state_event(Raw::new(&membership).unwrap().cast_unchecked()),
+        )
+        .await;
+    let content = json!({
+        "emoji":"🎉", "name":"party", "m.relates_to":{"rel_type":"m.reference","event_id":"$membership"}
+    });
+    let incoming = json!({
+        "event_id":"$reaction", "type":EVENT_TYPE, "sender":own.user_id, "origin_server_ts":120, "unsigned":{"age":0}, "content":content
+    });
+    let mut mixed = incoming.clone();
+    mixed["content"]["io.element.call.terminate"] =
+        json!({"terminated_by":own.user_id, "timestamp":120});
+    let mut moderate = incoming.clone();
+    moderate["content"][super::MODERATE] = json!({"action":"kick"});
+    let mut expired = incoming.clone();
+    expired["unsigned"]["age"] = json!(30_001);
+    let mut before = incoming.clone();
+    before["origin_server_ts"] = json!(99);
+    let mut annotation = incoming.clone();
+    annotation["content"]["m.relates_to"]["rel_type"] = json!("m.annotation");
+    for value in [mixed, moderate, expired, before, annotation] {
+        receive_termination(
+            &f.signed_in,
+            f.signed_in.generation(),
+            f.session,
+            &f.room,
+            &f.state,
+            value.clone(),
+        )
+        .await;
+        assert_eq!(
+            f.events.try_recv().unwrap_err(),
+            tokio::sync::mpsc::error::TryRecvError::Empty,
+            "{value}"
+        );
+    }
+    for _ in 0..2 {
+        receive_termination(
+            &f.signed_in,
+            f.signed_in.generation(),
+            f.session,
+            &f.room,
+            &f.state,
+            incoming.clone(),
+        )
+        .await;
+    }
+    assert!(
+        matches!(f.events.try_recv(), Ok(CoreEvent::CallReaction {device_id, emoji, ..}) if device_id == own.own_device_id().as_str() && emoji == "🎉")
+    );
+    assert_eq!(
+        f.events.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/rooms/.*/send/io\.element\.call\.reaction/.*"))
+        .and(body_json(content))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$sent"})))
+        .expect(1)
+        .mount(f.server.server())
+        .await;
+    f.core
+        .run(crate::api::calls::SendReactionParams {
+            session: f.session,
+            emoji: "🎉".into(),
+            name: "party".into(),
+            sound: None,
+        })
+        .await
+        .unwrap();
+    assert!(f.state.lock().await.termination.ended.is_none());
+}
+
+#[tokio::test]
 async fn a_limited_sync_can_invalidate_memberships_while_end_admission_waits_for_its_claim() {
     use crate::calls::runtime::receive_termination;
     use matrix_sdk::ruma::api::client::sync::sync_events::msc4186;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import PageTitle from '#lib/ui/primitives/PageTitle.svelte';
   import { matrixLinkAction } from '#lib/rooms/matrix-link.js';
   import { MediaQuery } from 'svelte/reactivity';
@@ -33,6 +34,7 @@
   import InlineEdit from './conversation/InlineEdit.svelte';
   import { Conversation } from './conversation/conversation.svelte.js';
   import { donateSentMessage } from '#lib/features/share/donate-sent-message.js';
+  import { roomMentionAudience } from '#lib/features/composer/room-mention.js';
   import { personaSpaces } from '#lib/features/composer/persona-spaces.js';
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { i18n } from '#lib/i18n.js';
@@ -155,7 +157,10 @@
     encrypted: () => resolvedRoom?.encrypted ?? null,
     publicRoom: () => resolvedRoom?.join_rule === 'public',
     canRedactOwn: () => roomSession.permissions?.can_redact_own ?? true,
-    beforeSend: () => timelineList?.resumeLive() ?? resumeLive(),
+    beforeSend: () =>
+      preferences.jumpToLatestOnSend
+        ? (timelineList?.resumeLive() ?? resumeLive())
+        : Promise.resolve(),
     afterSend: (id) => donateSentMessage(core, roomList.byId(id)),
   });
   let settingsOpen = $state(false);
@@ -269,7 +274,7 @@
     untrack(() => conversation.followRoom());
     conversation.forgetRequestedDetails();
     receiptsOpen = false;
-    panels.reset();
+    panels.reset(untrack(() => desktop && !isVoiceRoom));
     threadEventId = null;
     openedLinkedThread = null;
     handledLinkedThread = null;
@@ -432,20 +437,6 @@
       })
   );
 
-  let composerMounted = $state(false);
-  $effect(() => {
-    if (composerMounted) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
-      timer = setTimeout(() => {
-        composerMounted = true;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  });
   let resolvedPermalink = $derived(
     permalinkTarget?.roomId === resolvedRoomId && permalinkTarget.eventId === eventId
       ? permalinkTarget
@@ -457,7 +448,7 @@
   const voiceChatWidth = new PanelWidth('sable-voice-chat-width', 400, 300, 1000);
   voiceChatWidth.restore();
   let callShown = $derived(call.roomId === resolvedRoomId && (call.active || call.failure));
-  let roomName = $derived(resolvedRoom ? resolvedRoom.display_name : roomId);
+  const roomName = $derived(redactName(resolvedRoom?.display_name, roomId));
   let roomAvatar = $derived(resolvedRoom?.avatar_url ?? null);
   let roomTopic = $derived(resolvedRoom?.topic ?? null);
   let isTombstoned = $derived(resolvedRoom?.is_tombstoned ?? false);
@@ -597,6 +588,14 @@
     const userId = core.session?.user_id;
     if (userId) void discoverMeowlnirRooms(core, userId, roomList.rooms);
   });
+
+  const mentionAudience = $derived(
+    roomMentionAudience(
+      roomSession.powerLevels,
+      roomSession.permissions?.own_power_level,
+      memberLoader.members
+    )
+  );
 
   let canManageWidgets = $derived(
     canSendState(
@@ -870,7 +869,7 @@
   }
 
   function toggleThreads(): void {
-    panels.toggleThreads();
+    panels.toggleThreads(false);
   }
 
   function toggleAttachments(): void {
@@ -1029,11 +1028,11 @@
         {roomName}
         room={resolvedRoom}
         members={memberLoader.members}
+        roomMentionAudience={mentionAudience}
         {roomSession}
         {tombstoneJoin}
         {rules}
         tombstoned={isTombstoned}
-        mounted={composerMounted}
         {canPost}
         {canReact}
         onReplyStep={(direction) =>
@@ -1180,6 +1179,7 @@
         rootMessage={timeline.items.find((item) => item.event_id === panels.threadRootId)}
         {roomName}
         members={memberLoader.members}
+        roomMentionAudience={mentionAudience}
         readOnly={!canPost}
         canRedactOwn={roomSession.permissions?.can_redact_own ?? true}
         canRedactOthers={roomSession.permissions?.can_redact_others ?? false}
@@ -1205,7 +1205,7 @@
     {panels}
     room={resolvedRoom}
     roomId={resolvedRoomId}
-    {roomName}
+    roomName={resolvedRoom?.display_name ?? roomId}
     historyItems={timeline.items}
     historyReachesStart={timeline.backwardPagination === 'end'}
     historyReachesLatest={timeline.reachesLatest}

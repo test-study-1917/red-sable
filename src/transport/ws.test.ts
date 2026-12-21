@@ -117,6 +117,82 @@ test('maps websocket RPC replies and server errors', async () => {
   transport.close();
 });
 
+test('limits startup RPCs and sends waiting calls in order as replies arrive', async () => {
+  const transport = createWsTransport({ url: '/_sable/ws' });
+  const calls = Array.from({ length: 10 }, (_, index) =>
+    transport.call('messages.send', { body: String(index) })
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  expect(socket.sent).toHaveLength(8);
+
+  socket.receive({ id: 6, ok: 'sent' });
+  await expect(calls[5]).resolves.toBe('sent');
+  expect(socket.sent[8]).toBe(
+    JSON.stringify({ id: 9, method: 'messages.send', params: { body: '8' } })
+  );
+  socket.receive({ id: 6, ok: 'duplicate' });
+  expect(socket.sent).toHaveLength(9);
+
+  const error = { code: 'rate_limited', retry_after_ms: 100 };
+  socket.receive({ id: 2, error });
+  await expect(calls[1]).rejects.toMatchObject({ detail: error, method: 'messages.send' });
+  expect(socket.sent[9]).toBe(
+    JSON.stringify({ id: 10, method: 'messages.send', params: { body: '9' } })
+  );
+  for (const id of [1, 3, 4, 5, 7, 8, 9, 10]) {
+    socket.receive({ id, ok: id });
+    await expect(calls[id - 1]).resolves.toBe(id);
+  }
+  await vi.advanceTimersByTimeAsync(100);
+  expect(socket.sent).toHaveLength(10);
+  transport.close();
+});
+
+test('closing rejects pending RPCs without blocking HTTP attachments behind them', async () => {
+  const { transport, socket } = await openTransport();
+  const writes = Array.from({ length: 9 }, () => transport.call('messages.send', {}));
+  expect(socket.sent).toHaveLength(8);
+  await transport.sendAttachment({
+    roomId: '!room:example.org',
+    filename: 'a.png',
+    mime: 'image/png',
+    bytes: new Uint8Array([4]),
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+
+  transport.close();
+  for (const write of writes) {
+    await expect(write).rejects.toMatchObject({
+      detail: { code: 'failed', log_id: 'transport closed' },
+    });
+  }
+});
+
+test('a disconnect rejects both in-flight and queued writes without replaying them', async () => {
+  const { transport, socket } = await openTransport();
+  const writes = Array.from({ length: 9 }, () => transport.call('messages.send', {}));
+  expect(socket.sent).toHaveLength(8);
+  socket.disconnect();
+  for (const write of writes) {
+    await expect(write).rejects.toMatchObject({
+      detail: { code: 'failed', log_id: 'websocket closed' },
+    });
+  }
+
+  const fresh = transport.call('session.list_accounts', {});
+  await vi.advanceTimersByTimeAsync(250);
+  const reconnected = FakeWebSocket.instances[1];
+  reconnected.open();
+  expect(reconnected.sent).toEqual([
+    JSON.stringify({ id: 10, method: 'session.list_accounts', params: {} }),
+  ]);
+  reconnected.receive({ id: 10, ok: [] });
+  await expect(fresh).resolves.toEqual([]);
+  transport.close();
+});
+
 test('reconnects with backoff and sends new calls after the socket returns', async () => {
   const { transport, socket } = await openTransport();
   socket.disconnect();
@@ -320,7 +396,7 @@ test.each(['attachment', 'gallery'] as const)(
     const options = vi.mocked(fetch).mock.lastCall?.[1];
     const encoded = new Headers(options?.headers).get('x-sable-request');
     if (!encoded) throw new Error('Missing attachment metadata');
-    const request = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    const request: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
     expect(request).toMatchObject({ in_reply_to: '$original', selected_quote: selectedQuote });
     transport.close();
   }

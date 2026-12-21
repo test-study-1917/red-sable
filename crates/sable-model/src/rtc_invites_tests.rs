@@ -171,6 +171,60 @@ fn targeted_invites_ring_without_direct_room_account_data() {
 }
 
 #[test]
+fn a_legacy_hangup_silences_the_previous_call_even_when_it_decrypts_after_redial() {
+    let announcement = |id, origin, membership| {
+        json!({
+            "type":super::NOTIFICATION_EVENT_TYPE, "event_id":id, "sender":OTHER,
+            "origin_server_ts":origin, "content":{"sender_ts":origin, "lifetime":30000,
+                "notification_type":"ring", "m.mentions":{"user_ids":[ME]},
+                "m.relates_to":{"rel_type":"m.reference","event_id":membership}}
+        })
+    };
+    let membership = |id, origin, content: Value| {
+        json!({
+            "type":"org.matrix.msc3401.call.member", "sender":OTHER, "event_id":id,
+            "state_key":"_@other:example.org_PHONE_m.call", "origin_server_ts":origin, "content":content
+        })
+    };
+    let joined =
+        json!({"application":"m.call", "call_id":"", "scope":"m.room", "device_id":"PHONE"});
+    let first = announcement("$first", 1_000, "$join");
+    let next = announcement("$next", 1_300, "$rejoin");
+    let leave = membership("$left", 1_100, json!({}));
+    let rejoin = membership("$rejoin", 1_200, joined.clone());
+    for decrypt_after_rejoin in [false, true] {
+        let mut state = Invitations::default();
+        state.apply(&membership("$join", 900, joined.clone()), 900, false);
+        state.apply(&leave, 1_100, false);
+        if decrypt_after_rejoin {
+            state.apply(&rejoin, 1_200, false);
+        }
+        assert!(start(&mut state, &first, 1_250).is_empty());
+        assert!(!state.is_active_for("$first", ME, 1_250));
+        state.apply(&rejoin, 1_250, false);
+        assert!(start(&mut state, &first, 1_250).is_empty());
+        let starts = start(&mut state, &next, 1_350);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].id, "$next");
+    }
+
+    let mut group = Invitations::default();
+    group.apply(&membership("$join", 900, joined.clone()), 900, false);
+    group.apply(&json!({
+        "type":"org.matrix.msc3401.call.member", "event_id":"$peer", "sender":"@peer:example.org",
+        "state_key":"_@peer:example.org_PHONE_m.call", "origin_server_ts":1050, "content":joined
+    }), 1_050, false);
+    group.apply(&leave, 1_100, false);
+    assert_eq!(start(&mut group, &first, 1_150).len(), 1);
+
+    let mut live = Invitations::default();
+    assert_eq!(start(&mut live, &first, 1_000).len(), 1);
+    live.apply(&leave, 1_100, false);
+    assert_eq!(live.reconcile(ME, 1_100).1, ["$first"]);
+    assert!(super::validate_snapshot(&first, &[leave], ME, 1_150).is_none());
+}
+
+#[test]
 fn legacy_declines_on_another_device_stop_ringing() {
     let event = json!({
         "type":super::NOTIFICATION_EVENT_TYPE, "event_id":"$legacy", "sender":OTHER,

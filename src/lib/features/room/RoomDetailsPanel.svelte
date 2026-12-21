@@ -1,5 +1,6 @@
 <script lang="ts">
   import { i18n } from '#lib/i18n.ts';
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import BackIcon from 'phosphor-svelte/lib/CaretLeftIcon';
   import DialogFrame from '#lib/ui/primitives/DialogFrame.svelte';
   import PanelHeader from '#lib/ui/primitives/PanelHeader.svelte';
@@ -105,10 +106,13 @@
 
   let topicExpanded = $state(false);
   let actionMenuOpen = $state(false);
+  const roomName = $derived(redactName(room.display_name, room.room_id));
   let tab = $state('members');
   let activeWidgetId = $state<string | null>(null);
   let visibleWidgets = $derived(roomSession.widgets.filter((widget) => !isJitsiWidget(widget)));
-  let activeWidget = $derived(visibleWidgets.find((widget) => widget.id === activeWidgetId) ?? null);
+  let activeWidget = $derived(
+    visibleWidgets.find((widget) => widget.id === activeWidgetId) ?? null
+  );
 
   function jump(eventId: string): void {
     open = false;
@@ -213,7 +217,7 @@
   {/if}
 {/snippet}
 
-<DialogFrame bind:open variant="drawer" label={room.display_name}>
+<DialogFrame bind:open variant="drawer" label={roomName}>
   <aside class="details">
     <PanelHeader>
       {#snippet prefix()}
@@ -251,7 +255,7 @@
               id={room.room_id}
               src={room.avatar_url}
               openable={true}
-              name={room.display_name}
+              name={roomName}
               size="medium"
             >
               {const Icon = $derived(
@@ -265,11 +269,11 @@
             </Avatar>
           </div>
           <h1 class="title">
-            {room.display_name}
+            {roomName}
           </h1>
           {#if room.canonical_alias}
             <span class="subtitle">
-              {room.canonical_alias}
+              {redact(room.canonical_alias)}
             </span>
           {/if}
           <div class="room-badges">

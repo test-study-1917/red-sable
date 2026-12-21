@@ -165,6 +165,7 @@ async fn a_stable_only_server_offers_no_user_scheduling_because_it_cannot_list()
                 ruma::events::room::message::RoomMessageEventContent::text_plain("later"),
                 5000,
                 None,
+                None,
             )
             .await,
         Err(RpcError {

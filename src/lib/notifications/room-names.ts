@@ -204,6 +204,8 @@ export async function roomMode(roomId: string): Promise<NotificationModeView | n
 }
 
 export interface PushContentPolicy {
+  streamerNotifications: 'show' | 'hide' | 'suppress';
+  muteSounds: boolean;
   content: boolean;
   encryptedContent: boolean;
   notifyOnce: boolean;
@@ -228,6 +230,8 @@ export async function pushContentPolicy(): Promise<PushContentPolicy> {
       | Partial<PushContentPolicy>
       | undefined;
     return {
+      streamerNotifications: stored?.streamerNotifications ?? 'show',
+      muteSounds: stored?.muteSounds === true,
       content: stored?.content === true,
       encryptedContent: stored?.encryptedContent === true,
       notifyOnce: stored?.notifyOnce === true,
@@ -238,6 +242,8 @@ export async function pushContentPolicy(): Promise<PushContentPolicy> {
   } catch (error) {
     console.debug('[sable notifications] push content policy unreadable', error);
     return {
+      streamerNotifications: 'show',
+      muteSounds: false,
       content: false,
       encryptedContent: false,
       notifyOnce: false,

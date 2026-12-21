@@ -12,10 +12,18 @@ test.use({
 const historyLength = (page: Page): Promise<number> => page.evaluate(() => history.length);
 
 async function pickRoom(page: Page, name: RegExp): Promise<void> {
-  await page.getByRole('button', { name: 'Back to rooms', exact: true }).click();
+  await page.getByRole('button', { name: /^Back to rooms/ }).click();
   await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('treeitem', { name }).click();
   await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'false');
+}
+
+async function backThroughList(page: Page, roomUrl: string): Promise<void> {
+  await page.goBack();
+  await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(roomUrl);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/rooms$/);
 }
 
 for (const source of ['reply', 'link']) {
@@ -30,8 +38,11 @@ for (const source of ['reply', 'link']) {
       await page.goto('/rooms');
       await page.getByRole('treeitem', { name: /^General/ }).click();
       await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
+      await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'false');
+      const roomUrl = page.url();
       await expect(page.locator('.timeline-viewport:not(.initial)')).toBeVisible();
-      await core.emitTimelineDiff(await core.subscription(), [
+      const subscription = await core.subscription();
+      await core.emitTimelineDiff(subscription, [
         {
           op: 'reset',
           values: [
@@ -69,24 +80,45 @@ for (const source of ['reply', 'link']) {
 
       for (const id of ['one', 'two']) {
         if (returnToLive) await timeline.scrollToBottomAndNotify();
-        if (source === 'link') {
-          await page.getByRole('link', { name: `Jump ${id}`, exact: true }).click();
-        } else {
-          await page.locator(`[data-event-id="$jump-${id}:example.test"] .reply-preview`).click();
-        }
+        const origin = timeline.itemByEventId(`$jump-${id}:example.test`);
+        const trigger =
+          source === 'link'
+            ? origin.getByRole('link', { name: `Jump ${id}`, exact: true })
+            : origin.locator('.reply-preview');
+        await trigger.click();
         await expect
           .poll(() => new URL(page.url()).searchParams.get('event'))
           .toBe(`$target-${id}:example.test`);
-        await expect(page.locator(`[data-event-id="$target-${id}:example.test"]`)).toBeInViewport();
+        await expect(timeline.itemByEventId(`$target-${id}:example.test`)).toBeInViewport();
       }
 
       if (returnToLive) {
+        // Keep the reply's origin distinct from the live edge while reading the original.
+        await core.emitTimelineDiff(subscription, [
+          {
+            op: 'append',
+            values: historyItems({
+              idPrefix: 'newer',
+              label: 'Newer',
+              count: 60,
+              timestampBase: 1_700_000_001_000,
+            }),
+          },
+        ]);
+        if (source === 'reply') {
+          await page.getByRole('button', { name: 'Back to where you were', exact: true }).click();
+          await expect(timeline.itemByEventId('$jump-two:example.test')).toBeInViewport();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('event'))
+            .toBe('$jump-two:example.test');
+        }
         await page.getByRole('button', { name: 'Jump to latest', exact: true }).click();
+        await expect(page).toHaveURL(roomUrl);
+        await expect(timeline.itemByEventId('$newer-59:example.test')).toBeInViewport();
         await expect.poll(() => timeline.distanceFromBottom()).toBeLessThanOrEqual(1);
       }
 
-      await page.goBack();
-      await expect(page).toHaveURL(/\/rooms$/);
+      await backThroughList(page, roomUrl);
     });
   }
 }
@@ -99,17 +131,20 @@ test('mobile: switching rooms from the list replaces the entry, so back leaves t
   await page.goto('/rooms');
   await page.getByRole('treeitem', { name: /^General/ }).click();
   await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
+  await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'false');
   const general = page.url();
   const length = await historyLength(page);
 
   await pickRoom(page, /^Random/);
-  expect(page.url()).not.toBe(general);
+  const random = page.url();
+  expect(random).not.toBe(general);
   await pickRoom(page, /^General/);
+  await expect(page).toHaveURL(general);
   await pickRoom(page, /^Random/);
+  await expect(page).toHaveURL(random);
   expect(await historyLength(page)).toBe(length);
 
-  await page.goBack();
-  await expect(page).toHaveURL(/\/rooms$/);
+  await backThroughList(page, random);
 });
 
 test('mobile: a settings section pops to the menu, and close returns to the page that opened settings', async ({
@@ -120,8 +155,10 @@ test('mobile: a settings section pops to the menu, and close returns to the page
   await page.goto('/rooms');
   await page.getByRole('treeitem', { name: /^General/ }).click();
   await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
-  await page.getByRole('button', { name: 'Back to rooms', exact: true }).click();
+  await page.getByRole('button', { name: /^Back to rooms/ }).click();
+  await expect(page.locator('#drawer-toggle')).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: 'Manage accounts' }).click();
+  await expect(page).toHaveURL(/\/profile$/);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(/\/settings$/);
   await page.getByRole('link', { name: 'Timeline' }).click();
@@ -155,7 +192,7 @@ test('mobile: tabs share one history entry, and back from any of them returns to
   await expect(page).toHaveURL(/\/navigate$/);
   await tab('/profile').click();
   await expect(page).toHaveURL(/\/profile$/);
-  await tab('/rooms').click();
+  await tab('/direct').click();
   await expect(page).toHaveURL(/\/direct$/);
   await page.locator('.navigation-panel .mobile-tools a[href="/inbox"]').click();
   await expect(page).toHaveURL(/\/inbox$/);

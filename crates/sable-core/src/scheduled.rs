@@ -1,6 +1,7 @@
 use crate::api::messages::CancelScheduledParams;
 use crate::api::messages::ScheduleAttachmentParams;
 use crate::api::messages::SendScheduledParams;
+use crate::outgoing::{with_relation, with_selected_quote};
 use std::time::Duration;
 
 use matrix_sdk::ruma::api::client::delayed_events::get_all_delayed_events;
@@ -135,9 +136,16 @@ impl SignedIn {
         content: RoomMessageEventContent,
         delay_ms: u64,
         persona: Option<&crate::protocol::PerMessageProfileView>,
+        selected_quote: Option<crate::protocol::SelectedQuote>,
     ) -> Result<String, RpcError> {
         let mut content =
             serde_json::to_value(content).or_failed(self.core(), "schedule_message")?;
+        if let (Some(quote), serde_json::Value::Object(fields)) = (selected_quote, &mut content) {
+            fields.insert(
+                crate::outgoing::SELECTED_QUOTE.to_owned(),
+                serde_json::json!(quote),
+            );
+        }
         if let Some(profile) = &persona {
             crate::personas::stamp_profile(&mut content, profile);
         }
@@ -186,6 +194,10 @@ impl SignedIn {
             spoiler,
             delay_ms,
             persona,
+            in_reply_to,
+            selected_quote,
+            silent_reply,
+            thread_root,
         }: ScheduleAttachmentParams,
     ) -> Result<String, RpcError> {
         let mime: Mime = mime.parse().map_err(|_| RpcCode::InvalidMedia)?;
@@ -195,10 +207,17 @@ impl SignedIn {
         }
 
         let info = info.unwrap_or_default();
-        let mut content = serde_json::to_value(attachment_content(
-            filename, &mime, url, size, info, spoiler,
-        ))
-        .or_failed(self.core(), "schedule_attachment")?;
+        let reply = self
+            .outgoing_reply(&room_id, in_reply_to, thread_root.as_ref(), silent_reply)
+            .await?;
+        let mut attachment = attachment_content(filename, &mime, url, size, info, spoiler);
+        attachment.extra = with_selected_quote(
+            with_relation(Some(attachment.extra), reply.map(|reply| reply.relation())),
+            selected_quote,
+        )
+        .unwrap_or_default();
+        let mut content =
+            serde_json::to_value(attachment).or_failed(self.core(), "schedule_attachment")?;
         if let Some(profile) = &persona {
             crate::personas::stamp_profile(
                 &mut content,

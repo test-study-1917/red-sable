@@ -5,13 +5,23 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import type { TimelineItemView } from '#src/generated/protocol';
+import { setPreference } from '#lib/settings/preferences.svelte.js';
 import { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
 import { TimelineWindow } from '#lib/timeline/timeline-window.js';
 
 vi.mock('#lib/core/context.js');
-vi.mock('#lib/rooms/room-list.svelte.js', () => ({ useRoomList: () => ({ rooms: [] }) }));
+vi.mock('#lib/rooms/room-list.svelte.js', () => ({
+  useRoomList: () => ({ rooms: [], roomSpaces: () => undefined, byId: () => undefined }),
+  findRoomByPathId: () => undefined,
+}));
 vi.mock('#lib/personas/personas.svelte.js', () => ({
-  usePersonaStore: () => ({ personas: [], load: () => Promise.resolve() }),
+  usePersonaStore: () => ({
+    personas: [],
+    load: () => Promise.resolve(),
+    ready: () => Promise.resolve(),
+    associationFor: () => undefined,
+    selectionFor: () => null,
+  }),
 }));
 vi.mock('../messages/event-items.svelte.js', () => ({
   useEventItems: () => ({ get: () => undefined }),
@@ -26,6 +36,8 @@ import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.ts';
 afterEach(() => {
   vi.restoreAllMocks();
   core.fetchMedia.mockReset();
+  core.rpc.messages.send.mockClear();
+  setPreference('jumpToLatestOnSend', false);
   mediaViewerState.close();
 });
 
@@ -259,6 +271,47 @@ test('a plain thread offers no jump back to the thread', async () => {
   expect(await screen.findByRole('button', { name: 'Open reply.png' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeInTheDocument();
 });
+
+test.each([false, true])(
+  'sending in a focused thread respects jumpToLatestOnSend=%s',
+  async (jump) => {
+    setPreference('jumpToLatestOnSend', jump);
+    const startThread = vi
+      .spyOn(RoomTimeline.prototype, 'startThread')
+      .mockImplementation(function (this: RoomTimeline) {
+        this.mode = { kind: 'thread', rootEventId: '$root' };
+        this.items = [image('$root', 'first.png')];
+        this.hasSnapshot = true;
+        return Promise.resolve();
+      });
+    vi.spyOn(RoomTimeline.prototype, 'start').mockImplementation(function (this: RoomTimeline) {
+      this.mode = { kind: 'focused', eventId: '$older' };
+      this.items = [image('$root', 'first.png'), image('$older', 'older.png')];
+      return Promise.resolve();
+    });
+    vi.spyOn(RoomTimeline.prototype, 'stop').mockResolvedValue();
+    core.rpc.messages.send.mockResolvedValueOnce(null);
+    const user = userEvent.setup({ delay: null });
+    render(ThreadViewHarness, {
+      panel: {
+        roomId: '!room:example.org',
+        rootEventId: '$root',
+        focusEventId: '$older',
+        onClose: () => {},
+      },
+    });
+    await screen.findByRole('button', { name: 'Jump to latest' });
+    screen.getByRole('combobox').focus();
+    await user.paste('reply');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    await vi.waitFor(() => {
+      expect(core.rpc.messages.send).toHaveBeenCalledWith(
+        expect.objectContaining({ thread_root: '$root', body: 'reply' })
+      );
+    });
+    expect(startThread).toHaveBeenCalledTimes(jump ? 2 : 1);
+  }
+);
 
 test('a reply opened on its context jumps back to the live thread', async () => {
   vi.spyOn(Element.prototype, 'animate').mockImplementation(

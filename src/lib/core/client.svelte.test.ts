@@ -1011,6 +1011,40 @@ test('scheduling an attachment uploads it before creating its delayed event', as
   });
 });
 
+test('scheduling a quoted file keeps its silent thread reply after upload', async () => {
+  const fake = fakeTransport({
+    'session.delayed_events_supported': true,
+    'messages.schedule_attachment': 'delayed-image',
+  });
+  fake.transport.uploadMedia = () => Promise.resolve('mxc://example.org/later');
+  const core = createCoreClient(() => fake.transport);
+  const selectedQuote = { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12 };
+  const file = new File(['image'], 'later.png', { type: 'image/png' });
+  await core.media.scheduleAttachment(
+    '!room:example.org',
+    file,
+    Date.now() + 30_000,
+    true,
+    null,
+    undefined,
+    {
+      threadRoot: '$root',
+      inReplyTo: '$target',
+      silentReply: true,
+      selectedQuote,
+    }
+  );
+  const scheduled = fake.called.find((call) => call.method === 'messages.schedule_attachment');
+  expect(scheduled?.params).toMatchObject({
+    thread_root: '$root',
+    in_reply_to: '$target',
+    silent_reply: true,
+    selected_quote: selectedQuote,
+    spoiler: true,
+    url: 'mxc://example.org/later',
+  });
+});
+
 test('a scheduled file carries the animation and GIF flags the core would set on sending', async () => {
   const fake = fakeTransport({
     'session.delayed_events_supported': true,

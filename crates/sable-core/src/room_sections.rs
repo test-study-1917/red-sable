@@ -190,6 +190,7 @@ const fn add_unread(total: &mut RoomUnreadView, counts: RoomUnreadView) {
     total.notifying = total.notifying.saturating_add(counts.notifying);
     total.highlight = total.highlight.saturating_add(counts.highlight);
     total.marked |= counts.marked;
+    total.partial |= counts.partial;
 }
 
 /// `None` for a muted room.
@@ -222,12 +223,16 @@ fn badge_counts(
 ) -> RoomUnreadView {
     let counts = row.counts;
     let Some(mode) = badge_mode(row, quiet, shown, options) else {
-        return counts;
+        return RoomUnreadView {
+            partial: false,
+            ..counts
+        };
     };
     match mode {
         BadgeModeView::Quiet => RoomUnreadView {
             unread: counts.highlight,
             notifying: 0,
+            partial: false,
             ..counts
         },
         BadgeModeView::Mentions => RoomUnreadView {

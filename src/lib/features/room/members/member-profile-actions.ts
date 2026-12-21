@@ -2,7 +2,7 @@ import { copyText } from '#lib/platform/clipboard.js';
 import { t } from '#lib/i18n.js';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 import { isCoreError } from '#src/transport';
-import { openExternalUrl, opensExternalUrls } from '#lib/platform/external-links.js';
+import { asksBeforeOpening, openWebLink } from '#lib/platform/external-links.js';
 import { toasts } from '#lib/ui/toasts.svelte.js';
 
 export function moderationErrorMessage(cause: unknown): string {
@@ -40,12 +40,9 @@ export class MemberProfileActions {
   }
 
   openServer(homeserver: string): void {
-    const url = `https://${homeserver}`;
-    if (!opensExternalUrls()) {
-      window.open(url, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    void openExternalUrl(url).catch((error: unknown) => {
+    const url = new URL('https://' + homeserver);
+    if (asksBeforeOpening(url, homeserver)) return;
+    void openWebLink(url.href).catch((error: unknown) => {
       console.warn('[sable profile] external link unavailable', url, error);
     });
   }

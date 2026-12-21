@@ -181,6 +181,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         notifying: Math.max(raw.notifying, raw.highlight),
         highlight: raw.highlight,
         marked: raw.marked_unread,
+        partial: false,
       },
     });
     const room: RoomListItemView = summary({
@@ -587,6 +588,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
     >();
     const arrivals: TimelineItemView[] = [];
     const coreTimelines = new Map<number, TimelineItemView[]>();
+    const threadSnapshots = new Map<string, TimelineItemView[]>();
     const applyCoreDiff = (items: TimelineItemView[], diff: VectorDiff<TimelineItemView>): void => {
       switch (diff.op) {
         case 'append':
@@ -723,8 +725,9 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             notifying: total.notifying + entry.counts.notifying,
             highlight: total.highlight + entry.counts.highlight,
             marked: total.marked || entry.counts.marked,
+            partial: total.partial || entry.counts.partial,
           }),
-          { unread: 0, notifying: 0, highlight: 0, marked: false }
+          { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false }
         ),
         unread_rooms: members
           .filter((entry) => entry.counts.unread > 0 || entry.counts.highlight > 0)
@@ -1630,6 +1633,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           redactable: false,
           visibility: 'always',
         };
+        if (focus.kind === 'thread') {
+          const snapshot = threadSnapshots.get(focus.root_event_id);
+          if (snapshot) return { subscription, items: [...snapshot], aggregations: [] };
+        }
         if (workerMode === 'thread_discovery' && focus.kind === 'thread') {
           return {
             subscription,
@@ -1711,7 +1718,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
               ],
             });
           }, 750);
-          return { direction: params.direction, reached_end: true };
+          return { direction: params.direction, reached_end: true, added: true };
         }
         if (workerMode === 'unread_catchup') {
           const items = timelineItems(roomName);
@@ -1728,6 +1735,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             return {
               direction: params.direction,
               reached_end: state.oldest === 0,
+              added: state.oldest < previous,
             };
           }
           state.page += 1;
@@ -1748,7 +1756,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
               ],
             });
           }, 50);
-          return { direction: params.direction, reached_end: state.page >= 3 };
+          return { direction: params.direction, reached_end: state.page >= 3, added: true };
         }
         if (workerMode === 'unread_history' || workerMode === 'unread_context_error') {
           if (params.direction === 'backward') {
@@ -1761,11 +1769,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             subscription: params.subscription,
             diffs: [{ op: 'append', values }],
           });
-          return { direction: params.direction, reached_end: false };
+          return { direction: params.direction, reached_end: false, added: values.length > 0 };
         }
         if (workerMode === 'forward_history') {
           if (params.direction === 'backward') {
-            return { direction: params.direction, reached_end: true };
+            return { direction: params.direction, reached_end: true, added: false };
           }
           state.page += 1;
           const page = state.page;
@@ -1790,15 +1798,21 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
                   },
                 ]
               : items.slice((page - 1) * 5, page * 5);
-          port.emit({
-            type: 'timeline_diff',
-            subscription: params.subscription,
-            diffs: values.map((value) => ({ op: 'push_back' as const, value })),
-          });
-          return { direction: params.direction, reached_end: page >= 16 };
+          window.setTimeout(() => {
+            port.emit({
+              type: 'timeline_diff',
+              subscription: params.subscription,
+              diffs: values.map((value) => ({ op: 'push_back' as const, value })),
+            });
+          }, 250);
+          return { direction: params.direction, reached_end: page >= 16, added: values.length > 0 };
+        }
+        if (params.direction === 'forward') {
+          return { direction: params.direction, reached_end: true, added: false };
         }
         state.page += 1;
         const page = state.page;
+        const diffs = paginationDiffs(roomName, page);
         const reachedEnd =
           workerMode === 'endless_history'
             ? false
@@ -1813,7 +1827,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           port.emit({
             type: 'timeline_diff',
             subscription: params.subscription,
-            diffs: paginationDiffs(roomName, page),
+            diffs,
           });
           port.emit({
             type: 'timeline_pagination',
@@ -1822,7 +1836,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             reached_start: reachedEnd,
           });
         }, paginationDelay());
-        return { direction: params.direction, reached_end: reachedEnd };
+        return { direction: params.direction, reached_end: reachedEnd, added: diffs.length > 0 };
       },
       'timeline.event_items': (params) => {
         const candidateRoom = rooms.get(params.room_id);
@@ -2252,7 +2266,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             reply = { id: request.id, ok };
             if (method === 'timeline.subscribe') {
               const subscribed = ok as RpcResult<Rpc['timeline']['subscribe']>;
-              coreTimelines.set(subscribed.subscription, [...subscribed.items]);
+              const items = [...subscribed.items];
+              coreTimelines.set(subscribed.subscription, items);
+              const { focus } = params as RpcParams<Rpc['timeline']['subscribe']>;
+              if (focus?.kind === 'thread') threadSnapshots.set(focus.root_event_id, items);
             }
           } catch (error) {
             if (!(error instanceof FakeCoreError)) throw error;

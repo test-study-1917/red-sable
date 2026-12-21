@@ -33,6 +33,10 @@ export type ThemeMode = 'system' | 'dark' | 'light';
 export type ShowRoomIcon = 'always' | 'sometimes' | 'collapsed' | 'never';
 export type MessagePreviews = 'off' | 'direct' | 'rooms' | 'all';
 export type SearchIndexLimit = '128' | '256' | '512' | '1024' | '2048' | '4096';
+export const STREAMER_NOTIFICATIONS = ['hide', 'suppress'] as const;
+export type StreamerNotifications = (typeof STREAMER_NOTIFICATIONS)[number];
+export const APP_LOCK_GRACE = ['immediate', '1m', '5m', '15m'] as const;
+export type AppLockGrace = (typeof APP_LOCK_GRACE)[number];
 export type PersonaPickerSortOrder = 'manual' | 'alphabetical-asc' | 'alphabetical-desc' | 'recent';
 
 export const SEARCH_INDEX_LIMITS: readonly SearchIndexLimit[] = [
@@ -457,6 +461,8 @@ const SETTINGS = {
   }),
   sendAttachmentAsCaption: toggle(true, { account: true }),
   sendAttachmentsAsGallery: toggle(false, { account: true }),
+  confirmExternalLinks: toggle(false),
+  trustedLinkDomains: text(''),
   imageMetadata: choice<ImageMetadata>(['location', 'all', 'keep'], 'location'),
   matrixLinkSelector: choice<MatrixLinkSelector>(['sable', 'matrix', 'custom'], 'sable', {
     account: true,
@@ -485,6 +491,15 @@ const SETTINGS = {
   sendTypingNotifications: toggle(true, { account: true, perAccount: true }),
   sendReadReceipts: toggle(true, { account: true, perAccount: true }),
   sendPresence: toggle(true, { account: true, perAccount: true }),
+  streamerMode: toggle(false, { device: true }),
+  streamerModeAuto: toggle(true, { device: true }),
+  streamerHidePersonalInfo: toggle(true, { device: true }),
+  streamerNotifications: choice<StreamerNotifications>(STREAMER_NOTIFICATIONS, 'hide', {
+    device: true,
+  }),
+  streamerMuteSounds: toggle(true, { device: true }),
+  appLock: toggle(false, { device: true }),
+  appLockGrace: choice<AppLockGrace>(APP_LOCK_GRACE, 'immediate', { device: true }),
   blurMedia: toggle(false, { account: true }),
   blurAvatars: toggle(false, { account: true }),
   blurEmotes: toggle(false, { account: true }),
@@ -582,6 +597,7 @@ const SETTINGS = {
   soundsScreenshareStopVolume: range(0, 2.0, 1, { device: true }),
   soundsCallJoinVolume: range(0, 2.0, 1, { device: true }),
   soundsCallLeaveVolume: range(0, 2.0, 1, { device: true }),
+  soundsCallReactionVolume: range(0, 2.0, 1, { device: true }),
   soundsIncomingCallVolume: range(0, 2.0, 1, { device: true }),
   soundsOutgoingCallVolume: range(0, 2.0, 1, { device: true }),
 

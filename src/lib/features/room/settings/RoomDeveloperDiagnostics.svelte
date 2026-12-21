@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { copyText } from '#lib/platform/clipboard.js';
   import type { RoomListItemView, UnreadDiagnosticsView } from '#src/generated/protocol';
   import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
@@ -93,7 +94,7 @@
 
 <SettingsSection headingId="room-developer-room" title={i18n.t('room.devRoomTitle')}>
   <ul class="settings-rows">
-    <SettingsRow title={i18n.t('room.devRoomId')} description={room.room_id}>
+    <SettingsRow title={i18n.t('room.devRoomId')} description={redact(room.room_id)}>
       <IconButton
         variant="subtle"
         size="small"

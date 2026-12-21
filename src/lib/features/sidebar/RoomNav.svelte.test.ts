@@ -38,12 +38,18 @@ const roomsFixture = vi.hoisted(() => {
         subspaces: [],
         calendars: [],
         invites: [],
-        unread: { unread: 0, notifying: 0, highlight: 0, marked: false },
+        unread: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
         unread_rooms: [],
         descendants: [],
       },
     badgeUnreadFor: (room: RoomListItemView): RoomUnreadView =>
-      fixture.badges.get(room.room_id) ?? { unread: 0, notifying: 0, highlight: 0, marked: false },
+      fixture.badges.get(room.room_id) ?? {
+        unread: 0,
+        notifying: 0,
+        highlight: 0,
+        marked: false,
+        partial: false,
+      },
     quietRoomIds: new Set<string>(),
     notificationsFor: (room: RoomListItemView) => roomNotifications(room),
   };
@@ -159,6 +165,7 @@ beforeEach(() => {
 
 afterEach(() => {
   mediaViewerState.close();
+  setPreference('streamerMode', false);
   setPreference('showHome', false);
   setPreference('roomSort', 'recent');
   setPreference('directSort', 'recent');
@@ -497,12 +504,14 @@ test('the space menu sorts rooms by latest message within their groups', async (
     })
   );
   visit('/space/!sort%3Aexample.org', { spaceId });
-  onTestFinished(() => setSortSpaceByLatestMessage(spaceId, false));
+  onTestFinished(() => {
+    setSortSpaceByLatestMessage(spaceId, false);
+  });
   await mountNav();
 
   const messageRooms = () => roomNames().filter((name) => name !== category.name);
   expect(messageRooms()).toEqual(['Empty', 'Older', 'Newer', 'Nested first', 'Nested second']);
-  await user.click(screen.getByRole('button', { name: 'nav.listOptions' }));
+  await user.click(screen.getByRole('button', { name: 'nav.spaceListOptions' }));
   const sort = await screen.findByRole('menuitemcheckbox', { name: 'nav.sortByLatestMessage' });
   await user.click(sort);
   expect(sort).toHaveAttribute('aria-checked', 'true');
@@ -869,6 +878,7 @@ async function expectBanner(source: string, name: string): Promise<void> {
   await user.click(await screen.findByRole('button', { name: `common.viewBanner:${name}` }));
   expect(mediaViewerState.standaloneItem).toMatchObject({ source, filename: name });
   mediaViewerState.close();
+  setPreference('streamerMode', false);
 }
 
 test.each([
@@ -1188,6 +1198,43 @@ test('switching the voice participant layout moves the avatars and keeps the ful
   const list = screen.getByRole('list', { name: 'nav.voiceLive:4' });
   expect(within(list).getAllByRole('button')).toHaveLength(4);
   expect(row('Voice').querySelector('.voice-face')).toBeNull();
+});
+
+test('streamer mode masks sidebar invites and unnamed call participants without hiding display names', async () => {
+  observeImmediately();
+  core.userProfile.mockImplementation((userId: string) =>
+    Promise.resolve({
+      display_name: userId === '@ada:example.test' ? 'Ada' : null,
+      avatar_url: null,
+    })
+  );
+  const invite = makeRoom({
+    room_id: '!invited:example.test',
+    state: 'invited',
+    name: null,
+    latest_event: latest('invitation', 1, { sender: '@ada:example.test' }),
+  });
+  const voice = makeRoom({
+    room_id: '!voice:example.test',
+    name: 'Voice',
+    room_kind: 'voice',
+    call_participants: ['@bob:hs.test'],
+  });
+  roomsFixture.rooms = [invite, voice];
+  listSections(sectionView('home', { rooms: [voice.room_id], invites: [invite.room_id] }));
+  const { container } = await mountNav();
+  expect(await screen.findByText('@ada:example.test')).toBeVisible();
+  expect(await screen.findByText('@bob:hs.test')).toBeVisible();
+  setPreference('streamerMode', true);
+  await tick();
+  expect(container.textContent).not.toMatch(/example.test|hs.test/);
+  expect(container.querySelector('.invite-name')).toHaveTextContent('!••••••••');
+  expect(container.querySelector('.invite-text')).toHaveTextContent('Ada');
+  expect(container.querySelector('.call-participant')).toHaveTextContent('@••••••••');
+  setPreference('streamerMode', false);
+  await tick();
+  expect(screen.getByText('@ada:example.test')).toBeVisible();
+  expect(screen.getByText('@bob:hs.test')).toBeVisible();
 });
 
 test('a participant sharing their screen is tagged live to people outside the call', async () => {
@@ -1646,6 +1693,29 @@ test('a muted room marked unread by hand keeps its dot and no count', async () =
   await mountNav();
   expect(row('Muted').querySelector('.unread-badge-dot')).toBeInTheDocument();
   expect(row('Muted').querySelector('.unread-badge-count')).not.toBeInTheDocument();
+});
+
+test('a gap shows a lower bound alongside a room with an exact server count', async () => {
+  setPreference('showUnreadCounts', true);
+  onTestFinished(() => {
+    setPreference('showUnreadCounts', false);
+  });
+  roomsFixture.rooms = [
+    makeRoom({ room_id: '!gap:example.org', name: 'Gap', unread: 20 }),
+    makeRoom({ room_id: '!full:example.org', name: 'Full', unread: 45, notifying: 45 }),
+  ];
+  listBadges({
+    '!gap:example.org': { unread: 20, partial: true },
+    '!full:example.org': { unread: 45, notifying: 45 },
+  });
+
+  await mountNav();
+  expect(
+    within(row('Gap')).getByRole('img', { name: 'nav.unreadMessagesAtLeast:20' })
+  ).toHaveTextContent('20+');
+  expect(within(row('Full')).getByRole('img', { name: 'nav.unreadMessages:45' }).textContent).toBe(
+    '45'
+  );
 });
 
 test('a room set to all messages badges its unread messages in green', async () => {

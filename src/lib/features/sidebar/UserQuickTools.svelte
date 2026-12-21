@@ -3,12 +3,14 @@
   import { page } from '$app/state';
   import { i18n } from '#lib/i18n.js';
   import type { InboxCounts } from '#src/generated/protocol';
+  import { InboxRefresh } from '#lib/features/inbox/inbox-feed.svelte.js';
   import { useCoreClient } from '#lib/core/context.js';
   import {
     defaultSettingsSection,
     openSettingsOver,
   } from '#lib/features/settings/settings-navigation.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
+  import { isPlainClick } from '#lib/ui/plain-click.js';
   import { paletteState } from '#lib/ui/shortcuts/palette-state.svelte.js';
   import UnreadBadge from '#lib/ui/primitives/UnreadBadge.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
@@ -39,10 +41,7 @@
   $effect(() => {
     inboxCounts = null;
     if (!core.session) return;
-    let active = true;
-    let serial = 0;
-    async function refresh(): Promise<void> {
-      const current = ++serial;
+    const refresh = new InboxRefresh(async () => {
       try {
         const response = await core.rpc.notifications.inbox({
           filter: 'all',
@@ -51,19 +50,17 @@
           limit: 0,
           before_ts: null,
         });
-        if (active && current === serial) {
-          inboxCounts = response.counts ?? null;
-        }
+        if (refresh.current) inboxCounts = response.counts ?? null;
       } catch (cause) {
         console.warn('[sable inbox bell] unread check failed', cause);
       }
-    }
-    const stop = core.subscribeEvents((event) => {
-      if (event.type === 'inbox_changed') void refresh();
     });
-    void refresh();
+    const stop = core.subscribeEvents((event) => {
+      if (event.type === 'inbox_changed') refresh.request();
+    });
+    refresh.request('initial');
     return () => {
-      active = false;
+      refresh.dispose();
       stop();
     };
   });
@@ -89,6 +86,13 @@
 
   function activateTool(event: MouseEvent, href: string): void {
     if (mobile) {
+      if (href === '/navigate' && isPlainClick(event)) {
+        if (page.url.pathname === href) {
+          document.querySelector<HTMLInputElement>('.navigate-page [role="combobox"]')?.focus();
+          return;
+        }
+        paletteState.raiseKeyboard();
+      }
       onNavigate?.(href);
       return;
     }
@@ -147,7 +151,10 @@
       type="button"
       class="quick-tool {toolClass} nav-tab nav-tab-outlined selection-layer"
       aria-label={i18n.t('shortcuts.paletteTitle')}
-      onclick={() => (paletteState.open = true)}
+      onclick={() => {
+        paletteState.raiseKeyboard();
+        paletteState.open = true;
+      }}
     >
       <span class="nav-tab-hit-area" aria-hidden="true"></span>
       <span class="tool-icon" aria-hidden="true"><ListMagnifyingGlassIcon /></span>

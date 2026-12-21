@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
+  import { flushSync } from 'svelte';
   import { validQuote } from '../messages/selected-quote.js';
   import { setQuoteFocus } from '../messages/quote-focus.svelte.js';
   import ReplyIcon from 'phosphor-svelte/lib/ArrowBendUpRightIcon';
@@ -56,7 +58,11 @@
   let headerHeight = $state(0);
   let quote = $derived(validQuote(reply.selected_quote) ? reply.selected_quote : null);
   function jumpToQuote(): void {
-    if (quote) setQuoteFocus({ roomId, eventId: reply.event_id, quote });
+    if (quote) {
+      setQuoteFocus({ roomId, eventId: reply.event_id, quote });
+      // Same-event and thread jumps measure an already mounted row synchronously.
+      flushSync();
+    }
     onJumpToEvent?.(reply.event_id);
   }
 
@@ -82,7 +88,9 @@
     return member ? member.display_name : (reply.sender_name ?? target?.sender_name ?? null);
   });
   let nameBase = $derived(
-    persona?.display_name ?? roomName ?? sender ?? i18n.t('timeline.unknownSender')
+    persona?.display_name ??
+      roomName ??
+      (sender ? redact(sender) : i18n.t('timeline.unknownSender'))
   );
   let name = $derived(
     reply.sender_mentioned && !nameBase.startsWith('@') ? `@${nameBase}` : nameBase

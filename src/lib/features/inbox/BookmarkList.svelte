@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type { BookmarkView } from '#src/generated/protocol';
   import { tick } from 'svelte';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -39,7 +40,7 @@
 
   function roomName(roomId: string, fallback: string | null): string {
     const room = roomList.byId(roomId);
-    return room ? room.display_name : (fallback ?? roomId);
+    return redactName(room?.display_name ?? fallback, roomId);
   }
 
   async function toggle(bookmark: BookmarkView): Promise<boolean> {

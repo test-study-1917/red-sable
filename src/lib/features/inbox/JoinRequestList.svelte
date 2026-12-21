@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { redact, redactName } from '#lib/privacy/redact.js';
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
-  import { memberName } from '#lib/rooms/member-listing.js';
   import {
     canApprove,
     canDeny,
@@ -37,12 +37,13 @@
   <ul>
     {#each requests.pending as request (joinRequestKey(request))}
       {@const member = request.member}
+      {@const name = redactName(member.display_name, member.user_id)}
       <li>
-        <Avatar id={member.user_id} name={memberName(member)} size="small" />
+        <Avatar id={member.user_id} {name} size="small" />
         <div class="identity">
-          <span class="name">{memberName(member)}</span>
-          <span class="user-id">{member.user_id}</span>
-          <span class="room">{request.room.display_name}</span>
+          <span class="name">{name}</span>
+          <span class="user-id">{redact(member.user_id)}</span>
+          <span class="room">{redactName(request.room.display_name, request.room.room_id)}</span>
         </div>
         <div class="actions">
           {#if canApprove(request)}

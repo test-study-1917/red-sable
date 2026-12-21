@@ -13,6 +13,7 @@ mod debug_log;
 #[expect(unsafe_code, reason = "FFI call")]
 mod ios;
 mod map_tiles;
+mod media_scheme;
 #[cfg(target_os = "android")]
 mod mobile;
 #[cfg(mobile)]
@@ -720,6 +721,19 @@ fn spawn_event_pump<R: tauri::Runtime>(
                     sentry::capture_failure(log_id, context, report);
                 }
             }
+            #[cfg(target_os = "android")]
+            if let Some(uploads) = batch.iter().rev().find_map(|event| match event {
+                CoreEvent::UploadsChanged { uploads } => Some(*uploads),
+                CoreEvent::SessionEnded { .. } => Some(sable_core::protocol::UploadsView {
+                    loaded: 0,
+                    total: 0,
+                    failed: false,
+                }),
+                _ => None,
+            }) && let Err(error) = mobile::keep_uploads_alive(uploads)
+            {
+                tracing::warn!(%error, "upload service not updated");
+            }
             event_sink.send(std::mem::take(&mut batch));
 
             if showing.is_empty() {
@@ -784,6 +798,7 @@ fn with_platform_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
     let builder = builder.plugin(tauri_plugin_geolocation::init());
 
     let builder = builder
+        .plugin(tauri_plugin_biometric::init())
         .plugin(tauri_plugin_sharekit::init())
         .plugin(tauri_plugin_native_audio::init());
 
@@ -833,6 +848,10 @@ fn app_builder(sentry_client: Option<&::sentry::Client>) -> tauri::Builder<tauri
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notifications::init())
         .register_asynchronous_uri_scheme_protocol(map_tiles::TILE_URI_SCHEME, map_tiles::respond)
+        .register_asynchronous_uri_scheme_protocol(
+            media_scheme::MEDIA_URI_SCHEME,
+            media_scheme::respond,
+        )
         .on_page_load(|webview, payload| {
             if payload.event() != tauri::webview::PageLoadEvent::Started {
                 return;
@@ -867,6 +886,7 @@ pub fn run() {
             call,
             subscribe_events,
             fetch_media,
+            media_scheme::media_url,
             forget_media,
             import_persona_avatar,
             send_attachment,
@@ -935,6 +955,8 @@ pub fn run() {
             ios::set_keep_screen_on,
             #[cfg(target_os = "ios")]
             ios::set_badge_count,
+            #[cfg(target_os = "ios")]
+            ios::set_app_lock_cover,
             #[cfg(target_os = "android")]
             mobile::copy_image_to_clipboard,
             #[cfg(target_os = "android")]
@@ -950,7 +972,9 @@ pub fn run() {
             #[cfg(target_os = "android")]
             mobile::set_keep_screen_on,
             #[cfg(target_os = "android")]
-            mobile::set_window_background
+            mobile::set_window_background,
+            #[cfg(target_os = "android")]
+            mobile::set_app_lock_cover
         ])
         .build(tauri::generate_context!())
     {

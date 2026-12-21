@@ -96,7 +96,7 @@ function setup(
     disabledIn: () => false,
     select: () => Promise.resolve(),
     save: () => Promise.resolve(),
-    load: () => Promise.resolve(),
+    ready: () => Promise.resolve(),
     ...store,
   };
   const personas = {
@@ -355,7 +355,11 @@ test('a reply notifies the author it answers', async () => {
   expect(sendMessage).toHaveBeenCalledWith(
     ROOM,
     'sure',
-    expect.objectContaining({ in_reply_to: '$one:example.org', silent_reply: false })
+    expect.objectContaining({
+      in_reply_to: '$one:example.org',
+      silent_reply: false,
+      mentions: ['@ana:example.org'],
+    })
   );
 });
 
@@ -451,6 +455,9 @@ test.each([
     const { conversation } = fixture;
     const file = new File(['picture'], 'picture.png', { type: 'image/png' });
     const mentions = { user_ids: ['@bea:example.org'], room: false };
+    const sentMentions = silentReply
+      ? mentions
+      : { ...mentions, user_ids: [...mentions.user_ids, '@ana:example.org'] };
 
     for (const kind of ['attachment', 'gallery', 'gif', 'location'] as const) {
       conversation.reply('$one:example.org');
@@ -463,7 +470,7 @@ test.each([
           expect.objectContaining({
             inReplyTo: '$one:example.org',
             silentReply,
-            mentions,
+            mentions: sentMentions,
             threadRoot,
           })
         );
@@ -475,7 +482,7 @@ test.each([
           expect.objectContaining({
             inReplyTo: '$one:example.org',
             silentReply,
-            mentions,
+            mentions: sentMentions,
             threadRoot,
           })
         );
@@ -546,9 +553,11 @@ test('a picked GIF is uploaded instead of linked when reuploading is on', async 
   };
 
   await fixture.conversation.sendGif(ROOM, gif);
-  expect(fetched).toHaveBeenCalledWith(
+  const [url, init] = fetched.mock.lastCall ?? [];
+  expect(url).toBe(
     'https://embeds.test/_soliditas/gifs/media?url=https%3A%2F%2Fmedia.tenor.com%2Fabc123%2Fcat.gif'
   );
+  expect(init?.signal).toBeInstanceOf(AbortSignal);
   expect(fixture.sendGif).not.toHaveBeenCalled();
   const [, file] = fixture.sendAttachment.mock.lastCall as unknown as [string, File];
   expect([file.name, file.type, file.size]).toEqual(['cat.gif', 'image/gif', 3]);
@@ -1035,7 +1044,7 @@ function rescheduling(
     core,
     personas: {
       personas: [],
-      load: () => Promise.resolve(),
+      ready: () => Promise.resolve(),
       selectionFor: () => null,
       associationFor: () => undefined,
     } as unknown as PersonaStore,
@@ -1324,13 +1333,14 @@ test('media replies retain the same selected passage as text replies', async () 
   );
   const h = setup([item('$one:example.org', '@ana:example.org')], '@kris:example.org');
   const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4 };
-  const select = () =>
+  const select = () => {
     h.conversation.reply('$one:example.org', {
       of: '$one:example.org',
       body: 'Hello',
       html: null,
       selectedQuote,
     });
+  };
   const file = new File(['image'], 'image.png', { type: 'image/png' });
   select();
   await h.conversation.sendAttachment(ROOM, file);
@@ -1370,4 +1380,120 @@ test('media replies retain the same selected passage as text replies', async () 
   expect(h.sendGif).toHaveBeenLastCalledWith(
     expect.objectContaining({ in_reply_to: '$one:example.org', selected_quote: selectedQuote })
   );
+  select();
+  h.conversation.toggleSilentReply();
+  await h.conversation.schedule(ROOM, 'later', null, Date.now() + 60_000);
+  expect(h.schedule).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      in_reply_to: '$one:example.org',
+      silent_reply: true,
+      selected_quote: selectedQuote,
+    })
+  );
+});
+
+test('a sent edit leaves the composer before the server answers', async () => {
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+  expect(fixture.conversation.context).toBeNull();
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context).toBeNull();
+});
+
+test('a failed edit comes back to the composer', async () => {
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  fixture.editMessage.mockRejectedValueOnce(new Error('offline'));
+  fixture.conversation.edit('$mine', 'typo');
+
+  await expect(fixture.conversation.sendMessage(ROOM, 'fixed')).rejects.toThrow('offline');
+  expect(fixture.conversation.context).toMatchObject({ kind: 'edit', eventId: '$mine' });
+});
+
+test('a reply started while the last one sends is kept', async () => {
+  const items = [item('$one', '@ana:example.org'), item('$two', '@ana:example.org')];
+  const fixture = setup(items, '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.sendMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.reply('$one');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'first');
+  await vi.waitFor(() => {
+    expect(fixture.sendMessage).toHaveBeenCalled();
+  });
+  expect(fixture.conversation.context).toBeNull();
+  fixture.conversation.reply('$two');
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context?.eventId).toBe('$two');
+});
+
+test('an inline edit stays open until it is saved', async () => {
+  setPreference('inlineEditing', true);
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+  expect(fixture.conversation.context?.kind).toBe('edit');
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context).toBeNull();
+  setPreference('inlineEditing', false);
+});
+
+test('a queued thread reply keeps its selection while the next reply is composed', async () => {
+  const items = [item('$first', '@ana:example.org'), item('$next', '@bea:example.org')];
+  const h = setup(items, '@me:example.org', {}, undefined, '$root');
+  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4 };
+  h.conversation.reply('$first', { of: '$first', body: 'Hello', html: null, selectedQuote });
+  h.conversation.toggleSilentReply();
+  const queued = h.conversation.beginSend();
+  expect(h.conversation.context).toBeNull();
+  h.conversation.reply('$next');
+  await h.conversation.sendMessage(ROOM, 'one', null, undefined, [], queued);
+  expect(h.sendMessage).toHaveBeenCalledWith(
+    ROOM,
+    'one',
+    expect.objectContaining({
+      in_reply_to: '$first',
+      thread_root: '$root',
+      silent_reply: true,
+      mentions: [],
+      selected_quote: selectedQuote,
+    })
+  );
+  expect(h.conversation.context?.eventId).toBe('$next');
+  await h.conversation.schedule(ROOM, 'two', null, Date.now() + 60_000);
+  expect(h.schedule).toHaveBeenCalledWith(
+    expect.objectContaining({
+      in_reply_to: '$next',
+      thread_root: '$root',
+      silent_reply: false,
+    })
+  );
+  expect(h.conversation.context).toBeNull();
+});
+
+test('a failed attachment restores its reply only if no newer one was chosen', async () => {
+  const items = [item('$first', '@ana:example.org'), item('$next', '@bea:example.org')];
+  const h = setup(items, '@me:example.org');
+  const file = new File(['data'], 'example.txt');
+  h.conversation.reply('$first');
+  h.sendAttachment.mockRejectedValue(new Error('offline'));
+  await expect(h.conversation.sendAttachment(ROOM, file)).rejects.toThrow('offline');
+  expect(h.conversation.context?.eventId).toBe('$first');
+  const second = h.conversation.sendAttachment(ROOM, file);
+  expect(h.conversation.context).toBeNull();
+  h.conversation.reply('$next');
+  await expect(second).rejects.toThrow('offline');
+  expect(h.conversation.context?.eventId).toBe('$next');
 });

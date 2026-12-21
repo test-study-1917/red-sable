@@ -5,6 +5,7 @@ import type { CoreClient } from '#lib/core/client.svelte.js';
 import { CoreError } from '#src/transport';
 import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 import { type CallInputMode } from '#lib/settings/definitions.js';
+import { REACTION_ACTIVE_TIME_MS } from './call-reactions';
 
 const screenAudio = vi.hoisted(() => ({ supported: vi.fn(() => false) }));
 vi.mock('#lib/platform/screen-audio.js', async (original) => ({
@@ -32,6 +33,10 @@ vi.mock('#lib/features/notifications/sound.js', async (original) => {
     playSound: (...args: Parameters<typeof actual.playSound>) => {
       sounds.played.push(args[0]);
       return actual.playSound(...args);
+    },
+    playReactionClip: () => {
+      sounds.played.push('custom');
+      return Promise.resolve();
     },
   };
 });
@@ -78,6 +83,7 @@ type Harness = {
   endCall: ReturnType<typeof vi.fn>;
   setCallScreenSharing: ReturnType<typeof vi.fn>;
   setCallDeafened: ReturnType<typeof vi.fn>;
+  ownKeyInUse: ReturnType<typeof vi.fn>;
 };
 
 const defaultGrant: Awaited<ReturnType<CoreClient['rpc']['calls']['join']>> = {
@@ -155,6 +161,7 @@ function harness(
   const endCall = vi.fn(() => Promise.resolve());
   const setCallScreenSharing = vi.fn(() => Promise.resolve());
   const setCallDeafened = vi.fn(() => Promise.resolve());
+  const ownKeyInUse = vi.fn(() => Promise.resolve());
 
   const client = {
     session: { user_id: '@kris:example.org', device_id: 'LAPTOP' },
@@ -165,6 +172,7 @@ function harness(
         endForEveryone: endCall,
         setScreenSharing: setCallScreenSharing,
         setDeafened: setCallDeafened,
+        ownKeyInUse,
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -192,14 +200,18 @@ function harness(
     endCall,
     setCallScreenSharing,
     setCallDeafened,
+    ownKeyInUse,
   };
 }
 
-const ownKey = (session = 7): CoreEvent => ({
+const ownKey = (
+  session = 7,
+  keyIndex = 0
+): Extract<CoreEvent, { type: 'call_encryption_key' }> => ({
   type: 'call_encryption_key',
   session,
   identity: '@kris:example.org:LAPTOP',
-  key_index: 0,
+  key_index: keyIndex,
   key: 'AAAAAAAAAAAAAAAAAAAAAA==',
   own: true,
   backend_id: null,
@@ -457,6 +469,30 @@ test('joining clears screen shares watched in an earlier call', async () => {
   expect(session.watchedScreenShareIds).toEqual([]);
 });
 
+test('screen privacy covers the picker and reconnection until local capture stops', async () => {
+  const { client, transport, emitTransportState } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  transport.capabilities = {
+    screenShare: { setEnabled: () => Promise.reject(new DOMException('Cancelled', 'AbortError')) },
+  };
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  const picker = session.shareScreenWith({ kind: 'none' });
+  expect(session.capturingScreen).toBe(true);
+  await picker;
+  expect(session.capturingScreen).toBe(false);
+
+  emitTransportState({
+    ...idleTransportState(),
+    connection: 'connected',
+    screenShareEnabled: true,
+  });
+  emitTransportState({ ...session.transport, connection: 'reconnecting' });
+  expect(session.capturingScreen).toBe(true);
+  emitTransportState({ ...session.transport, screenShareEnabled: false });
+  expect(session.capturingScreen).toBe(false);
+});
+
 test('the core is told when the local screen share starts and stops', async () => {
   const { client, transport, emitTransportState, setCallScreenSharing } = harness();
   const session = new CallSession(client, { createTransport: () => transport });
@@ -711,6 +747,55 @@ test('an encrypted call holds until its own key arrives', async () => {
   expect(session.lifecycle).toBe('active');
 });
 
+test('the core is told which of its own keys the media is encrypted with', async () => {
+  const { client, transport, emit, ownKeyInUse } = harness({ encryptMedia: true });
+  const session = new CallSession(client, {
+    createTransport: () => transport,
+    e2eeSupported: () => true,
+  });
+
+  const joining = session.join('!room:example.org', { microphone: true, camera: false });
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('joining');
+  });
+  emit(ownKey());
+  await joining;
+
+  expect(ownKeyInUse).toHaveBeenCalledWith({ session: 7, key_index: 0 });
+
+  emit(ownKey(7, 1));
+  await vi.waitFor(() => {
+    expect(ownKeyInUse).toHaveBeenLastCalledWith({ session: 7, key_index: 1 });
+  });
+});
+
+test('a late key import cannot confirm a key for a new session', async () => {
+  const h = harness({ encryptMedia: true });
+  const session = new CallSession(h.client, {
+    createTransport: () => h.transport,
+    e2eeSupported: () => true,
+  });
+  const joining = session.join('!room:example.org', { microphone: true, camera: false });
+  h.emit(ownKey());
+  await joining;
+
+  const importing = Promise.withResolvers<undefined>();
+  vi.mocked(h.transport.setEncryptionKey).mockReturnValueOnce(importing.promise);
+  h.emit(ownKey(7, 1));
+  await session.leave();
+  h.joinCall.mockResolvedValueOnce({ ...defaultGrant, session: 8, encrypt_media: true });
+  const rejoining = session.join('!room:example.org', { microphone: true, camera: false });
+  h.emit(ownKey(8));
+  await rejoining;
+  importing.resolve(undefined);
+  await importing.promise;
+
+  expect(h.ownKeyInUse.mock.calls).toEqual([
+    [{ session: 7, key_index: 0 }],
+    [{ session: 8, key_index: 0 }],
+  ]);
+});
+
 test('a key emitted during the join is not lost', async () => {
   const listeners = new Set<(event: CoreEvent) => void>();
   const transport = harness({ encryptMedia: true }).transport;
@@ -737,6 +822,7 @@ test('a key emitted during the join is not lost', async () => {
             backends: [],
           });
         }),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
         leave: vi.fn(() => Promise.resolve()),
       },
     },
@@ -779,6 +865,17 @@ test('a room with no focus reports it rather than failing generically', async ()
   await session.join('!room:example.org', { microphone: true, camera: false });
 
   expect(session.failure).toBe('no-focus');
+});
+
+test('a refused slot shows a permission error without reporting a connection failure', async () => {
+  const h = harness({ joinError: new CoreError({ code: 'denied' }) });
+  const session = new CallSession(h.client, { createTransport: () => h.transport });
+
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  expect(session.failure).toBe('not-allowed');
+  expect(h.transport.connect).not.toHaveBeenCalled();
+  expect(sentry.captureException).not.toHaveBeenCalled();
 });
 
 test('a key for another session is ignored', async () => {
@@ -874,6 +971,7 @@ test('a key arriving while the transport is still being built is not lost', asyn
             backends: [],
           })
         ),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
         leave: vi.fn(() => Promise.resolve()),
       },
     },
@@ -963,6 +1061,7 @@ function livekitHarness() {
             backends: [],
           })
         ),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
         leave: vi.fn(() => Promise.resolve()),
       },
     },
@@ -1005,6 +1104,7 @@ test('an encrypted web call does not connect until the key is really on the ring
   await joining;
 
   expect(keyProvider.state.ready).toBe(true);
+  expect(client.rpc.calls.ownKeyInUse).toHaveBeenCalledWith({ session: 7, key_index: 0 });
   expect(session.mediaReady).toBe(true);
   expect(transport.connect).toHaveBeenCalledOnce();
 });
@@ -1012,11 +1112,15 @@ test('an encrypted web call does not connect until the key is really on the ring
 test('a native call carries its own key into connect, before capture starts', async () => {
   const { client, transport, emit, emitTransportState } = harness({ encryptMedia: true });
   const connects: CallTransportConnectOptions[] = [];
-  (transport as { connect: unknown }).connect = vi.fn((options: CallTransportConnectOptions) => {
-    connects.push(options);
-    emitTransportState({ ...idleTransportState(), connection: 'connected' });
-    return Promise.resolve();
-  });
+  (transport as { connect: unknown }).connect = vi.fn(
+    async (options: CallTransportConnectOptions) => {
+      connects.push(options);
+      emit(ownKey(7, 1));
+      await Promise.resolve();
+      expect(client.rpc.calls.ownKeyInUse).not.toHaveBeenCalled();
+      emitTransportState({ ...idleTransportState(), connection: 'connected' });
+    }
+  );
 
   const session = new CallSession(client, {
     createTransport: () => transport,
@@ -1030,6 +1134,10 @@ test('a native call carries its own key into connect, before capture starts', as
   emit(ownKey());
   await joining;
 
+  expect(client.rpc.calls.ownKeyInUse).toHaveBeenCalledExactlyOnceWith({
+    session: 7,
+    key_index: 1,
+  });
   expect(connects).toHaveLength(1);
   expect(connects[0].encryptionKeys.map((key) => key.identity)).toEqual([
     '@kris:example.org:LAPTOP',
@@ -1093,6 +1201,41 @@ test('a fatal signaling event cancels the current attempt before media starts', 
   expect(h.leaveCall).not.toHaveBeenCalled();
 });
 
+test('a slot closed before the grant ends normally without an attributed termination', async () => {
+  const h = harness({ joinError: new CoreError({ code: 'call_slot_closed_during_join' }) });
+  const ended = vi.fn();
+  const session = new CallSession(h.client, {
+    createTransport: () => h.transport,
+    onTerminated: ended,
+  });
+
+  await session.join('!room:example.org', { microphone: true, camera: false });
+
+  expect(session.lifecycle).toBe('idle');
+  expect(session.failure).toBeNull();
+  expect(h.transport.connect).not.toHaveBeenCalled();
+  expect(h.leaveCall).not.toHaveBeenCalled();
+  expect(ended).not.toHaveBeenCalled();
+  expect(sentry.captureException).not.toHaveBeenCalled();
+});
+
+test('a call whose slot closed ends without a failure', async () => {
+  const h = harness();
+  const session = new CallSession(h.client, { createTransport: () => h.transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  expect(session.lifecycle).toBe('active');
+  h.emit({ type: 'call_ended', session: 99 });
+  expect(session.lifecycle).toBe('active');
+  h.emit({ type: 'call_ended', session: 7 });
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('idle');
+  });
+  expect(session.failure).toBeNull();
+  expect(h.transport.disconnect).toHaveBeenCalledOnce();
+  expect(h.leaveCall).not.toHaveBeenCalled();
+  expect(sentry.captureException).not.toHaveBeenCalled();
+});
+
 test('canceling while transport connect is pending never activates the stale attempt', async () => {
   const h = harness();
   let releaseConnect!: () => void;
@@ -1145,7 +1288,7 @@ test('keys received while transport connects reach the transport before connect 
     ...ownKey(),
     own: false,
     identity: '@remote:example.org:PHONE',
-  } as CoreEvent);
+  });
   expect(h.transport.setEncryptionKey).toHaveBeenCalledWith(
     expect.objectContaining({ identity: '@remote:example.org:PHONE' }),
     undefined
@@ -2244,4 +2387,63 @@ test('an account switch during remote teardown does not report the old call to t
   expect(h.transport.disconnect).toHaveBeenCalledOnce();
   expect(h.leaveCall).not.toHaveBeenCalled();
   expect(ended).not.toHaveBeenCalled();
+});
+
+test('shows one reaction per member for its active time and plays its own or bundled sound', async () => {
+  const { client, transport, emit } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  emit({
+    type: 'call_members',
+    session: 7,
+    members: [
+      {
+        user_id: '@bob:example.org',
+        device_id: 'B',
+        identity: '@bob:example.org:B',
+        member_id: null,
+        backend_id: null,
+        joined_ts: 0,
+        screen_sharing: false,
+        deafened: false,
+        unverified_device: false,
+      },
+    ],
+  });
+  const reaction = (emoji: string, name: string, device = 'B', sound: string | null = null) => {
+    emit({
+      type: 'call_reaction',
+      identity: '@bob:example.org:B',
+      session: 7,
+      user_id: '@bob:example.org',
+      device_id: device,
+      emoji,
+      name,
+      sound,
+    });
+  };
+  sounds.played.length = 0;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    reaction('🐶', 'dog');
+    reaction('🐱', 'cat');
+    reaction('👍', 'thumbsup', 'OTHER');
+    expect([...session.reactions]).toEqual([['@bob:example.org:B', '🐶']]);
+    expect(sounds.played).toEqual(['reaction_dog']);
+
+    vi.advanceTimersByTime(REACTION_ACTIVE_TIME_MS);
+    expect(session.reactions.size).toBe(0);
+    reaction('👍', 'thumbsup');
+    expect(sounds.played).toEqual(['reaction_dog', 'reaction_generic']);
+
+    vi.advanceTimersByTime(REACTION_ACTIVE_TIME_MS);
+    reaction('📯', 'horn', 'B', 'mxc://example.org/horn');
+    expect(sounds.played).toEqual(['reaction_dog', 'reaction_generic', 'custom']);
+    emit({ type: 'call_members', session: 7, members: [] });
+    expect(session.reactions.size).toBe(0);
+    reaction('🐱', 'cat');
+    expect(session.reactions.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

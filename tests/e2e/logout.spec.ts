@@ -1,4 +1,4 @@
-import { expect, test, SIGNED_OUT } from './fixtures/test';
+import { expect, localLogin, test, SIGNED_OUT } from './fixtures/test';
 
 test.use({ storageState: SIGNED_OUT });
 
@@ -7,16 +7,25 @@ const ROOM_ID = '!room:example.test';
 test('signing out reaches the sign-in page without a render failure', async ({
   page,
   app,
-  installRoomCore,
+  freshLogin,
 }) => {
-  await installRoomCore('ready');
+  await localLogin(page.context());
+  const account = await freshLogin();
   const unhandled: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error' && message.text().includes('unhandled error')) {
       unhandled.push(message.text());
     }
   });
-  await app.openRoom(ROOM_ID);
+  const roomId = await account.createRoom({ name: 'Logout room' });
+  await account.sendMessage(roomId, 'Before logging out');
+  await app.openRoom(roomId);
+
+  const deviceCount = async () => {
+    const response = await account.request<{ devices: unknown[] }>('GET', 'client/v3/devices');
+    return response.devices.length;
+  };
+  const signedIn = await deviceCount();
 
   await page.goto('/settings/account');
   await page.getByRole('button', { name: 'Log out' }).click();
@@ -27,6 +36,7 @@ test('signing out reaches the sign-in page without a render failure', async ({
 
   await expect(page).toHaveURL(/\/login$/, { timeout: 20_000 });
   await expect(page.getByRole('combobox', { name: 'Account provider' })).toBeVisible();
+  await expect.poll(deviceCount).toBe(signedIn - 1);
   expect(unhandled).toEqual([]);
 });
 

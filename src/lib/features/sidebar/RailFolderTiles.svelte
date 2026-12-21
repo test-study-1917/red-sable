@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type { RoomListItemView } from '#src/generated/protocol';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
 
@@ -17,7 +18,7 @@
       class="folder-tile"
       id={roomId}
       src={space?.display_avatar_url}
-      name={space?.name ?? roomId}
+      name={redactName(space?.name, roomId)}
       size="small"
       uniform
     />

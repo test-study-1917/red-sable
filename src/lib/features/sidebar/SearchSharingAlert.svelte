@@ -107,6 +107,7 @@
 </script>
 
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   type SharingState = {
     priority: Exclude<Priority, null>;
     progress: AlertProgress | undefined;
@@ -119,7 +120,8 @@
 
   const named = $derived(sharing.state === 'idle' ? sharing.last_copy : sharing.peer);
   const device = $derived(
-    named?.name ?? named?.device_id ?? i18n.t('settings.searchTransferAlert.anotherDevice')
+    named?.name ??
+      (named ? redact(named.device_id) : i18n.t('settings.searchTransferAlert.anotherDevice'))
   );
   // Retrying cannot start while sharing is paused, so the pause reason replaces it.
   const pause = $derived(

@@ -1,4 +1,5 @@
 import type {} from '@vitest/browser-playwright';
+import { RemoteTrackPublication, RemoteVideoTrack, Track, TrackEvent } from 'livekit-client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -14,6 +15,7 @@ import type { CoreClient } from '#lib/core/client.svelte.js';
 import { CallSession } from './call-session.svelte.js';
 import { idleTransportState } from './call-transport';
 import CallViewHarness from './CallViewHarness.test.svelte';
+import ScreenShareZoom from './ScreenShareZoom.svelte';
 
 beforeEach(() => setLanguage('en'));
 afterEach(() => vi.restoreAllMocks());
@@ -48,6 +50,9 @@ function activeCall({
     inputMode: 'voice-activity',
     encryptsMedia: false,
     canScreenShare: true,
+    reactions: new Map(),
+    customReactions: { list: [], load: async () => {} },
+    ownReactionActive: false,
     canSwitchCamera: true,
     audioRoutes: { list: () => Promise.resolve([]), select: () => Promise.resolve() },
     localVideo: overlay,
@@ -80,6 +85,22 @@ async function renderCall(session = activeCall(), splitChat = false) {
   screen.container.style.cssText = 'display:flex;width:402px;height:700px';
   return screen;
 }
+
+test('a narrow call opens its reaction sheet and sends without ending the call', async () => {
+  await page.viewport(360, 740);
+  const session = activeCall({ native: false });
+  const send = vi.fn(() => Promise.resolve());
+  session.sendReaction = send;
+  const screen = await renderCall(session);
+  screen.container.style.width = '360px';
+  await userEvent.click(screen.getByRole('button', { name: 'Reactions', exact: true }));
+  const party = page.getByRole('button', { name: 'React with party' });
+  await expect.element(party).toBeVisible();
+  await userEvent.click(party);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ name: 'party', emoji: '🎉' }));
+  await expect.element(party).not.toBeInTheDocument();
+  expect(session.lifecycle).toBe('active');
+});
 
 function playSharedScreen(video: HTMLVideoElement): MediaStream {
   const canvas = document.createElement('canvas');
@@ -612,6 +633,60 @@ test('the participant menu and removal confirmation keep the toolbar and its anc
   await expect.element(stage).toHaveClass('resting');
 });
 
+test('a pinch keeps its anchor and requests a larger screen from LiveKit', async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1430, 590);
+  const peer = new RTCPeerConnection();
+  onTestFinished(() => {
+    peer.close();
+  });
+  const { receiver } = peer.addTransceiver('video', { direction: 'recvonly' });
+  const track = new RemoteVideoTrack(receiver.track, 'screen', receiver, { pixelDensity: 1 });
+  const publication = new RemoteTrackPublication(
+    Track.Kind.Video,
+    {
+      sid: 'screen',
+      name: 'screen',
+      source: Track.sourceToProto(Track.Source.ScreenShare),
+      width: 1280,
+      height: 720,
+    } as ConstructorParameters<typeof RemoteTrackPublication>[1],
+    true
+  );
+  publication.setTrack(track);
+  let requested: Track.Dimensions | undefined;
+  publication.on(TrackEvent.UpdateSettings, (settings) => {
+    requested = settings;
+  });
+  const screen = await render(ScreenShareZoom, {
+    controlsOpen: false,
+    attachVideo: (video: HTMLVideoElement) => {
+      track.attach(video);
+      return () => {
+        track.detach(video);
+      };
+    },
+  });
+  screen.container.style.cssText = 'position:relative;width:426px;height:292px';
+  const video = screen.container.querySelector('video');
+  if (!video) throw new Error('Shared screen not rendered');
+  await expect.poll(() => requested).toMatchObject({ disabled: false, width: 426, height: 292 });
+  const box = video.getBoundingClientRect();
+  const point = { clientX: box.left + 300, clientY: box.top + 100, bubbles: true };
+  video.dispatchEvent(new MouseEvent('gesturestart', point));
+  video.dispatchEvent(Object.assign(new MouseEvent('gesturechange', point), { scale: 8 }));
+
+  await expect.poll(() => requested).toMatchObject({ disabled: false, width: 3408, height: 2336 });
+  const enlarged = video.getBoundingClientRect();
+  expect(enlarged.left + 300 * 8).toBe(point.clientX);
+  expect(enlarged.top + 100 * 8).toBe(point.clientY);
+
+  video.dispatchEvent(Object.assign(new MouseEvent('gesturechange', point), { scale: 1 }));
+  await expect.poll(() => requested).toMatchObject({ disabled: false, width: 426, height: 292 });
+  expect(video.getBoundingClientRect().toJSON()).toEqual(box.toJSON());
+});
+
 test('zooms and pans the shared screen beside chat and keeps the zoom on resize', async ({
   onTestFinished,
 }) => {
@@ -646,26 +721,28 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
     targetPosition: { x: sliderTrack.clientWidth / 2, y: sliderTrack.clientHeight / 2 },
   });
   const transform = () => new DOMMatrixReadOnly(getComputedStyle(video).transform);
-  await expect.poll(() => transform().a).toBeGreaterThan(1);
+  const zoomLevel = () =>
+    video.getBoundingClientRect().width / viewport.getBoundingClientRect().width;
+  await expect.poll(zoomLevel).toBeGreaterThan(1);
   expect(getComputedStyle(viewport).cursor).toBe('grab');
 
   await userEvent.click(slider);
-  const sliderZoom = transform().a;
+  const sliderZoom = zoomLevel();
   await userEvent.tab({ shift: true });
   await expect.element(screen.getByRole('group', { name: 'Pan shared screen' })).toHaveFocus();
   await userEvent.keyboard('{ArrowLeft}{ArrowUp}');
   await expect.poll(() => transform().e).toBeGreaterThan(0);
   expect(transform().f).toBeGreaterThan(0);
-  expect(transform().a).toBe(sliderZoom);
+  expect(zoomLevel()).toBeCloseTo(sliderZoom);
   await userEvent.keyboard('{ArrowRight}{ArrowDown}');
   await expect.poll(() => transform().e).toBe(0);
   expect(transform().f).toBe(0);
   await userEvent.tab();
   await expect.element(slider).toHaveFocus();
   await userEvent.keyboard('{ArrowRight}');
-  await expect.poll(() => transform().a).toBeGreaterThan(sliderZoom);
+  await expect.poll(zoomLevel).toBeGreaterThan(sliderZoom);
 
-  const initialZoom = transform().a;
+  const initialZoom = zoomLevel();
   const box = viewport.getBoundingClientRect();
   const pinch = new WheelEvent('wheel', {
     ctrlKey: true,
@@ -677,7 +754,7 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   });
   viewport.dispatchEvent(pinch);
   expect(pinch.defaultPrevented).toBe(true);
-  await expect.poll(() => transform().a).toBeGreaterThan(initialZoom);
+  await expect.poll(zoomLevel).toBeGreaterThan(initialZoom);
   expect(transform().e).toBeLessThan(0);
   const beforeDrag = transform().e;
   await userEvent.dragAndDrop(surface, surface, {
@@ -686,22 +763,24 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   });
   await expect.poll(() => transform().e).toBeGreaterThan(beforeDrag);
 
-  const zoom = transform().a;
+  const zoom = zoomLevel();
   await userEvent.click(screen.getByRole('slider', { name: 'Resize call' }));
   await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}');
   await expect.poll(() => viewport.clientWidth).toBeLessThan(width);
-  expect(transform().a).toBe(zoom);
+  expect(zoomLevel()).toBeCloseTo(zoom);
 
   await userEvent.hover(surface);
   await userEvent.click(screen.getByRole('button', { name: 'Place chat below call' }));
   await expect.element(page.elementLocator(layout)).toHaveAttribute('data-call-layout', 'stacked');
-  expect(transform().a).toBe(zoom);
+  expect(zoomLevel()).toBeCloseTo(zoom);
   await userEvent.click(screen.getByRole('button', { name: 'Place chat beside call' }));
   await expect
     .element(page.elementLocator(layout))
     .toHaveAttribute('data-call-layout', 'side-by-side');
-  expect(transform().a).toBe(zoom);
+  expect(zoomLevel()).toBeCloseTo(zoom);
 
+  expect(screen.container.querySelector('.featured video')).toBe(video);
+  expect(video.srcObject).toBe(stream);
   const chat = screen.getByRole('textbox', { name: 'Chat message' });
   expect(slider.element().getBoundingClientRect().right).toBeLessThan(
     chat.element().getBoundingClientRect().left
@@ -712,15 +791,19 @@ test('zooms and pans the shared screen beside chat and keeps the zoom on resize'
   const wheel = new WheelEvent('wheel', { deltaY: -2000, bubbles: true, cancelable: true });
   viewport.dispatchEvent(wheel);
   expect(wheel.defaultPrevented).toBe(true);
-  await expect.poll(() => transform().a).toBe(8);
+  await expect.poll(zoomLevel).toBeCloseTo(8);
+  expect(video.clientWidth).toBe(Math.round(viewport.getBoundingClientRect().width * 8));
+  expect(video.clientHeight).toBe(Math.round(viewport.getBoundingClientRect().height * 8));
   await expect.element(slider).toHaveAttribute('aria-valuenow', '800');
   viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 250, cancelable: true }));
-  await expect.poll(() => transform().a).toBe(6);
+  await expect.poll(zoomLevel).toBeCloseTo(6);
 
   await userEvent.hover(surface);
   await userEvent.click(slider);
   await userEvent.keyboard('{Home}');
   await expect.poll(() => transform().isIdentity).toBe(true);
+  expect(video.clientWidth).toBe(viewport.clientWidth);
+  expect(video.clientHeight).toBe(viewport.clientHeight);
 });
 
 test.for([false, true])(

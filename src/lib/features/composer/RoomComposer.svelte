@@ -6,6 +6,7 @@
   import { cubicOut } from 'svelte/easing';
   import { MediaQuery } from 'svelte/reactivity';
   import { slide } from 'svelte/transition';
+  import ConfirmDialog from '#lib/ui/primitives/ConfirmDialog.svelte';
   import { MOTION_MS, motionMs } from '#lib/ui/motion.js';
   import type {
     ImageUsageView,
@@ -23,7 +24,10 @@
   import type { SendAttachmentOptions } from '#lib/core/media.svelte.js';
   import type { SendGalleryOptions } from '#lib/core/media.svelte.js';
   import { useCoreClient } from '#lib/core/context.js';
-  import type { ConversationSendResult } from '#lib/features/room/conversation/conversation.svelte.js';
+  import type {
+    ConversationSendResult,
+    PendingSend,
+  } from '#lib/features/room/conversation/conversation.svelte.js';
   import type { ReplyDirection } from '#lib/features/room/timeline/timeline-format.js';
   import DeleteMessageDialog from '#lib/features/room/messages/DeleteMessageDialog.svelte';
   import { previewSources } from '#lib/features/room/media/link-preview-cache.js';
@@ -32,6 +36,7 @@
   import { serverNameOf } from '#lib/matrix-id.js';
   import { isPackChange } from '#lib/emoji/load-packs.js';
   import { capturesFromCamera, pickFiles, withResolvedMime } from '#lib/platform/files.js';
+  import { copyText } from '#lib/platform/clipboard.js';
   import { isAndroid } from '#lib/platform/os.js';
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
   import { outgoingPersona } from '#lib/personas/outgoing-persona.js';
@@ -82,6 +87,9 @@
     readBotCommand,
     readDraft,
     readEdit,
+    readReply,
+    writeEdit,
+    writeReply,
     writeBotCommand,
     writeDraft,
     type BotCommandDraft,
@@ -151,33 +159,46 @@
   interface Props {
     roomId: string;
     roomMembers?: readonly MemberView[];
+    roomMentionAudience?: number | null;
+    onBeginSend?: (replyOnly?: boolean) => PendingSend;
+    onEditSubmit?: () => (hasNewDraft: boolean) => void;
+    hasDraftTitle?: boolean;
     onSend: (
       roomId: string,
       body: string,
       formatted: string | null,
       mentions: OutgoingMentions,
-      imageSourcePacks?: import('#src/generated/protocol').ImageSourcePackReferenceView[]
+      imageSourcePacks?: import('#src/generated/protocol').ImageSourcePackReferenceView[],
+      queued?: PendingSend
     ) => Promise<unknown>;
     onSendBotCommand?: (
       roomId: string,
       bot: string,
       body: string,
-      invocation: BotCommandInvocation
+      invocation: BotCommandInvocation,
+      queued?: PendingSend
     ) => Promise<void>;
-    onSendAttachment: (roomId: string, file: File, options: SendAttachmentOptions) => Promise<void>;
+    onSendAttachment: (
+      roomId: string,
+      file: File,
+      options: SendAttachmentOptions,
+      queued?: PendingSend
+    ) => Promise<void>;
     onSendGallery?: (
       roomId: string,
       files: readonly File[],
-      options: SendGalleryOptions
+      options: SendGalleryOptions,
+      queued?: PendingSend
     ) => Promise<void>;
     onSendSticker?: (
       roomId: string,
       url: string,
       body: string,
       info: PackImageInfoView | null,
-      sourcePack: ImageSourcePackView | null
+      sourcePack: ImageSourcePackView | null,
+      queued?: PendingSend
     ) => Promise<void>;
-    onSendGif?: (roomId: string, gif: GifResult) => Promise<void>;
+    onSendGif?: (roomId: string, gif: GifResult, queued?: PendingSend) => Promise<void>;
     onCreatePoll?: (
       roomId: string,
       question: string,
@@ -185,12 +206,18 @@
       undisclosed: boolean,
       maxSelections?: number
     ) => Promise<void>;
-    onSendLocation?: (roomId: string, body: string, geoUri: string) => Promise<void>;
+    onSendLocation?: (
+      roomId: string,
+      body: string,
+      geoUri: string,
+      queued?: PendingSend
+    ) => Promise<void>;
     onSchedule?: (
       roomId: string,
       body: string,
       formatted: string | null,
-      dueTs: number
+      dueTs: number,
+      queued?: PendingSend
     ) => Promise<void>;
     onTyping: (roomId: string, typing: boolean) => Promise<void>;
     onQuickReact?: (
@@ -222,6 +249,10 @@
   let {
     roomId,
     roomMembers,
+    roomMentionAudience = null,
+    onBeginSend,
+    onEditSubmit,
+    hasDraftTitle = false,
     onSend,
     onSendBotCommand,
     onSendAttachment,
@@ -327,7 +358,11 @@
   let staged = $state.raw<StagedFile[]>([]);
   let inFlight = $state(0);
   let error = $state<string | null>(null);
-  let retry = $state<{ text: string; run: () => void } | null>(null);
+  let recovery = $state<{
+    text: string;
+    retry?: () => void;
+    copy?: { label: string; run: () => void };
+  } | null>(null);
   let securityLink = $state<string | null>(null);
   let pollOpen = $state(false);
   let locationOpen = $state(false);
@@ -336,6 +371,7 @@
   let spoilerDialogOpen = $state(false);
   let sourceMode = $state(false);
   let deleteEditOpen = $state(false);
+  let roomMentionConfirm = $state<number | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
   let rowEl = $state<HTMLElement>();
   let beforeEl = $state<HTMLElement>();
@@ -390,7 +426,8 @@
   let showPersonaPicker = $derived(preferences.personaPicker && personas.personas.length > 0);
 
   let canSchedule = $derived(onSchedule !== undefined && hasContent && !readOnly);
-  let sendShortcut = $derived(!enterInsertsNewline() ? 'Enter' : 'Shift+Enter');
+  const modifiedEnter = isMacPlatform() ? '⌘+Enter' : 'Ctrl+Enter';
+  const sendShortcut = $derived(enterInsertsNewline() ? modifiedEnter : 'Enter');
   let keyboardHint = $derived(
     i18n.t(
       !hasContent && canDeleteEdited
@@ -571,6 +608,7 @@
       }
       activeIndex = 0;
       if (change.docChanged) {
+        roomMentionConfirm = null;
         typing.update(empty);
         scheduleDraftLinks();
         shorthandHinting();
@@ -650,6 +688,10 @@
 
   const queue = new SendQueue();
 
+  function reserveSend(replyOnly = false): [PendingSend?] {
+    return onBeginSend ? [onBeginSend(replyOnly)] : [];
+  }
+
   const draft = new DraftSync({
     editor,
     files: () => ({ staged, nextStagedId }),
@@ -659,10 +701,11 @@
       nextStagedId = files.nextStagedId;
     },
     onLeave: () => {
+      roomMentionConfirm = null;
       prefilledFor = null;
       prefilledDoc = undefined;
       error = null;
-      retry = null;
+      recovery = null;
       pollOpen = false;
       locationOpen = false;
       scheduleOpen = false;
@@ -791,10 +834,14 @@
     const targetRoomId = roomId;
     const targetKey = draftKey();
     const accountId = core.session?.account_id ?? '';
+    const queued = reserveSend();
     inFlight += 1;
     error = null;
     try {
-      await queue.enqueue(() => onSendBotCommand(targetRoomId, command.sender, body, invocation));
+      await queue.enqueue(
+        () => onSendBotCommand(targetRoomId, command.sender, body, invocation, ...queued),
+        targetRoomId
+      );
       if (readBotCommand(targetKey, accountId)?.command === command) {
         writeBotCommand(targetKey, null, accountId);
         if (targetKey === draftKey()) closeBotCommand();
@@ -802,7 +849,10 @@
       return true;
     } catch (cause) {
       console.debug('[sable composer] bot command failed', cause);
-      if (targetRoomId === roomId) error = failureText(cause);
+      if (targetKey === draftKey() && accountId === (core.session?.account_id ?? '')) {
+        if (editor.isEmpty()) queued[0]?.restore();
+        error = failureText(cause);
+      }
       return false;
     } finally {
       inFlight -= 1;
@@ -930,12 +980,22 @@
     return text;
   }
 
+  async function restoreContext(pending?: PendingSend): Promise<void> {
+    if (!pending) return;
+    pending.restore();
+    if (pending.context?.kind !== 'edit' && pending.context?.kind !== 'schedule') return;
+    // The edit effect prefills the old event. Restore the submitted document instead.
+    await tick();
+    if (prefilledFor === pending.context.eventId) editor.clear();
+  }
+
   /** A send outlives a room switch, so its failure is put back in the room it was meant for. */
   function restoreUnsent(
     key: string,
     accountId: string,
     doc: ProseMirrorNode | undefined,
-    files: StagedFile[]
+    files: StagedFile[],
+    sent?: PendingSend
   ): boolean {
     if (key === draftKey() && accountId === (core.session?.account_id ?? '')) {
       if (doc && editor.isEmpty()) editor.setDoc(doc);
@@ -943,6 +1003,13 @@
       return true;
     }
     const held = readDraft(key, accountId);
+    if (sent?.context && !readEdit(key, accountId) && !readReply(key, accountId)) {
+      if (sent.context.kind === 'edit' || sent.context.kind === 'schedule') {
+        writeEdit(key, { context: sent.context, doc: doc?.toJSON() ?? null }, accountId);
+        return false;
+      }
+      if (!held?.doc) writeReply(key, sent.context, accountId);
+    }
     const keepsText = held?.doc !== null && held?.doc !== undefined;
     writeDraft(
       key,
@@ -956,13 +1023,38 @@
     return false;
   }
 
-  function failRetryably(cause: unknown, run: () => void): void {
+  function showSendFailure(cause: unknown, retry: () => void, unsentText?: string): void {
     const failure = sendFailure(cause);
     error = failureText(cause, failure);
-    retry = failure.retryable ? { text: error, run } : null;
+    recovery = {
+      text: error,
+      retry: failure.retryable ? retry : undefined,
+      copy: unsentText
+        ? {
+            label: i18n.t('composer.copyUnsent'),
+            run: () => {
+              void copyText(unsentText)
+                .then(() => toasts.info(i18n.t('common.copied')))
+                .catch(() => toasts.error(i18n.t('errors.actionFailed')));
+            },
+          }
+        : undefined,
+    };
   }
 
-  async function send(): Promise<void> {
+  function serializeDraft(doc: ProseMirrorNode | undefined, rich: boolean) {
+    if (!doc) {
+      return {
+        body: '',
+        formatted: null,
+        mentions: { user_ids: [], room: false },
+        imageSourcePacks: [],
+      };
+    }
+    return rich ? serializeComposer(doc) : serializePlain(doc);
+  }
+
+  async function send(roomMentionConfirmed = false): Promise<void> {
     if (readOnly) return;
     if (editingScheduled) {
       if (canSchedule) scheduleOpen = true;
@@ -979,6 +1071,38 @@
     if (typedLine !== null && (await typedBotCommand(typedLine))) return;
 
     const typed = editor.doc();
+    const rich = richSend;
+    const attachmentsCancelEdit = context?.kind === 'edit' && staged.length > 0;
+    const asCaption = preferences.sendAttachmentAsCaption && staged.length === 1;
+    const sendGallery =
+      preferences.sendAttachmentsAsGallery &&
+      staged.length > 1 &&
+      staged.every((item) => previewKind(item.file) !== null)
+        ? onSendGallery
+        : undefined;
+    const preview =
+      roomMentionAudience !== null && !roomMentionConfirmed && !attachmentsCancelEdit
+        ? serializeDraft(typed, rich)
+        : null;
+    if (preview?.mentions.room) {
+      // Captions and edits bypass slash commands. Other sends retain mentions only
+      // for plain messages and commands such as /me that keep the text verbatim.
+      const slash =
+        asCaption || sendGallery || context?.kind === 'edit'
+          ? null
+          : parseSlash(preview.body, preview.formatted, matrixLinkHost());
+      if (
+        !slash ||
+        slash.kind === 'none' ||
+        slash.kind === 'unknown' ||
+        (slash.kind === 'command' &&
+          slash.invocation.command === 'message' &&
+          slash.invocation.verbatim)
+      ) {
+        roomMentionConfirm = roomMentionAudience;
+        return;
+      }
+    }
     const untouched =
       context?.kind === 'edit' &&
       prefilledDoc !== undefined &&
@@ -987,17 +1111,17 @@
         ? { body: context.body, formatted: context.html ?? null }
         : null;
     const doc = untouched ? typed : editor.linkStandingOffers();
-    const rich = richSend;
-    const attachmentsCancelEdit = context?.kind === 'edit' && staged.length > 0;
     const captionEdit = editingCaption && !attachmentsCancelEdit;
-    const asCaption = preferences.sendAttachmentAsCaption;
     let unsent = staged;
     const target = roomId;
     const targetKey = draftKey();
     const accountId = core.session?.account_id ?? '';
 
-    inFlight += 1;
-    error = null;
+    const queued = reserveSend();
+    const pending = queued[0];
+    if (pending && attachmentsCancelEdit) pending.context = null;
+    const current = () =>
+      targetKey === draftKey() && accountId === (core.session?.account_id ?? '');
     editor.clear();
     draftLinks = [];
     expanded = false;
@@ -1005,102 +1129,116 @@
     staged = [];
     typing.stop();
 
-    try {
-      await queue.enqueue(async () => {
-        const serialized = doc
-          ? rich
-            ? serializeComposer(doc)
-            : serializePlain(doc)
-          : {
-              body: '',
-              formatted: null,
-              mentions: { user_ids: [], room: false },
-              imageSourcePacks: [],
-            };
-        const message = attachmentsCancelEdit
-          ? { ...serialized, body: '', formatted: null, mentions: { user_ids: [], room: false } }
-          : untouched
-            ? { ...serialized, ...untouched }
-            : serialized;
-        const captioned = asCaption && unsent.length === 1 && message.body !== '';
-        const gallery =
-          preferences.sendAttachmentsAsGallery &&
-          onSendGallery !== undefined &&
-          unsent.length > 1 &&
-          unsent.every((item) => previewKind(item.file) !== null);
+    const serialized = preview && typed === doc ? preview : serializeDraft(doc, rich);
+    const message = attachmentsCancelEdit
+      ? { ...serialized, body: '', formatted: null, mentions: { user_ids: [], room: false } }
+      : untouched
+        ? { ...serialized, ...untouched }
+        : serialized;
+    const captioned = asCaption && message.body !== '';
 
-        if (gallery) {
-          await onSendGallery(target, await Promise.all(unsent.map(outgoingFile)), {
-            caption: message.body || null,
-            formattedCaption: message.formatted,
-            mentions: message.mentions,
-            spoilers: unsent.map((item) => item.spoiler),
-            gifs: unsent.map((item) => item.gif),
-          });
-          unsent = [];
+    const hasNewDraft = () => hasDraftTitle || !editor.isEmpty() || staged.length > 0;
+    const deliver = async () => {
+      const finishEdit = pending?.context?.kind === 'edit' ? onEditSubmit?.() : undefined;
+      inFlight += 1;
+      error = null;
+      recovery = null;
+      try {
+        await queue.enqueue(async () => {
+          if (sendGallery) {
+            await sendGallery(
+              target,
+              await Promise.all(unsent.map(outgoingFile)),
+              {
+                caption: message.body || null,
+                formattedCaption: message.formatted,
+                mentions: message.mentions,
+                spoilers: unsent.map((item) => item.spoiler),
+                gifs: unsent.map((item) => item.gif),
+              },
+              ...queued
+            );
+            unsent = [];
+            return;
+          }
+
+          while (unsent.length > 0) {
+            const [next, ...rest] = unsent;
+            await onSendAttachment(
+              target,
+              await outgoingFile(next),
+              captioned
+                ? {
+                    caption: message.body,
+                    formattedCaption: message.formatted,
+                    mentions: message.mentions,
+                    spoiler: next.spoiler,
+                    gif: next.gif,
+                  }
+                : { spoiler: next.spoiler, gif: next.gif },
+              ...queued
+            );
+            if (pending) pending.context = null;
+            unsent = rest;
+          }
+
+          if (captioned || (message.body === '' && !captionEdit)) return;
+          const action =
+            message.imageSourcePacks || pending
+              ? await onSend(
+                  target,
+                  message.body,
+                  message.formatted,
+                  message.mentions,
+                  message.imageSourcePacks,
+                  ...queued
+                )
+              : await onSend(target, message.body, message.formatted, message.mentions);
+          if (!current()) return;
+          if (isGifSearchAction(action) && !canSearchGifs) {
+            error = i18n.t('composer.gifSearchUnavailable');
+          } else if (isGifSearchAction(action)) {
+            boardTab = 'gif';
+            boardQuery = action.query;
+            boardOpen = true;
+          }
+        }, target);
+        if (current() && editor.isEmpty()) editor.clearHistory();
+      } catch (cause) {
+        console.debug('[sable composer] send failed', cause);
+        if (!current()) {
+          restoreUnsent(targetKey, accountId, doc, unsent, pending);
           return;
         }
-
-        while (unsent.length > 0) {
-          const [next, ...rest] = unsent;
-          await onSendAttachment(
-            target,
-            await outgoingFile(next),
-            captioned
-              ? {
-                  caption: message.body,
-                  formattedCaption: message.formatted,
-                  mentions: message.mentions,
-                  spoiler: next.spoiler,
-                  gif: next.gif,
-                }
-              : { spoiler: next.spoiler, gif: next.gif }
-          );
-          unsent = rest;
+        if (hasNewDraft() || (pending && context)) {
+          // Retry the submitted batch, not the draft typed while it was in flight.
+          showSendFailure(cause, () => void deliver(), message.body);
+          return;
         }
-
-        if (captioned || (message.body === '' && !captionEdit)) return;
-        const action = message.imageSourcePacks
-          ? await onSend(
-              target,
-              message.body,
-              message.formatted,
-              message.mentions,
-              message.imageSourcePacks
-            )
-          : await onSend(target, message.body, message.formatted, message.mentions);
-        if (isGifSearchAction(action) && !canSearchGifs) {
-          error = i18n.t('composer.gifSearchUnavailable');
-        } else if (isGifSearchAction(action)) {
-          boardTab = 'gif';
-          boardQuery = action.query;
-          boardOpen = true;
+        await restoreContext(pending);
+        if (restoreUnsent(targetKey, accountId, doc, unsent, pending)) {
+          showSendFailure(cause, () => void send());
         }
-      });
-      editor.clearHistory();
-    } catch (cause) {
-      console.debug('[sable composer] send failed', cause);
-      if (restoreUnsent(targetKey, accountId, doc, unsent)) {
-        failRetryably(cause, () => void send());
+      } finally {
+        inFlight -= 1;
+        if (current()) finishEdit?.(!context && hasNewDraft());
       }
-    } finally {
-      inFlight -= 1;
-    }
+    };
+    await deliver();
   }
 
   async function scheduleDraft(dueTs: number): Promise<void> {
     if (!onSchedule || !hasContent || readOnly) return;
 
     const doc = editor.doc();
-    const message = doc
-      ? richSend
-        ? serializeComposer(doc)
-        : serializePlain(doc)
-      : { body: '', formatted: null };
+    const message = serializeDraft(doc, richSend);
     if (message.body === '' && staged.length === 0) return;
     if (dueTs <= Date.now()) return;
 
     const attachments = staged;
+    const queued = reserveSend();
+    const pending = queued[0];
+    const reply = pending?.context?.kind === 'reply' ? pending.context : null;
     const delayIds: string[] = [];
     const target = roomId;
     const targetKey = draftKey();
@@ -1120,14 +1258,21 @@
             attachment.spoiler,
             outgoingPersona(personas, target, personaSpaces(roomList, target, undefined).order)
               .persona,
-            attachment.gif
+            attachment.gif,
+            {
+              threadRoot,
+              inReplyTo: reply?.eventId ?? null,
+              silentReply: reply?.silentReply ?? false,
+              selectedQuote: reply?.selectedQuote,
+            }
           )
         );
       }
       if (message.body !== '') {
-        await onSchedule(target, message.body, message.formatted, dueTs);
+        await onSchedule(target, message.body, message.formatted, dueTs, ...queued);
       }
-      editor.clearHistory();
+      if (targetKey !== draftKey() || accountId !== (core.session?.account_id ?? '')) return;
+      if (editor.isEmpty()) editor.clearHistory();
       error = null;
     } catch (cause) {
       console.debug('[sable composer] schedule failed', cause);
@@ -1140,7 +1285,15 @@
         error = i18n.t('composer.scheduledOriginalKept');
         return;
       }
-      if (!restoreUnsent(targetKey, accountId, doc, attachments)) return;
+      if (
+        targetKey === draftKey() &&
+        accountId === (core.session?.account_id ?? '') &&
+        editor.isEmpty() &&
+        !context
+      ) {
+        await restoreContext(pending);
+      }
+      if (!restoreUnsent(targetKey, accountId, doc, attachments, pending)) return;
       error = i18n.t(
         attachments.length > 0 && isServerScheduleUnsupported(cause)
           ? 'composer.scheduleAttachmentUnsupported'
@@ -1162,22 +1315,37 @@
     if (draft && editor.isEmpty()) editor.setDoc(draft);
   }
 
+  async function sendMedia(
+    send: (target: string, queued?: PendingSend) => Promise<void>
+  ): Promise<void> {
+    const target = roomId;
+    const key = draftKey();
+    const account = core.session?.account_id;
+    const queued = reserveSend(true);
+    const deliver = async () => {
+      inFlight += 1;
+      error = null;
+      recovery = null;
+      try {
+        await queue.enqueue(() => send(target, ...queued), target);
+      } catch (cause) {
+        if (key !== draftKey() || account !== core.session?.account_id) return;
+        const pending = queued[0];
+        if (pending?.context && editor.isEmpty()) pending.restore();
+        showSendFailure(cause, () => {
+          if (pending?.context && pending.context === context) onCancelContext?.();
+          void deliver();
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    await deliver();
+  }
+
   async function sendVoice(file: File): Promise<void> {
     void stopRecording();
-    const target = roomId;
-    inFlight += 1;
-    error = null;
-
-    try {
-      await queue.enqueue(async () => {
-        await onSendAttachment(target, file, {});
-      });
-    } catch (cause) {
-      console.debug('[sable composer] voice message failed', cause);
-      if (target === roomId) failRetryably(cause, () => void sendVoice(file));
-    } finally {
-      inFlight -= 1;
-    }
+    await sendMedia((target, queued) => onSendAttachment(target, file, {}, queued));
   }
 
   export function insertQuote(text: string): void {
@@ -1207,31 +1375,22 @@
 
   async function pickGifFromBoard(gif: GifResult): Promise<void> {
     if (!onSendGif) return;
-    try {
-      await onSendGif(roomId, gif);
-      error = null;
-    } catch (cause) {
-      console.debug('[sable composer] gif failed', cause);
-      error = failureText(cause);
-    }
+    await sendMedia((target, queued) => onSendGif(target, gif, queued));
   }
 
   async function pickFromBoard(image: PackImageView, usage: ImageUsageView): Promise<void> {
     if (usage === 'sticker') {
       if (!onSendSticker) return;
-      try {
-        await onSendSticker(
-          roomId,
+      await sendMedia((target, queued) =>
+        onSendSticker(
+          target,
           image.url,
           image.body ?? image.shortcode,
           image.info,
-          image.source_pack
-        );
-        error = null;
-      } catch (cause) {
-        console.debug('[sable composer] sticker failed', cause);
-        error = failureText(cause);
-      }
+          image.source_pack,
+          queued
+        )
+      );
       return;
     }
 
@@ -1248,7 +1407,7 @@
     try {
       const { upload_size } = await core.rpc.messages.mediaConfig();
       if (!current() || readOnly) return;
-      const tooLarge = files.find((file) => file.size > upload_size);
+      const tooLarge = upload_size !== null && files.find((file) => file.size > upload_size);
       if (tooLarge) {
         error = i18n.t('composer.tooLarge', {
           name: tooLarge.name,
@@ -1612,7 +1771,7 @@
         {#if error}
           <ComposerError
             message={error}
-            onRetry={retry?.text === error ? retry.run : undefined}
+            onRetry={recovery?.text === error ? recovery.retry : undefined}
             action={securityLink === error
               ? {
                   label: i18n.t('composer.openSecuritySettings'),
@@ -1621,9 +1780,12 @@
                     showSettingsOver(SETTINGS_DEVICES_SECTION);
                   },
                 }
-              : undefined}
+              : recovery?.text === error
+                ? recovery.copy
+                : undefined}
             onDismiss={() => {
               error = null;
+              recovery = null;
             }}
           />
         {/if}
@@ -1864,15 +2026,7 @@
   <LocationComposer
     bind:open={locationOpen}
     onSend={(body: string, geoUri: string) => {
-      void queue.enqueue(async () => {
-        try {
-          await onSendLocation(roomId, body, geoUri);
-          error = null;
-        } catch (cause) {
-          console.debug('[sable composer] location failed', cause);
-          error = failureText(cause);
-        }
-      });
+      void sendMedia((target, queued) => onSendLocation(target, body, geoUri, queued));
     }}
   />
 {/if}
@@ -1901,6 +2055,23 @@
     }}
   />
 {/if}
+
+<ConfirmDialog
+  open={roomMentionConfirm !== null}
+  onOpenChange={(next: boolean) => {
+    if (!next) roomMentionConfirm = null;
+  }}
+  title={i18n.t('composer.roomMentionConfirmTitle')}
+  description={i18n.t('composer.roomMentionConfirmDescription', {
+    count: roomMentionConfirm ?? 0,
+  })}
+  confirmLabel={i18n.t('composer.roomMentionConfirm')}
+  confirmVariant="primary"
+  onConfirm={() => {
+    roomMentionConfirm = null;
+    void send(true);
+  }}
+/>
 
 {#if deleteEditOpen}
   <DeleteMessageDialog

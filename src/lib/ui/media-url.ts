@@ -1,6 +1,6 @@
 import QuickLRU from 'quick-lru';
 
-import { CoreError, isCoreError } from '#src/transport';
+import { CoreError, isCoreError, type MediaUrl } from '#src/transport';
 import { mediaFailureHold } from '#lib/ui/media-retry.js';
 import { imageMime, mediaMime } from '#lib/media-signatures.js';
 import { imageIsAnimated } from '#lib/model/model.js';
@@ -40,6 +40,7 @@ const displayFailures = new QuickLRU<string, number>({ maxSize: MAX_MEDIA_METADA
 const DISPLAY_RECOVERY_STEPS = 2;
 const aspectRatios = new QuickLRU<string, number>({ maxSize: MAX_MEDIA_METADATA });
 let objectUrlBytes = 0;
+let mediaSession = 0;
 let evictQueued = false;
 
 function recordFailure(key: string): void {
@@ -135,11 +136,15 @@ export function mediaAspectRatio(
   return objectUrls.get(key)?.ratio ?? aspectRatios.get(key) ?? null;
 }
 
+function revokeBlob(url: string): void {
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
 function evict(published?: string): void {
   for (const [oldestKey, oldest] of objectUrls) {
     if (objectUrls.size <= MAX_OBJECT_URLS && objectUrlBytes <= MAX_OBJECT_URL_BYTES) break;
     if (oldestKey === published || holds.has(oldestKey)) continue;
-    URL.revokeObjectURL(oldest.url);
+    revokeBlob(oldest.url);
     objectUrls.delete(oldestKey);
     objectUrlBytes -= oldest.bytes;
   }
@@ -160,6 +165,7 @@ export function holdMediaUrl(
   width: number,
   height: number
 ): () => void {
+  const session = mediaSession;
   const key = cacheKey(core.session?.account_id, source, width, height);
   holds.set(key, (holds.get(key) ?? 0) + 1);
   const cached = objectUrls.get(key);
@@ -169,13 +175,14 @@ export function holdMediaUrl(
     objectUrls.set(key, cached);
   }
   return () => {
+    if (session !== mediaSession) return;
     const remaining = (holds.get(key) ?? 1) - 1;
     if (remaining > 0) {
       holds.set(key, remaining);
       return;
     }
     holds.delete(key);
-    for (const url of displaced.get(key) ?? []) URL.revokeObjectURL(url);
+    for (const url of displaced.get(key) ?? []) revokeBlob(url);
     displaced.delete(key);
     evictSoon();
   };
@@ -227,7 +234,7 @@ export function discardMediaUrl(
 function dropObjectUrl(key: string, url: string): boolean {
   const cached = objectUrls.get(key);
   if (cached?.url !== url) return false;
-  URL.revokeObjectURL(cached.url);
+  revokeBlob(cached.url);
   objectUrls.delete(key);
   objectUrlBytes -= cached.bytes;
   return true;
@@ -263,6 +270,7 @@ export function recoverMediaUrl(
   const request = core.media
     .forgetMedia(source)
     .then(() => {
+      if (pending.get(key) !== request) throw new Error('Media session ended');
       pending.delete(key);
       return loadMediaUrl(core, source, width, height, mime);
     })
@@ -273,11 +281,129 @@ export function recoverMediaUrl(
   return request;
 }
 
+/* HEIC goes through the blob path, which converts it where the web view cannot decode it. */
+function servableByUrl(mime: string | null | undefined): boolean {
+  return !mime || mime === 'application/octet-stream' || displayableByUrl(mime);
+}
+
+function displayableByUrl(mime: string): boolean {
+  return mime.startsWith('image/') && mime !== 'image/heic';
+}
+
+export function clearMediaUrls(): void {
+  mediaSession += 1;
+  for (const { url } of objectUrls.values()) revokeBlob(url);
+  for (const urls of displaced.values()) {
+    for (const url of urls) revokeBlob(url);
+  }
+  objectUrls.clear();
+  displaced.clear();
+  pending.clear();
+  holds.clear();
+  aspectRatios.clear();
+  displayFailures.clear();
+  refused.clear();
+  missing.clear();
+  failures.clear();
+  objectUrlBytes = 0;
+}
+
+function publish(key: string, cached: CachedMediaUrl, session: number): string {
+  if (session !== mediaSession) {
+    revokeBlob(cached.url);
+    throw new Error('Media session ended');
+  }
+  const previous = objectUrls.get(key);
+  if (previous !== undefined) {
+    objectUrlBytes -= previous.bytes;
+    if (!holds.has(key)) revokeBlob(previous.url);
+    if (holds.has(key) && previous.url.startsWith('blob:')) {
+      displaced.set(key, [...(displaced.get(key) ?? []), previous.url]);
+    }
+  }
+  objectUrls.set(key, cached);
+  objectUrlBytes += cached.bytes;
+  failures.delete(key);
+  evict(key);
+  return cached.url;
+}
+
+function fetchBlobUrl(
+  core: MediaFetcher,
+  key: string,
+  source: string,
+  width: number,
+  height: number,
+  mime: string | null | undefined
+): Promise<string> {
+  const session = mediaSession;
+  return core.media
+    .fetchMedia(source, width, height)
+    .then(async (bytes) => {
+      const fetched = new Blob([bytes], { type: blobType(mime, bytes) });
+      const heic = imageMime(bytes) === 'image/heic';
+      return { bytes, blob: heic ? await decodableHeic(fetched) : fetched };
+    })
+    .then(({ bytes, blob }) => {
+      const type = blob.type;
+      const publishBlob = (): string =>
+        publish(
+          key,
+          {
+            url: URL.createObjectURL(blob),
+            bytes: blob.size,
+            ratio: aspectRatios.get(key),
+            type,
+            animated: animatedImage(type, bytes),
+          },
+          session
+        );
+      const measuring = measure(key, type, blob);
+      return measuring === null ? publishBlob() : measuring.then(publishBlob);
+    });
+}
+
+function publishServed(key: string, media: MediaUrl): Promise<string> | string {
+  const session = mediaSession;
+  const publishUrl = (): string =>
+    publish(
+      key,
+      {
+        url: media.url,
+        bytes: 0,
+        ratio: aspectRatios.get(key),
+        type: media.mime,
+        animated: media.animated,
+      },
+      session
+    );
+  const measuring = measureUrl(key, media.url);
+  return measuring === null ? publishUrl() : measuring.then(publishUrl);
+}
+
+/* Same CORS mode as the `<img>`, so the web view decodes the file once for both. */
+function measureUrl(key: string, url: string): Promise<void> | null {
+  if (aspectRatios.has(key) || typeof Image !== 'function') return null;
+  const image = new Image();
+  image.crossOrigin = 'anonymous';
+  image.src = url;
+  return image
+    .decode()
+    .then(() => {
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+        aspectRatios.set(key, image.naturalWidth / image.naturalHeight);
+      }
+    })
+    .catch((error: unknown) => {
+      console.debug('[sable media] the aspect ratio could not be measured', error);
+    });
+}
+
 /**
- * Fetches media through a command, since the access token stays in the core, and wraps it in an object URL shared per source and size.
+ * Fetches media through the core, since the access token stays there, and shares one URL per source and size: one the native shell serves, else an object URL.
  */
 export type MediaFetcher = Pick<CoreClient, 'session'> & {
-  media: Pick<CoreMedia, 'fetchMedia'>;
+  media: Pick<CoreMedia, 'fetchMedia'> & Partial<Pick<CoreMedia, 'mediaUrl'>>;
 };
 
 export function loadMediaUrl(
@@ -301,43 +427,25 @@ export function loadMediaUrl(
   if (isHeld(key)) return Promise.reject(new Error('Media unavailable'));
   const joined = pending.get(key);
   if (joined !== undefined) return joined;
-  const request = core.media
-    .fetchMedia(source, width, height)
-    .then(async (bytes) => {
-      const fetched = new Blob([bytes], { type: blobType(mime, bytes) });
-      const heic = imageMime(bytes) === 'image/heic';
-      return { bytes, blob: heic ? await decodableHeic(fetched) : fetched };
-    })
-    .then(({ bytes, blob }) => {
-      const type = blob.type;
-      const publish = (): string => {
-        const objectUrl = URL.createObjectURL(blob);
-        const previous = objectUrls.get(key);
-        if (previous !== undefined) {
-          objectUrlBytes -= previous.bytes;
-          if (holds.has(key)) displaced.set(key, [...(displaced.get(key) ?? []), previous.url]);
-          else URL.revokeObjectURL(previous.url);
-        }
-        objectUrls.set(key, {
-          url: objectUrl,
-          bytes: blob.size,
-          ratio: aspectRatios.get(key),
-          type,
-          animated: animatedImage(type, bytes),
-        });
-        objectUrlBytes += blob.size;
-        failures.delete(key);
-        evict(key);
-        return objectUrl;
-      };
-      const measuring = measure(key, type, blob);
-      return measuring === null ? publish() : measuring.then(publish);
-    })
-    .finally(() => {
-      pending.delete(key);
-    });
+  const session = mediaSession;
+  const served = servableByUrl(mime)
+    ? core.media.mediaUrl?.(source, width, height, mime ?? undefined)
+    : null;
+  const request = (
+    served
+      ? served.then((media) => {
+          if (session !== mediaSession) throw new Error('Media session ended');
+          return displayableByUrl(media.mime)
+            ? publishServed(key, media)
+            : fetchBlobUrl(core, key, source, width, height, mime);
+        })
+      : fetchBlobUrl(core, key, source, width, height, mime)
+  ).finally(() => {
+    if (pending.get(key) === request) pending.delete(key);
+  });
   pending.set(key, request);
   void request.catch((error: unknown) => {
+    if (session !== mediaSession) return;
     if (isCoreError(error, 'media_server_unavailable')) {
       refused.set(key, Date.now() + error.detail.retry_after_ms, {
         maxAge: error.detail.retry_after_ms,

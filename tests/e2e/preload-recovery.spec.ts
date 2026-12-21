@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { nextFrames } from './fixtures/settle';
+import { localLogin } from './fixtures/test';
 
 test('does not preload a route on hover, but still handles its error when clicked', async ({
   page,
@@ -7,9 +8,12 @@ test('does not preload a route on hover, but still handles its error when clicke
   const errors: Error[] = [];
   let lazyRouteRequests = 0;
   page.on('pageerror', (error) => errors.push(error));
+  await localLogin(page.context());
   await page.goto('/login');
   await expect(page.getByRole('heading', { name: 'Welcome to Sable' })).toBeVisible();
-  await page.getByRole('button', { name: 'More ways to sign in' }).waitFor();
+  const provider = page.getByRole('combobox', { name: 'Account provider' });
+  await expect(provider).toBeVisible();
+  await expect(provider).toBeEditable();
   await page.evaluate(() => {
     sessionStorage.setItem('sable:dynamic-import-reload', String(Date.now()));
     const link = document.createElement('a');

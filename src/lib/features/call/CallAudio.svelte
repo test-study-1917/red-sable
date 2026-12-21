@@ -4,7 +4,7 @@
   import {
     RoomEvent,
     Track,
-    type Participant,
+    type RemoteParticipant,
     type RemoteTrack,
     type RemoteTrackPublication,
   } from 'livekit-client';
@@ -31,6 +31,8 @@
     source: AudioNode;
     gain: GainNode;
     filter?: RnnoiseWorkletNode;
+    voiceOwner?: RemoteParticipant;
+    bypass: boolean;
     live: boolean;
     off: () => void;
   };
@@ -42,6 +44,17 @@
   const publications = new Map<HTMLMediaElement, RemoteTrackPublication>();
   let amplifier: Output | undefined;
   let amplify: ((element: HTMLMediaElement) => void) | undefined;
+
+  // iOS can mix shared app audio into the microphone instead of publishing a separate track.
+  const sharesAudioThroughMicrophone = (participant: RemoteParticipant): boolean =>
+    participant.getTrackPublication(Track.Source.ScreenShare) !== undefined &&
+    participant.getTrackPublication(Track.Source.ScreenShareAudio) === undefined;
+
+  const routeVoice = (graph: Filtered): void => {
+    if (!graph.filter) return;
+    graph.source.disconnect();
+    graph.source.connect(graph.bypass ? graph.gain : graph.filter);
+  };
 
   const levelOf = (element: HTMLMediaElement, muted: boolean, volume: number): void => {
     if (volume > 1 && !filtered.has(element)) amplify?.(element);
@@ -102,13 +115,15 @@
       context: AudioContext,
       track: RemoteTrack,
       element: HTMLMediaElement,
-      currentBank?: VoiceFilterBank
+      voiceOwner?: RemoteParticipant
     ) => {
       const source = context.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
       const gain = context.createGain();
       const graph: Filtered = {
         source,
         gain,
+        voiceOwner,
+        bypass: voiceOwner !== undefined && sharesAudioThroughMicrophone(voiceOwner),
         live: false,
         off: on(element, 'volumechange', () => {
           if (filtered.get(element) === graph && graph.live && !element.muted) element.muted = true;
@@ -125,8 +140,8 @@
           refresh(element);
         })
         .catch(ignoreError);
-      if (!currentBank) return;
-      currentBank
+      if (!bank || !voiceOwner) return;
+      bank
         .create()
         .then((filter) => {
           if (filtered.get(element) !== graph) {
@@ -134,9 +149,9 @@
             filter.disconnect();
             return;
           }
-          source.disconnect();
-          source.connect(filter).connect(gain);
           graph.filter = filter;
+          filter.connect(gain);
+          routeVoice(graph);
         })
         .catch((error: unknown) => currentTelemetry?.failure('call.audio.filter', error));
     };
@@ -161,8 +176,9 @@
     const attach = (
       track: RemoteTrack,
       publication: RemoteTrackPublication,
-      identity: string
+      participant: RemoteParticipant
     ): void => {
+      const identity = participant.identity;
       if (track.kind !== Track.Kind.Audio || !track.sid || attached.has(track.sid)) return;
       try {
         const element = track.attach();
@@ -178,7 +194,7 @@
         attached.set(track.sid, { track, element, off });
         publications.set(element, publication);
         publication.setEnabled(!untrack(() => deafened));
-        if (bank && !screen) route(bank.context, track, element, bank);
+        if (bank && !screen) route(bank.context, track, element, participant);
         levelOf(
           element,
           untrack(() => deafened),
@@ -234,26 +250,39 @@
       if (entry) route(bank?.context ?? (amplifier ??= openAmplifier()), entry.track, element);
     };
 
-    const onSubscribed = (
-      track: RemoteTrack,
+    const onPublicationChange = (
       publication: RemoteTrackPublication,
-      participant: Participant
-    ) => attach(track, publication, participant.identity);
+      participant: RemoteParticipant
+    ): void => {
+      if (!bank) return;
+      const source = publication.source;
+      if (source !== Track.Source.ScreenShare && source !== Track.Source.ScreenShareAudio) return;
+      const bypass = sharesAudioThroughMicrophone(participant);
+      for (const graph of filtered.values()) {
+        if (graph.voiceOwner !== participant || graph.bypass === bypass) continue;
+        graph.bypass = bypass;
+        routeVoice(graph);
+      }
+    };
 
     for (const participant of currentRoom.remoteParticipants.values()) {
       for (const publication of participant.audioTrackPublications.values()) {
-        if (publication.track) attach(publication.track, publication, participant.identity);
+        if (publication.track) attach(publication.track, publication, participant);
       }
     }
     currentRoom
-      .on(RoomEvent.TrackSubscribed, onSubscribed)
+      .on(RoomEvent.TrackSubscribed, attach)
+      .on(RoomEvent.TrackPublished, onPublicationChange)
+      .on(RoomEvent.TrackUnpublished, onPublicationChange)
       .on(RoomEvent.TrackUnsubscribed, detach)
       .on(RoomEvent.AudioPlaybackStatusChanged, recordPlaybackStatus);
     recordPlaybackStatus();
 
     return () => {
       currentRoom
-        .off(RoomEvent.TrackSubscribed, onSubscribed)
+        .off(RoomEvent.TrackSubscribed, attach)
+        .off(RoomEvent.TrackPublished, onPublicationChange)
+        .off(RoomEvent.TrackUnpublished, onPublicationChange)
         .off(RoomEvent.TrackUnsubscribed, detach)
         .off(RoomEvent.AudioPlaybackStatusChanged, recordPlaybackStatus);
       for (const sid of [...attached.keys()]) release(sid);

@@ -10,9 +10,14 @@ vi.mock('#lib/platform/overlay-back.svelte.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/platform/overlay-back.svelte.js')>()),
   holdOverlayBack: () => {},
 }));
+vi.mock('@tauri-apps/plugin-os', () => ({ type: () => 'android' }));
+vi.mock('#lib/platform/os.js', { spy: true });
+vi.mock('@tauri-apps/plugin-biometric', () => ({ authenticate: vi.fn() }));
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
 
+import { authenticate } from '@tauri-apps/plugin-biometric';
+import { isNativeMobile } from '#lib/platform/os.js';
 import { settingsCategories } from '#lib/settings/registry.js';
 import { applyDeploymentLocks, setPreference } from '#lib/settings/preferences.svelte.js';
 
@@ -20,6 +25,8 @@ import SettingsCategorySections from './SettingsCategorySections.svelte';
 
 afterEach(async () => {
   await page.viewport(414, 800);
+  setPreference('appLock', false);
+  vi.mocked(isNativeMobile).mockReset();
   setPreference('textScale', 1);
   setPreference('emoticonToEmoji', false);
   localStorage.removeItem('sable-preferences');
@@ -54,6 +61,28 @@ test('the media preview setting is offered in privacy settings', async () => {
   const screen = await render(SettingsCategorySections, { category });
 
   await expect.element(screen.getByRole('switch', { name: 'Avatars on invites' })).toBeChecked();
+});
+
+test('app lock accepts a device passcode without biometrics and rejects a failed challenge', async () => {
+  vi.mocked(isNativeMobile).mockReturnValue(true);
+  vi.mocked(authenticate).mockRejectedValueOnce({ code: 'passcodeNotSet' }).mockResolvedValueOnce();
+  const category = settingsCategories.find((entry) => entry.id === 'privacy');
+  if (!category) throw new Error('the privacy category is missing');
+  const screen = await render(SettingsCategorySections, { category });
+  const toggle = screen.getByRole('switch', { name: 'Lock the app' });
+  await userEvent.click(toggle);
+  await expect
+    .element(screen.getByText('Set a device passcode in system settings, then try again.'))
+    .toBeVisible();
+  await expect.element(toggle).not.toBeChecked();
+  await userEvent.click(toggle);
+  await expect.element(toggle).toBeChecked();
+  expect(authenticate).toHaveBeenCalledWith(
+    'Unlock to continue',
+    expect.objectContaining({ allowDeviceCredential: true })
+  );
+  await userEvent.click(toggle);
+  await expect.element(toggle).not.toBeChecked();
 });
 
 test('the emoticon conversion setting is off by default and persists its choice', async () => {

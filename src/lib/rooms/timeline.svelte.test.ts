@@ -1,11 +1,19 @@
 import { expect, test, vi } from 'vitest';
 
-import type { CoreEvent, TimelineFocusView, TimelineItemView } from '#src/generated/protocol';
+import type {
+  CoreEvent,
+  Rpc,
+  RpcResult,
+  TimelineFocusView,
+  TimelineItemView,
+} from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 import { timelineItem as item } from '#lib/features/room/timeline/test-items.js';
 import { withRowFields } from '#lib/features/room/timeline/row-fixtures.js';
 
 import { activeRoomTimeline, clearRoomTimelines, RoomTimeline } from './timeline.svelte';
+
+type Page = RpcResult<Rpc['timeline']['paginate']>;
 
 class FakeCore {
   private readonly listeners = new Set<(event: CoreEvent) => void>();
@@ -27,13 +35,7 @@ class FakeCore {
     return Promise.resolve({ subscription: 1, items: [item('initial')], aggregations: [] });
   }
 
-  paginate(
-    subscription: number,
-    direction: 'backward' | 'forward'
-  ): Promise<{
-    direction: 'backward' | 'forward';
-    reached_end: boolean;
-  }> {
+  paginate(subscription: number, direction: 'backward' | 'forward'): Promise<Page> {
     this.paginateCalls += 1;
     this.paginateSubscriptions.push(subscription);
     this.emit({
@@ -47,7 +49,7 @@ class FakeCore {
       subscription,
       diffs: [{ op: direction === 'forward' ? 'push_back' : 'push_front', value: item('history') }],
     });
-    return Promise.resolve({ direction, reached_end: true });
+    return Promise.resolve({ direction, reached_end: true, added: true });
   }
 
   async unsubscribe() {}
@@ -532,34 +534,64 @@ test('paginates a focused timeline forwards independently', async () => {
   expect(timeline.forwardPagination).toBe('end');
 });
 
-test('a forward page is done when its command replies and its messages land after', async () => {
+test('a forward page whose messages land after its reply finishes once they land', async () => {
   const core = new FakeCore();
   const timeline = new RoomTimeline(core as unknown as CoreClient);
   await timeline.start('!room:example.org', '$initial');
-  const reply = deferred<{ direction: 'forward' | 'backward'; reached_end: boolean }>();
+  const reply = deferred<Page>();
   const paginate = vi.spyOn(core, 'paginate').mockReturnValue(reply.promise);
   const page = timeline.paginateForward(25);
   expect(timeline.forwardPagination).toBe('loading');
   await timeline.paginateForward(25);
   expect(paginate).toHaveBeenCalledTimes(1);
 
-  reply.resolve({ direction: 'forward', reached_end: false });
-  await page;
-  expect(timeline.forwardPagination).toBe('idle');
+  reply.resolve({ direction: 'forward', reached_end: false, added: true });
+  await reply.promise;
+  core.emit({
+    type: 'timeline_diff',
+    subscription: 1,
+    diffs: [{ op: 'push_front', value: item('older') }],
+  });
+  await Promise.resolve();
+  expect(timeline.forwardPagination).toBe('loading');
   core.emit({
     type: 'timeline_diff',
     subscription: 1,
     diffs: [{ op: 'push_back', value: item('newer') }],
   });
+  await expect(page).resolves.toBe(false);
   expect(timeline.items.at(-1)?.id).toBe('newer');
+  expect(timeline.forwardPagination).toBe('idle');
   await timeline.stop();
+});
+
+test('switching rooms releases a forward page that is still awaiting its messages', async () => {
+  const core = new FakeCore();
+  const timeline = new RoomTimeline(core as unknown as CoreClient);
+  await timeline.start('!room:example.org', '$initial');
+  vi.spyOn(core, 'paginate').mockResolvedValue({
+    direction: 'forward',
+    reached_end: true,
+    added: true,
+  });
+  const page = timeline.paginateForward(25);
+  await Promise.resolve();
+  expect(timeline.forwardPagination).toBe('loading');
+
+  await timeline.start('!other:example.org');
+  await page;
+  expect(timeline.forwardPagination).toBe('idle');
 });
 
 test('the last forward page reports the latest on its reply', async () => {
   const core = new FakeCore();
   const timeline = new RoomTimeline(core as unknown as CoreClient);
   await timeline.start('!room:example.org', '$initial');
-  vi.spyOn(core, 'paginate').mockResolvedValue({ direction: 'forward', reached_end: true });
+  vi.spyOn(core, 'paginate').mockResolvedValue({
+    direction: 'forward',
+    reached_end: true,
+    added: false,
+  });
   await timeline.paginateForward(25);
   expect(timeline.forwardPagination).toBe('end');
   await timeline.stop();
@@ -569,7 +601,11 @@ test('an empty forward page is retryable at once', async () => {
   const core = new FakeCore();
   const timeline = new RoomTimeline(core as unknown as CoreClient);
   await timeline.start('!room:example.org', '$initial');
-  vi.spyOn(core, 'paginate').mockResolvedValue({ direction: 'forward', reached_end: false });
+  vi.spyOn(core, 'paginate').mockResolvedValue({
+    direction: 'forward',
+    reached_end: false,
+    added: false,
+  });
   await timeline.paginateForward(25);
   expect(timeline.forwardPagination).toBe('idle');
   await timeline.stop();
@@ -682,7 +718,7 @@ class DelayedDiffCore extends FakeCore {
     this.paginateSubscriptions.push(subscription);
     this.emit({ type: 'timeline_pagination', subscription, loading: true, reached_start: false });
     this.emit({ type: 'timeline_pagination', subscription, loading: false, reached_start: false });
-    return Promise.resolve({ direction, reached_end: false });
+    return Promise.resolve({ direction, reached_end: false, added: false });
   }
 }
 
@@ -706,26 +742,40 @@ test('applies a delayed initial history diff after pagination settles', async ()
   expect(timeline.items.map((entry) => entry.id)).toEqual(['history-1', 'history-2', 'latest']);
 });
 
-test('a live page is done when its command replies and its diff lands after', async () => {
+test('a live refill waits for its history even if the SDK is already idle', async () => {
   const core = new FakeCore();
-  vi.spyOn(core, 'paginate').mockResolvedValue({ direction: 'backward', reached_end: false });
+  const paginate = vi.spyOn(core, 'paginate').mockResolvedValue({
+    direction: 'backward',
+    reached_end: false,
+    added: true,
+  });
   const timeline = new RoomTimeline(core as unknown as CoreClient);
   await timeline.start('!room:example.org');
 
-  await timeline.paginateBackward(25);
-  expect(timeline.backwardPagination).toBe('idle');
+  const page = timeline.paginateBackward(25);
+  await Promise.resolve();
+  core.emit({ type: 'timeline_pagination', subscription: 1, loading: false, reached_start: false });
+  expect(timeline.backwardPagination).toBe('loading');
+  await timeline.paginateBackward(100);
+  expect(paginate).toHaveBeenCalledOnce();
 
   core.emit({
     type: 'timeline_diff',
     subscription: 1,
     diffs: [{ op: 'push_front', value: item('history') }],
   });
+  await expect(page).resolves.toBe(false);
+  expect(timeline.backwardPagination).toBe('idle');
   expect(timeline.items.map((entry) => entry.id)).toEqual(['history', 'initial']);
 });
 
 test('a live page that reached the start ends on its reply', async () => {
   const core = new FakeCore();
-  vi.spyOn(core, 'paginate').mockResolvedValue({ direction: 'backward', reached_end: true });
+  vi.spyOn(core, 'paginate').mockResolvedValue({
+    direction: 'backward',
+    reached_end: true,
+    added: false,
+  });
   const timeline = new RoomTimeline(core as unknown as CoreClient);
   await timeline.start('!room:example.org');
 
@@ -756,7 +806,7 @@ function deferred<T>() {
 }
 
 class PendingPaginationCore extends FakeCore {
-  readonly pendingPagination = deferred<{ reached_end: boolean }>();
+  readonly pendingPagination = deferred<Omit<Page, 'direction'>>();
 
   override paginate(subscription: number, direction: 'backward' | 'forward') {
     this.paginateCalls += 1;
@@ -778,7 +828,7 @@ test('a live page applies diffs that land before its reply', async () => {
   });
   expect(timeline.backwardPagination).toBe('loading');
 
-  core.pendingPagination.resolve({ reached_end: false });
+  core.pendingPagination.resolve({ reached_end: false, added: true });
   await pagination;
 
   expect(timeline.backwardPagination).toBe('idle');
@@ -799,7 +849,7 @@ test('coalesces pagination and ignores completion after stop', async () => {
   expect(timeline.backwardPagination).toBe('loading');
 
   void timeline.stop();
-  core.pendingPagination.resolve({ reached_end: true });
+  core.pendingPagination.resolve({ reached_end: true, added: false });
   await start;
   await first;
   expect(timeline.backwardPagination).toBe('idle');
@@ -845,7 +895,7 @@ class SwitchingCore {
 
   paginate(subscription: number, direction: 'backward' | 'forward') {
     this.paginateSubscriptions.push(subscription);
-    return Promise.resolve({ direction, reached_end: true });
+    return Promise.resolve({ direction, reached_end: true, added: false });
   }
 
   emit(event: CoreEvent) {
@@ -1110,7 +1160,23 @@ test('a diff that lands before the snapshot reply keeps later indices aligned', 
   expect(timeline.items.map((entry) => entry.id)).toEqual(['divider', 'a', 'remote']);
 });
 
-test('ignores events that precede the subscription snapshot', async () => {
+test('a live snapshot uses its newest pagination status even when it arrives before the reply', async () => {
+  const core = new SwitchingCore();
+  const timeline = new RoomTimeline(core as unknown as CoreClient);
+
+  const start = timeline.start('!room:example.org');
+  core.emit({ type: 'timeline_pagination', subscription: 1, loading: true, reached_start: false });
+  core.emit({ type: 'timeline_pagination', subscription: 1, loading: false, reached_start: true });
+  core.emit({ type: 'timeline_pagination', subscription: 2, loading: true, reached_start: false });
+  core
+    .response('!room:example.org')
+    .resolve({ subscription: 1, items: [item('initial')], aggregations: [] });
+  await start;
+
+  expect(timeline.backwardPagination).toBe('end');
+});
+
+test('a focused snapshot ignores early live pagination events', async () => {
   const core = new SwitchingCore();
   const timeline = new RoomTimeline(core as unknown as CoreClient);
 
@@ -1142,7 +1208,7 @@ test('a cleared timeline drops the start it had reached', async () => {
 test.each(['backward', 'forward'] as const)(
   'ignores a %s page after the timeline is cleared',
   async (direction) => {
-    const page = deferred<{ direction: typeof direction; reached_end: boolean }>();
+    const page = deferred<Page>();
     const core = new FakeCore();
     core.paginate = () => page.promise;
     const timeline = new RoomTimeline(core as unknown as CoreClient);
@@ -1158,7 +1224,7 @@ test.each(['backward', 'forward'] as const)(
 
     core.emit({ type: 'timeline_diff', subscription: 1, diffs: [{ op: 'clear' }] });
     expect(timeline[state]).toBe('idle');
-    page.resolve({ direction, reached_end: true });
+    page.resolve({ direction, reached_end: true, added: false });
     await pagination;
     expect(timeline[state]).toBe('idle');
   }

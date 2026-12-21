@@ -2,6 +2,7 @@
 
 import { render, screen } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { afterEach, expect, test, vi } from 'vitest';
 
 vi.mock('#lib/core/context.js');
@@ -78,6 +79,20 @@ test('paints the flat colour when there is no avatar either', () => {
   });
 
   expect(cover(container)).not.toBeInTheDocument();
+});
+
+test('streamer mode changes only the displayed ID, including on an already open profile', async () => {
+  const user = userEvent.setup();
+  const userId = '@ana:example.org';
+  render(ProfileCard, { displayName: 'Ana', userId, color: '#abcdef' });
+  preferences.streamerMode = true;
+  await tick();
+  expect(screen.queryByText(userId)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '@••••••••' }));
+  expect(await navigator.clipboard.readText()).toBe(userId);
+  preferences.streamerMode = false;
+  await tick();
+  expect(screen.getByText(userId)).toBeInTheDocument();
 });
 
 test('copies the user id when it is clicked', async () => {

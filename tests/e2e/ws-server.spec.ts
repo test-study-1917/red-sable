@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
-import { expect, test as base, SIGNED_OUT } from './fixtures/test';
+import type { Browser } from '@playwright/test';
+import { expect, localLogin, test as base, SIGNED_OUT } from './fixtures/test';
 import { LOGIN_PASSWORD, LOGIN_USERNAME } from './fixtures/loginAccount';
 import { homeserverStatePath } from './fixtures/runtime';
 import { AppShell } from './pages/AppShell';
@@ -12,7 +13,24 @@ import { RoomTimeline } from './pages/RoomTimeline';
 import { AuthFlow } from './pages/AuthFlow';
 import { registerUser } from './fixtures/continuwuity';
 
-const test = base.extend({
+async function serverContext(browser: Browser, baseURL: string) {
+  const context = await browser.newContext({ baseURL, storageState: SIGNED_OUT });
+  await localLogin(context);
+  return context;
+}
+
+const test = base.extend<{ signedInClient: { coldStart: number } }>({
+  context: async ({ context }, use) => {
+    await localLogin(context);
+    await use(context);
+  },
+  signedInClient: async ({ page, signIn }, use) => {
+    const coldStart = performance.now();
+    await signInToServer(page);
+    await signIn();
+    await use({ coldStart });
+    await signOutFromApp(page);
+  },
   scratchRoom: async ({ bootstrap }, use, testInfo) => {
     const name = `Scratch ${String(testInfo.parallelIndex)} ${testInfo.testId}`;
     const roomId = await bootstrap.createRoom({ name });
@@ -157,15 +175,12 @@ test('logs in, sends a message, and shows it in a second server client', async (
   browser,
   page,
   scratchRoom,
-  signIn,
+  signedInClient,
   timeline,
 }) => {
-  const coldStart = performance.now();
-  await signInToServer(page);
-  await signIn();
   await app.openRoom(scratchRoom.roomId);
   await expect(app.roomHeading(scratchRoom.name)).toBeVisible();
-  const coldOpenMs = Math.round(performance.now() - coldStart);
+  const coldOpenMs = Math.round(performance.now() - signedInClient.coldStart);
   if (process.env.SABLE_WS_E2E_SINGLE_CLIENT === '1') {
     const warmStart = performance.now();
     await app.openRoom(scratchRoom.roomId);
@@ -184,13 +199,13 @@ test('logs in, sends a message, and shows it in a second server client', async (
     mimeType: 'image/png',
     buffer: testImage,
   });
+  const staged = page.getByRole('list', { name: 'Files ready to send' });
+  await expect(staged.getByRole('button', { name: 'Preview server-mode.png' })).toBeVisible();
+  await expect(app.sendMessage).toBeEnabled();
   await app.composer.press('Enter');
   await expectDecodedImage(timeline.image.locator('img'));
 
-  const secondContext = await browser.newContext({
-    baseURL: new URL(page.url()).origin,
-    storageState: SIGNED_OUT,
-  });
+  const secondContext = await serverContext(browser, new URL(page.url()).origin);
   const secondPage = await secondContext.newPage();
   const secondApp = new AppShell(secondPage);
   const secondTimeline = new RoomTimeline(secondPage);
@@ -206,7 +221,6 @@ test('logs in, sends a message, and shows it in a second server client', async (
   } finally {
     await secondContext.close();
   }
-  await signOutFromApp(page);
 });
 
 test('loads avatars and decrypts image attachments', async ({
@@ -329,10 +343,7 @@ test('logs in through OAuth, opens a room, and sends a message', async ({
 
 test('a server restart resets the session and permits recovery', async ({ browser }) => {
   const owned = await startOwnedServer();
-  const context = await browser.newContext({
-    baseURL: owned.origin,
-    storageState: SIGNED_OUT,
-  });
+  const context = await serverContext(browser, owned.origin);
   const page = await context.newPage();
   try {
     await signInToServer(page);
@@ -367,7 +378,7 @@ test('switching server users refreshes other tabs and isolates stored preference
     join(owned.dataDir, 'users.json'),
     JSON.stringify({ users: [{ id: userId, username: 'alice', password_hash: passwordHash() }] })
   );
-  const context = await browser.newContext({ baseURL: owned.origin, storageState: SIGNED_OUT });
+  const context = await serverContext(browser, owned.origin);
   const first = await context.newPage();
   const second = await context.newPage();
   try {
@@ -492,14 +503,8 @@ test('separate server users keep Matrix accounts and media isolated', async ({
     join(owned.dataDir, 'users.json'),
     JSON.stringify({ users: [{ id, username: 'alice', password_hash: passwordHash() }] })
   );
-  const firstContext = await browser.newContext({
-    baseURL: owned.origin,
-    storageState: SIGNED_OUT,
-  });
-  const secondContext = await browser.newContext({
-    baseURL: owned.origin,
-    storageState: SIGNED_OUT,
-  });
+  const firstContext = await serverContext(browser, owned.origin);
+  const secondContext = await serverContext(browser, owned.origin);
   const first = await firstContext.newPage();
   const second = await secondContext.newPage();
   const accounts = (page: import('@playwright/test').Page) =>

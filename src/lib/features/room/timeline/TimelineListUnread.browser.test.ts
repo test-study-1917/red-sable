@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -32,6 +32,7 @@ vi.mock('../messages/event-items.svelte.js', () => ({
   useEventItems: () => ({ get: () => undefined }),
 }));
 
+import { setQuoteFocus } from '../messages/quote-focus.svelte';
 import TimelineListHarness from './TimelineListHarness.test.svelte';
 
 afterEach(() => {
@@ -74,6 +75,68 @@ test.each(['light', 'dark'])(
   }
 );
 
+test.each(['light', 'dark'])(
+  'the jump to latest button hides messages behind it in %s even with a see-through theme colour',
+  async (theme) => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.setProperty('--primary-container', 'rgb(0 0 0 / 0.2)');
+    const roomTimeline = new RoomTimeline({} as CoreClient);
+    roomTimeline.hasSnapshot = true;
+    roomTimeline.mode = { kind: 'focused', eventId: '$recent-0' };
+    roomTimeline.items = Array.from({ length: 30 }, (_, index) => item(`recent-${index}`));
+    await render(TimelineListHarness, {
+      list: {
+        timeline: roomTimeline,
+        onRequestHistory: () => Promise.resolve(false),
+        onRequestFuture: () => Promise.resolve(false),
+        onRead: () => Promise.resolve(),
+        onJumpToLive: () => {},
+      },
+    });
+
+    await expect.element(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    const backing = document.querySelector('.jump-to-latest-motion');
+    if (!(backing instanceof HTMLElement)) throw new Error('jump to latest control not found');
+    expect(getComputedStyle(backing).backgroundColor).toBe(surfaceColor());
+  }
+);
+
+test('loading newer messages leaves room for the jump controls and their badges', async () => {
+  await page.viewport(320, 640);
+  const timeline = new RoomTimeline({} as CoreClient);
+  timeline.hasSnapshot = true;
+  timeline.mode = { kind: 'focused', eventId: '$recent-0' };
+  timeline.items = Array.from({ length: 30 }, (_, index) => item(`recent-${index}`));
+  await render(TimelineListHarness, {
+    list: {
+      timeline,
+      mentionEventIds: ['$new-mention'],
+      onJumpToEvent: () => {},
+      onJumpToLive: () => {},
+      onRequestHistory: () => Promise.resolve(false),
+      onRequestFuture: () => Promise.resolve(false),
+      onRead: () => Promise.resolve(),
+    },
+  });
+
+  const jump = page.getByRole('button', { name: 'Jump to latest' });
+  await expect.element(jump).toBeVisible();
+  const position = jump.element().getBoundingClientRect();
+  timeline.forwardPagination = 'loading';
+  await expect.element(page.getByText('Loading newer messages…')).toBeInTheDocument();
+
+  const loader = document.querySelector('.future-loading');
+  const badge = document.querySelector('.mention-count');
+  if (!loader || !badge) throw new Error('missing loading indicator or mention count');
+  const bounds = loader.getBoundingClientRect();
+  expect(bounds.left).toBeGreaterThanOrEqual(0);
+  expect(bounds.right).toBeLessThan(badge.getBoundingClientRect().left);
+  expect(bounds.right).toBeLessThan(
+    page.getByRole('button', { name: 'Next unread mention' }).element().getBoundingClientRect().left
+  );
+  expect(jump.element().getBoundingClientRect().left).toBe(position.left);
+});
+
 test('on a phone the unread count keeps its width next to mark as read', async () => {
   await setLanguage('ru');
   await page.viewport(360, 800);
@@ -100,3 +163,64 @@ test('on a phone the unread count keeps its width next to mark as read', async (
     await setLanguage('en');
   }
 });
+
+test.each([0, 120])(
+  'a delayed event jump reveals the quoted line in a long message (%i intervening rows)',
+  async (count) => {
+    onTestFinished(() => {
+      setQuoteFocus(null);
+    });
+    const timeline = new RoomTimeline({} as CoreClient);
+    const lines = Array.from({ length: 120 }, (_, index) => `Paragraph ${String(index)}`);
+    const text = lines[112];
+    const body = lines.join('\n');
+    const start = body.indexOf(text);
+    const source = item('source', body);
+    if (source.content.kind !== 'message') throw new Error('missing text message');
+    source.content.html = lines.map((line) => `<p>${line}</p>`).join('');
+    const reply = item('reply');
+    reply.in_reply_to = {
+      event_id: '$source',
+      sender: source.sender,
+      sender_name: source.sender_name,
+      sender_mentioned: false,
+      body,
+      fallback: null,
+      emotes: [],
+      selected_quote: { body, text, start, end: start + text.length },
+    };
+    timeline.hasSnapshot = true;
+    timeline.items = [
+      source,
+      ...Array.from({ length: count }, (_, index) => item(String(index))),
+      reply,
+    ];
+    const list = {
+      timeline,
+      roomId: `!quote-${String(count)}:example.org`,
+      onRequestHistory: () => Promise.resolve(true),
+      onRequestFuture: () => Promise.resolve(true),
+      onJumpToEvent: vi.fn(),
+      onRead: () => Promise.resolve(),
+    };
+    const screen = await render(TimelineListHarness, { list });
+    await expect.element(page.getByRole('feed')).toBeVisible();
+    const viewport = page.getByRole('feed').element() as HTMLElement;
+    viewport.style.flex = '0 0 360px';
+    const summary = page.getByRole('button', { name: /Paragraph 112/ });
+    await expect.element(summary).toBeVisible();
+    expect(viewport.querySelector('[data-item-id="source"]') !== null).toBe(count === 0);
+    await summary.click();
+    expect(list.onJumpToEvent).toHaveBeenCalledWith('$source', '$reply');
+    await screen.rerender({ list: { ...list, focusEventId: '$source' } });
+    await expect
+      .poll(() => {
+        const mark = viewport
+          .querySelector('mark.quoted-passage-highlight')
+          ?.getBoundingClientRect();
+        const bounds = viewport.getBoundingClientRect();
+        return mark && mark.top >= bounds.top && mark.bottom <= bounds.bottom;
+      })
+      .toBe(true);
+  }
+);

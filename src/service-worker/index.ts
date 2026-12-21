@@ -153,10 +153,13 @@ function workerAppName(): Promise<string> {
 
 /** Safari revokes the subscription of a push that shows nothing. */
 async function showFallback(): Promise<void> {
+  const policy = await pushContentPolicy();
+  if (policy.streamerNotifications === 'suppress') return;
   await record('FALLBACK_SHOWN');
   await worker.registration.showNotification(await workerAppName(), {
     body: 'New message',
     tag: 'sable-fallback',
+    silent: policy.muteSounds,
     icon: favicon,
     badge: favicon,
   });
@@ -302,6 +305,21 @@ function record(outcome: string, trace: Omit<PushHistoryEntry, 'at' | 'outcome'>
   return recordPush({ at: Date.now(), outcome, ...trace });
 }
 
+// Rich pushes omit state_key, so identify room settings by event type.
+const ROOM_SETTINGS = new Set([
+  'm.room.name',
+  'm.room.topic',
+  'm.room.avatar',
+  'm.room.create',
+  'm.room.canonical_alias',
+  'm.room.join_rules',
+  'm.room.history_visibility',
+  'm.room.power_levels',
+  'm.room.pinned_events',
+  'm.room.encryption',
+  'm.room.guest_access',
+]);
+
 async function present(
   pushed: PushNotification | undefined,
   serverUserId: string | null
@@ -334,7 +352,7 @@ async function present(
   const fetched =
     namesOnlyItsEvent(pushed) || isRtcInvite(pushed) || pushed.type === 'm.room.encrypted';
   const payload: CompletedPushNotification | null = fetched ? await fetchEvent(pushed) : pushed;
-  if (!payload) {
+  if (!payload || (payload.type && ROOM_SETTINGS.has(payload.type))) {
     await record('DISCARDED', trace);
     return;
   }
@@ -393,6 +411,7 @@ async function present(
       roomId: showing.room_id,
       userId: payload.user_id ?? undefined,
       eventId: showing.event_id,
+      postedAt: now,
       invite: showing.invite,
       call: isRtcInvite(payload),
       callEventId: isRtcInvite(payload) ? showing.event_id : undefined,
@@ -425,7 +444,22 @@ async function present(
     await record('ALREADY_SHOWN', trace);
     return;
   }
-  await worker.registration.showNotification(showing.title, options);
+  // A share can start while this worker is fetching the event or checking other clients.
+  const privacy = await pushContentPolicy();
+  if (privacy.streamerNotifications === 'suppress') {
+    await record('STREAMER_SUPPRESSED', trace);
+    return;
+  }
+  if (privacy.muteSounds) options.silent = true;
+  const hidden = privacy.streamerNotifications === 'hide';
+  if (hidden) {
+    options.body = showing.ring ? 'Incoming call' : 'New message';
+    options.icon = favicon;
+  }
+  await worker.registration.showNotification(
+    hidden ? await workerAppName() : showing.title,
+    options
+  );
   await record('POSTED', trace);
 }
 

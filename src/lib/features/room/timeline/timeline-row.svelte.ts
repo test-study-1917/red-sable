@@ -47,6 +47,7 @@ import {
   quoteFocus,
   revealQuote,
 } from '../messages/quote-focus.svelte.js';
+import { sendStatus } from './send-status';
 import { markQuote } from '../messages/selected-quote.js';
 import { selectedQuote, selectedText, withSelectedText } from './timeline-item-selection';
 
@@ -151,6 +152,7 @@ export class TimelineRow {
   readonly #doubleTap: DoubleTap;
   readonly #roomCosmetics = useRoomCosmetics();
   readonly #roomList = useRoomList();
+  readonly #bookmarks = useBookmarks();
   readonly #senderRoles = hasSenderRoles() ? useSenderRoles() : null;
   readonly #senderColors = useSenderColors();
   readonly #options: () => TimelineRowOptions;
@@ -171,7 +173,7 @@ export class TimelineRow {
         core: this.core,
         personaStore: usePersonaStore(),
         pinnedEvents: usePinnedEvents(),
-        bookmarks: useBookmarks(),
+        bookmarks: this.#bookmarks,
         dialogs: this.dialogs,
         isDirect: (roomId) => this.#roomList.byId(roomId)?.is_direct ?? false,
       }
@@ -250,6 +252,10 @@ export class TimelineRow {
   }
 
   readonly profile = $derived(this.profiles.sender);
+  readonly bookmarked = $derived.by(() => {
+    const options = this.#options();
+    return !options.preview && this.#bookmarks.has(options.roomId, options.item.event_id);
+  });
   readonly senderTimezone = $derived(this.profile?.timezone ?? null);
   readonly senderCosmetics = $derived.by(() => {
     const { item, overrideCosmetics } = this.#options();
@@ -268,11 +274,14 @@ export class TimelineRow {
       roleColor: this.senderRole?.color,
     });
   });
+  readonly sendStatus = $derived.by(() =>
+    sendStatus(this.#options().item.send_state, this.core.accountLocked)
+  );
   readonly stalled = $derived.by(() => {
     const { send_state } = this.#options().item;
-    return send_state?.status === 'failed' ? send_state : null;
+    return this.sendStatus === 'failed' && send_state?.status === 'failed' ? send_state : null;
   });
-  readonly pending = $derived.by(() => this.#options().item.send_state?.status === 'sending');
+  readonly pending = $derived(this.sendStatus === 'sending' || this.sendStatus === 'retrying');
   readonly swipeIndicator = $derived.by(() => {
     if (this.swipe.offset === 0) return undefined;
     const { side, action } = this.swipe;

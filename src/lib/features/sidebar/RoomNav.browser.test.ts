@@ -25,7 +25,7 @@ const roomsFixture = vi.hoisted(() => {
       subspaces: [],
       calendars: [],
       invites: [],
-      unread: { unread: 0, notifying: 0, highlight: 0, marked: false },
+      unread: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
       unread_rooms: [],
       descendants: [],
     }),
@@ -96,10 +96,12 @@ test('collapsed room rows keep their unread badges inside the row', async () => 
   roomsFixture.rooms = [
     room({ room_id: '!a:example.org', name: 'General', unread: 4, notifying: 4, highlight: 1 }),
     room({ room_id: '!b:example.org', name: 'Random', unread: 12, notifying: 12 }),
-    room({ room_id: '!c:example.org', name: 'Elsewhere', unread: 120, notifying: 120 }),
+    room({ room_id: '!c:example.org', name: 'Elsewhere', unread: 999, notifying: 999 }),
   ];
+  roomsFixture.rooms[2].counts.partial = true;
   await mountNav({ collapsed: true, width: 50 });
 
+  await expect.element(page.getByText('999+', { exact: true })).toBeVisible();
   await expect
     .poll(() => document.querySelectorAll('.room-list.collapsed .room-row .unread-badge').length)
     .toBeGreaterThan(0);

@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import type { ReplyView } from '#src/generated/protocol';
+  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimpleIcon';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
+  import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
 
   import './timeline-highlight.css';
   import { mediaProgress } from '#lib/ui/media-progress.svelte.js';
@@ -28,9 +32,9 @@
   import ForwardedLine from '../messages/ForwardedLine.svelte';
   import '../members/sender-identity.css';
   import { formatFullTimestamp, formatMessageTimestamp, formatTime } from '#lib/ui/date-time.js';
-  import Spinner from '#lib/ui/primitives/Spinner.svelte';
 
   import { MessageLinkPreviews } from './message-link-previews.svelte';
+  import { personaKey } from './timeline-format';
   import { MessageSender } from './message-sender.svelte';
   import { MessageTransfer } from './message-transfer.svelte';
   import { TimelineRow, type TimelineItemProps } from './timeline-row.svelte';
@@ -138,6 +142,10 @@
     onSenderProfile,
     onMentionUser,
   }));
+  const senderName = $derived(sender.name === item.sender ? redact(sender.name) : sender.name);
+  const accountName = $derived(
+    sender.accountName === item.sender ? redact(sender.accountName) : sender.accountName
+  );
   let replyPreviewHeight = $state(0);
   let replyTarget = $derived(
     item.in_reply_to ? (events?.get(item.in_reply_to.event_id) ?? fetchedReply) : null
@@ -266,7 +274,7 @@
   <TimelineSenderAvatar
     src={sender.avatar}
     id={sender.tint ? null : item.sender}
-    name={sender.name}
+    name={senderName}
     {size}
     onOpenProfile={item.sender && onSenderProfile ? sender.openProfile : undefined}
   />
@@ -285,15 +293,40 @@
   {/if}
 {/snippet}
 
+{#snippet pendingStatus()}
+  {@const retrying = row.sendStatus === 'retrying'}
+  {@const label = retrying ? i18n.t('timeline.retrying') : i18n.t('timeline.sending')}
+  <span class="send-status" role="status" title={label}>
+    {#if retrying}
+      <ArrowClockwiseIcon aria-hidden="true" />
+    {:else}
+      <ClockIcon aria-hidden="true" />
+    {/if}
+    <span class="screen-reader-only">{label}</span>
+  </span>
+{/snippet}
+
+{#snippet bookmarkMark()}
+  <span class="bookmark-mark">
+    <BookmarkSimpleIcon weight="fill" aria-label={i18n.t('timeline.bookmarked')} />
+  </span>
+{/snippet}
+
 {#snippet messageTime(format: (timestamp: number) => string)}
   {#if row.pending}
-    <Spinner small label={i18n.t('timeline.sending')} />
+    {@render pendingStatus()}
   {:else}
     <Tooltip>
       {#snippet content()}{formatFullTimestamp(item.timestamp)}{/snippet}
       {#snippet trigger({ props })}
         <time {...props} datetime={new Date(item.timestamp).toISOString()}>
           {format(item.timestamp)}
+          {#if row.sendStatus === 'sent'}
+            <span class="send-status"><CheckIcon aria-label={i18n.t('timeline.sent')} /></span>
+          {/if}
+          {#if row.bookmarked}
+            {@render bookmarkMark()}
+          {/if}
         </time>
       {/snippet}
     </Tooltip>
@@ -353,6 +386,10 @@
         'menu-open': row.actionsPinned || row.menu.isOpen(item.id),
       },
     ]}
+    data-copy-sender={sender.name}
+    data-copy-sender-id={item.sender}
+    data-copy-persona={personaKey(item)}
+    data-copy-time={item.timestamp}
     data-selected={selected ? 'true' : undefined}
     data-multi-selected={row.multiSelected ? 'true' : undefined}
     aria-labelledby={named ? `${labelId}-head` : undefined}
@@ -390,7 +427,7 @@
         aria-checked={row.multiSelected}
         aria-label={i18n.t(
           row.multiSelected ? 'timeline.deselectMessageFrom' : 'timeline.selectMessageFrom',
-          { sender: sender.name }
+          { sender: senderName }
         )}
       >
         <span class="select-box" aria-hidden="true">
@@ -411,11 +448,11 @@
       {/if}
       {@render actions()}
     {:else if layout !== 'compact' && row.pending}
-      <span class="collapsed-pending">
-        <Spinner small label={i18n.t('timeline.sending')} />
-      </span>
+      <span class="collapsed-pending">{@render pendingStatus()}</span>
     {:else if layout !== 'compact' && preferences.showAllTimestamps}
       <span class="collapsed-pending collapsed-time">{@render messageTime(formatTime)}</span>
+    {:else if layout !== 'compact' && row.bookmarked}
+      <span class="collapsed-pending collapsed-time">{@render bookmarkMark()}</span>
     {/if}
     <div
       class="message-content"
@@ -429,7 +466,7 @@
               {@render senderAvatar('tiny')}
             {/if}
             <SenderName
-              displayName={sender.name}
+              displayName={senderName}
               colors={row.senderColors}
               nameClass="compact-name"
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
@@ -446,8 +483,8 @@
         <header>
           {#if !emote && !(ownBubble && !sender.persona)}
             <SenderName
-              displayName={sender.name}
-              accountName={sender.persona ? sender.accountName : undefined}
+              displayName={senderName}
+              accountName={sender.persona ? accountName : undefined}
               colors={row.senderColors}
               onMention={sender.nameAction === 'mention' ? sender.mention : undefined}
               onProfile={sender.nameAction === 'profile' ? sender.openProfile : undefined}
@@ -471,8 +508,8 @@
               <button
                 class="via via-hidden"
                 type="button"
-                aria-label={i18n.t('timeline.senderProfile', { name: item.sender })}
-                onclick={openSenderProfile}>{item.sender}</button
+                aria-label={i18n.t('timeline.senderProfile', { name: redact(item.sender) })}
+                onclick={openSenderProfile}>{redact(item.sender)}</button
               >
             {/if}
             {#if timeAction}
@@ -505,12 +542,15 @@
         {/if}
         {#if item.content.kind === 'message' && item.content.msgtype === 'emote'}
           <div
+            data-copy-body
             class={['emote', { 'has-receipts': inlineReceipts }]}
             style:--receipt-reserve={inlineReceipts ? `${String(receiptWidth)}px` : undefined}
             {@attach inlineReceipts ? receiptReserve : undefined}
           >
             * <SenderName
-              displayName={sender.emoteName}
+              displayName={sender.emoteName === sender.emoteSender
+                ? redact(sender.emoteName)
+                : sender.emoteName}
               colors={emoteColors}
               onMention={sender.emoteNameAction === 'mention' ? sender.mentionEmote : undefined}
               onProfile={sender.emoteNameAction === 'profile' ? sender.openEmoteProfile : undefined}
@@ -526,6 +566,7 @@
           {@render editor()}
         {:else if item.content.kind === 'message'}
           <div
+            data-copy-body
             class={[
               jumbo === null ? undefined : `jumbo jumbo-${String(jumbo)}`,
               { notice, 'has-edited': item.content.edited, 'has-receipts': inlineReceipts },
@@ -586,7 +627,7 @@
           <UndecryptableNotice
             cause={item.content.reason}
             userId={item.sender ?? ''}
-            displayName={sender.name}
+            displayName={senderName}
           />
         {:else}
           <div class={{ 'content-bubble': layout === 'bubble' && nonTextContent }}>
@@ -828,6 +869,18 @@
     justify-content: center;
     position: absolute;
     width: var(--avatar-size-small);
+  }
+
+  .send-status {
+    color: var(--surface-var-on-container);
+    display: inline-flex;
+    vertical-align: middle;
+  }
+
+  .bookmark-mark {
+    color: var(--primary-main);
+    display: inline-flex;
+    vertical-align: middle;
   }
 
   .collapsed-time {

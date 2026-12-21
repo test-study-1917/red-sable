@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { roomPermissionsFor } from '#lib/rooms/room-permissions.svelte.js';
   import { matrixLinkAction } from '#lib/rooms/matrix-link.js';
   import { CoreError } from '#src/transport';
@@ -642,7 +643,7 @@
   }
 
   function label(child: HierarchyRoomView): string {
-    return child.name ?? child.canonical_alias ?? child.room_id;
+    return child.name ?? redact(child.canonical_alias ?? child.room_id);
   }
 
   function openOptions(anchor: HTMLElement | CursorAnchor | null): void {
@@ -936,7 +937,7 @@
         <Avatar id={topicRoom.room_id} src={topicRoom.avatar_url} name={label(topicRoom)} />
         <div class="topic-room-text">
           <h2>{label(topicRoom)}</h2>
-          {#if topicRoom.canonical_alias}<span>{topicRoom.canonical_alias}</span>{/if}
+          {#if topicRoom.canonical_alias}<span>{redact(topicRoom.canonical_alias)}</span>{/if}
           <span class="topic-room-meta">
             {#if topicRoom.num_joined_members !== null}
               <span>{i18n.t('room.lobbyMembers', { count: topicRoom.num_joined_members })}</span>

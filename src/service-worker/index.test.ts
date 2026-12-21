@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   location: { protocol: 'https:' },
   update: vi.fn(),
   watched: [] as Promise<unknown>[],
+  privacy: { streamerNotifications: 'show', muteSounds: false },
 }));
 
 vi.mock('$app/env', () => ({ version: 'test' }));
@@ -35,6 +36,7 @@ vi.mock('#lib/notifications/room-names.js', () => ({
   currentServerUser: () => Promise.resolve(null),
   pushContentPolicy: () =>
     Promise.resolve({
+      ...mocks.privacy,
       clearOnRead: true,
       content: true,
       encryptedContent: true,
@@ -75,6 +77,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.location.protocol = 'https:';
+  mocks.privacy = { streamerNotifications: 'show', muteSounds: false };
   vi.stubGlobal('caches', { match: () => Promise.resolve(new Response()) });
 });
 afterAll(() => vi.unstubAllGlobals());
@@ -116,6 +119,38 @@ test('event-id-only call pushes with zero unread are fetched and posted', async 
     },
   ]);
 });
+
+test('streamer mode hides or suppresses background push details without losing the target', async () => {
+  const message = {
+    user_id: '@me:example.org',
+    room_id: '!room:example.org',
+    sender: '@alice:example.org',
+    sender_display_name: 'Alice',
+    event_id: '$private',
+    type: 'm.room.message',
+    content: { msgtype: 'm.text', body: 'private message' },
+    counts: { unread: 1 },
+  };
+  mocks.privacy = { streamerNotifications: 'hide', muteSounds: true };
+  await push(message);
+  expect(mocks.show.mock.calls[0]).toMatchObject([
+    'Sable',
+    { body: 'New message', silent: true, data: { eventId: '$private' } },
+  ]);
+  mocks.privacy.streamerNotifications = 'suppress';
+  await push(message);
+  expect(mocks.show).toHaveBeenCalledOnce();
+});
+
+test.each(['m.room.name', 'm.room.topic', 'm.room.avatar'])(
+  'a rich %s push does not alert or dismiss earlier messages',
+  async (type) => {
+    await push({ room_id: '!room:example.org', event_id: '$change', type, counts: { unread: 0 } });
+    expect(mocks.show).not.toHaveBeenCalled();
+    expect(mocks.notifications).not.toHaveBeenCalled();
+    expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'DISCARDED' }));
+  }
+);
 
 test('count-only read pushes close messages and retain active call banners', async () => {
   const message = {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import type {
     InboxItemView,
     PerMessageProfileView,
@@ -73,7 +74,7 @@
   let backfilling = $derived(feed.backfilling || unreadBackfill()?.backfilling === true);
   let failed = $derived(feed.failed || unreadBackfill()?.backfillFailed === true);
   let ownId = $derived(core.session?.user_id ?? '');
-  let ownName = $derived(ownId ? names.name(ownId) : '');
+  let ownName = $derived(ownId ? names.rawName(ownId) : '');
   let rows = $derived(feed.items.filter((item) => includeRead || !item.read));
   let groups = $derived(
     byRoom
@@ -360,7 +361,7 @@
       {#each groups as group (group.key)}
         {@const first = group.items[0]}
         {@const roomId = first.room_id}
-        {@const name = roomList.labelFor(roomId)}
+        {@const name = redactName(roomList.labelFor(roomId), roomId)}
         {@const read = group.items.every((item) => item.read)}
         <InboxFeedRow
           compact
@@ -403,7 +404,7 @@
                     {#snippet fallback()}
                       <p class="preview">
                         <!-- eslint-disable-next-line no-restricted-properties -- no timeline profile is available -->
-                        <strong>{item.sender_name ?? senderName(item.sender)}</strong>
+                        <strong>{redactName(item.sender_name, senderName(item.sender))}</strong>
                         {#if item.body !== null}
                           {#key item.body}
                             <span class="fallback-body"

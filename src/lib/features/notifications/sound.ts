@@ -5,6 +5,8 @@ import { playIosChime, playNativeChime } from '#lib/platform/native-notification
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { type RangePreference } from '#lib/settings/definitions.js';
 
+import { CUSTOM_CHIME_MAX_BYTES, CUSTOM_CHIME_MAX_SECONDS } from './custom-chime.js';
+
 export type NotificationSounds = {
   notification: { path: string; volumePreference: RangePreference };
   camera_off: { path: string; volumePreference: RangePreference };
@@ -19,7 +21,26 @@ export type NotificationSounds = {
   outgoing_call: { path: string; volumePreference: RangePreference };
   call_join: { path: string; volumePreference: RangePreference };
   call_leave: { path: string; volumePreference: RangePreference };
-};
+} & Record<`reaction_${ReactionFile}`, { path: string; volumePreference: RangePreference }>;
+
+type ReactionFile =
+  | 'baduntss'
+  | 'bell'
+  | 'cat'
+  | 'clap'
+  | 'crickets'
+  | 'deer'
+  | 'dog'
+  | 'generic'
+  | 'lightbulb'
+  | 'party'
+  | 'rock'
+  | 'wave';
+
+const reaction = (file: ReactionFile) => ({
+  path: `/sound/reactions/${file}.webm`,
+  volumePreference: 'soundsCallReactionVolume' as const,
+});
 
 const SOUNDS: NotificationSounds = {
   notification: { path: '/sound/msg.webm', volumePreference: 'soundsNotificationVolume' },
@@ -47,6 +68,18 @@ const SOUNDS: NotificationSounds = {
   },
   call_join: { path: '/sound/call_join.webm', volumePreference: 'soundsCallJoinVolume' },
   call_leave: { path: '/sound/call_leave.webm', volumePreference: 'soundsCallLeaveVolume' },
+  reaction_baduntss: reaction('baduntss'),
+  reaction_bell: reaction('bell'),
+  reaction_cat: reaction('cat'),
+  reaction_clap: reaction('clap'),
+  reaction_crickets: reaction('crickets'),
+  reaction_deer: reaction('deer'),
+  reaction_dog: reaction('dog'),
+  reaction_generic: reaction('generic'),
+  reaction_lightbulb: reaction('lightbulb'),
+  reaction_party: reaction('party'),
+  reaction_rock: reaction('rock'),
+  reaction_wave: reaction('wave'),
 };
 
 /* All of the sounds are mixed at -6dB, we may want to tweak this */
@@ -130,6 +163,29 @@ async function start(
     if (audioContext.state !== 'closed') void audioContext.close();
     throw error;
   }
+}
+
+export async function playReactionClip(
+  bytes: () => Promise<Uint8Array<ArrayBuffer>>,
+  stillActive: () => boolean
+): Promise<void> {
+  if (nativeCallOwnsAudio()) return;
+  const audioContext = (context ??= new AudioContext());
+  const data = await bytes();
+  if (data.byteLength > CUSTOM_CHIME_MAX_BYTES) throw new Error('reaction sound too large');
+  if (!stillActive()) return;
+  const buffer = await audioContext.decodeAudioData(
+    data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+  );
+  if (buffer.duration > CUSTOM_CHIME_MAX_SECONDS) throw new Error('reaction sound too long');
+  if (audioContext.state !== 'running') await audioContext.resume();
+  if (context !== audioContext || !stillActive()) return;
+  const source = audioContext.createBufferSource();
+  source.buffer = buffer;
+  const gain = audioContext.createGain();
+  gain.gain.value = preferences.soundsCallReactionVolume * GAIN_MODIFIER;
+  source.connect(gain).connect(audioContext.destination);
+  source.start();
 }
 
 /** Closes the shared context, which otherwise keeps the WebView holding the audio session. */

@@ -106,6 +106,7 @@ pub enum RpcCode {
         event_id: String,
         local: bool,
     },
+    CallSlotClosedDuringJoin,
     /// A termination request is already in flight for this call.
     CallTerminationInProgress,
     NoCallFocus,
@@ -376,6 +377,11 @@ pub enum CoreEvent {
         devices: Vec<DeviceView>,
     },
 
+    /// Every media upload in flight in this session, replaced whole on change.
+    UploadsChanged {
+        uploads: UploadsView,
+    },
+
     /// Fetched once per session start. `None` when the homeserver has no OAuth.
     #[serde(rename = "oauth_metadata")]
     OAuthMetadata {
@@ -515,6 +521,11 @@ pub enum CoreEvent {
         fatal: bool,
     },
 
+    /// The RTC slot closed without an attributed termination signal.
+    CallEnded {
+        session: CallSessionId,
+    },
+
     /// A participant ended the call normally, rather than a signalling failure.
     CallTerminated {
         session: CallSessionId,
@@ -538,6 +549,17 @@ pub enum CoreEvent {
     CallMembers {
         session: CallSessionId,
         members: Vec<CallMemberView>,
+    },
+
+    CallReaction {
+        session: CallSessionId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        user_id: OwnedUserId,
+        device_id: String,
+        identity: String,
+        emoji: String,
+        name: String,
+        sound: Option<String>,
     },
 
     IncomingCall {
@@ -1102,6 +1124,8 @@ pub struct RoomUnreadView {
     pub highlight: u32,
     /// Set by hand, so it survives a mute.
     pub marked: bool,
+    /// The counts may be too low: events after the read receipt aren't loaded.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -3492,6 +3516,17 @@ pub struct OAuthMetadataView {
 pub struct HomeserverSoftwareView {
     pub name: Option<String>,
     pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct UploadsView {
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub loaded: u64,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub total: u64,
+    /// Set on the one update that follows an upload failing for good.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

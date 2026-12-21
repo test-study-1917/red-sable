@@ -18,6 +18,7 @@ export function addUnread(left: UnreadCount, right: UnreadCount): UnreadCount {
     highlight: left.highlight + right.highlight,
     marked: (left.marked ?? false) || (right.marked ?? false),
     notifying: (left.notifying ?? 0) + (right.notifying ?? 0),
+    partial: left.partial || right.partial,
   };
 }
 

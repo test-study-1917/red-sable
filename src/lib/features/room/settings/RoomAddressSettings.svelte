@@ -1,5 +1,6 @@
 <script lang="ts">
   import { serverNameOf } from '#lib/matrix-id.js';
+  import { redact } from '#lib/privacy/redact.js';
   import type { RoomPowerLevelsView, RoomListItemView } from '#src/generated/protocol';
   import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -196,7 +197,7 @@
   {#if published.length > 0}
     <ul class="settings-rows">
       {#each published as alias (alias)}
-        <SettingsRow title={alias}>
+        <SettingsRow title={redact(alias)}>
           {#if alias === canonical}
             <StatusBadge variant="primary" label={i18n.t('room.addressesMain')} />
             {#if canEdit}
@@ -220,7 +221,7 @@
             <IconButton
               variant="subtle"
               size="small"
-              label={i18n.t('room.addressesUnpublish', { alias })}
+              label={i18n.t('room.addressesUnpublish', { alias: redact(alias) })}
               disabled={busy}
               onclick={() => {
                 unpublish([alias]);
@@ -291,7 +292,7 @@
   {#if aliases.length > 0}
     <ul class="settings-rows">
       {#each aliases as alias (alias)}
-        <SettingsRow title={alias}>
+        <SettingsRow title={redact(alias)}>
           {#snippet before()}
             {#if canEdit}
               <label class="alias-select">
@@ -299,7 +300,7 @@
                   type="checkbox"
                   checked={selected.has(alias)}
                   disabled={busy}
-                  aria-label={i18n.t('room.addressesSelect', { alias })}
+                  aria-label={i18n.t('room.addressesSelect', { alias: redact(alias) })}
                   onchange={() => {
                     toggle(alias);
                   }}
@@ -316,7 +317,7 @@
             <IconButton
               variant="subtle"
               size="small"
-              label={i18n.t('room.addressesRemove', { alias })}
+              label={i18n.t('room.addressesRemove', { alias: redact(alias) })}
               disabled={busy}
               onclick={() => {
                 pendingRemoval = [alias];
@@ -368,7 +369,7 @@
     if (!next && busy === false) pendingRemoval = [];
   }}
   title={pendingRemoval.length === 1
-    ? i18n.t('room.addressesRemoveConfirm', { alias: pendingRemoval[0] })
+    ? i18n.t('room.addressesRemoveConfirm', { alias: redact(pendingRemoval[0]) })
     : i18n.t('room.addressesRemoveManyConfirm', { count: pendingRemoval.length })}
   confirmLabel={i18n.t('common.remove')}
   {busy}

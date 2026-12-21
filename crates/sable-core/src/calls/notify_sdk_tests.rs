@@ -198,6 +198,104 @@ async fn deployed_non_sticky_invites_reach_the_call_handler_and_push_validation(
 }
 
 #[tokio::test]
+async fn a_live_encrypted_invitation_rings_when_its_room_key_arrives_late() {
+    use crate::protocol::CoreEvent;
+    use matrix_sdk::ruma::{events::AnySyncTimelineEvent, serde::Raw};
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    server.mock_crypto_endpoints_preset().await;
+    let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+    let room_id = room_id!("!call:example.org");
+    let caller = alice.user_id().unwrap();
+    let recipient = bob.user_id().unwrap();
+    let factory = EventFactory::new().room(room_id).sender(caller);
+    let joined = JoinedRoomBuilder::new(room_id)
+        .add_state_event(factory.room_encryption())
+        .add_state_event(factory.member(caller))
+        .add_state_event(factory.member(recipient).sender(recipient))
+        .add_state_event(factory.power_levels());
+    let alice_room = server.sync_room(&alice, joined.clone()).await;
+    server.sync_room(&bob, joined).await;
+    server
+        .mock_get_members()
+        .ok(vec![
+            factory.member(caller).into_raw(),
+            factory.member(recipient).sender(recipient).into_raw(),
+        ])
+        .mount()
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/rooms/.*/send/m\.room\.encrypted/.*"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$incoming"})))
+        .mount(server.server())
+        .await;
+    let (guard, key_event) = server.mock_capture_put_to_device(caller).await;
+    let content = super::notify::announcement(
+        ruma::event_id!("$membership"),
+        super::notify::NotificationKind::Ring,
+        &[recipient.to_owned()],
+    )
+    .unwrap();
+    alice_room
+        .send_raw(super::notify::NOTIFICATION_EVENT_TYPE, content)
+        .await
+        .unwrap();
+    let key_event = key_event.await;
+    drop(guard);
+    let request = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|request| request.url.path().contains("/send/m.room.encrypted/"))
+        .unwrap();
+    let encrypted: Raw<AnySyncTimelineEvent> = Raw::new(&json!({
+        "type":"m.room.encrypted", "event_id":"$incoming", "sender":caller,
+        "origin_server_ts":crate::now_ms(),
+        "content":serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()
+    }))
+    .unwrap()
+    .cast_unchecked();
+    let (core, mut events) = crate::test_support::signed_in_core(&server, bob.clone()).await;
+    let session = core.signed_in().unwrap();
+    session.watch_notifications(session.generation()).await;
+    let cache = bob.event_cache().unwrap();
+    let (room_cache, _handles) = cache.room(room_id).await.unwrap();
+    let mut updates = cache.subscribe_to_room_generic_updates();
+    server
+        .sync_room(
+            &bob,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(encrypted),
+        )
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let id = ruma::event_id!("$incoming");
+    let pending = room_cache.find_event(id).await.unwrap().unwrap();
+    assert!(pending.kind.is_utd());
+    server
+        .mock_sync()
+        .ok_and_run(&bob, |sync| {
+            sync.add_to_device_event(key_event.deserialize_as().unwrap());
+        })
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let resolved = room_cache.find_event(id).await.unwrap().unwrap();
+    assert!(super::notify::is_call_event_type(resolved.raw()));
+    assert!(
+        matches!(incoming_event(&mut events, "late room key resolves the incoming call").await,
+        CoreEvent::IncomingCall { notification_event_id, ring: true, .. } if notification_event_id == id.as_str())
+    );
+    session.state().session_tasks.lock().clear();
+}
+
+#[tokio::test]
 async fn sticky_only_invites_are_cancelled_by_withdrawals_and_cross_device_actions() {
     use crate::protocol::CoreEvent;
     use matrix_sdk::ruma::serde::Raw;
@@ -351,7 +449,7 @@ async fn declining_a_draft_invite_sends_a_sticky_reference_without_a_local_echo(
             "300000",
         ))
         .and(body_json(
-            json!({"msc4354_sticky_key":"$invite", "m.mentions":{},
+            json!({"msc4354_sticky_key":"$invite", "sticky_key":"$invite", "m.mentions":{},
             "m.relates_to":{"rel_type":"m.reference", "event_id":"$invite"}}),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$declined"})))

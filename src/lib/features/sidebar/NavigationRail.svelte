@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import LeaveRoomDialog from '#lib/features/room/LeaveRoomDialog.svelte';
   import RoomSettingsDialog from '#lib/features/room/settings/RoomSettingsDialog.svelte';
 
@@ -10,7 +11,8 @@
   import { page } from '$app/state';
   import { i18n } from '#lib/i18n.js';
   import { isPlainClick } from '#lib/ui/plain-click.js';
-  import { isRoomSwitch } from '#lib/features/room/room-navigation.js';
+  import { goToPage, isRoomSwitch } from '#lib/features/room/room-navigation.js';
+  import { DOUBLE_TAP_MS } from '#lib/ui/double-tap.js';
   import { isBridgedSpace } from '#lib/rooms/bridged-spaces.svelte.js';
   import { findRoomByPathId, roomPathParam, useRoomList } from '#lib/rooms/room-list.svelte.js';
   import { addUnread } from '#lib/rooms/spaces.js';
@@ -296,7 +298,7 @@
   }
 
   function spaceName(name: string | null, roomId: string): string {
-    return name ?? roomId;
+    return redactName(name, roomId);
   }
 
   function outlined(item: RailItem): boolean {
@@ -496,8 +498,17 @@
     if (!mobile) return provideRail({ destinations: railDestinations, navigate: navigateTo });
   });
 
+  let lastTap: { href: string; time: number } | null = null;
+
   function navigate(item: RailItem, event: MouseEvent): void {
     const href = item.navigateHref ?? item.href;
+    const repeated = lastTap?.href === item.href && event.timeStamp - lastTap.time <= DOUBLE_TAP_MS;
+    lastTap = repeated ? null : { href: item.href, time: event.timeStamp };
+    if (repeated && href !== item.href && isPlainClick(event)) {
+      event.preventDefault();
+      goToPage(href);
+      return;
+    }
     if (onNavigate) {
       onNavigate(href);
       return;

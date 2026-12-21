@@ -165,7 +165,7 @@ impl HistoryProgress {
         &self,
         before: Option<u64>,
         floor: u64,
-    ) -> Option<(u64, u64, Option<String>, bool)> {
+    ) -> Option<(u64, u64, Option<HistoryPageCursor>, bool)> {
         let before = before.or_else(|| self.head.as_ref().map(|head| head.through))?;
         let covered = self.covered.iter().find(|span| in_span(before, **span))?;
         let readable = !self.unreadable_in(Span {
@@ -177,7 +177,7 @@ impl HistoryProgress {
         }
         let frontier = covered.after - 1;
         let scan = self.scans.iter().find(|scan| scan.frontier == frontier)?;
-        Some((before, frontier, Some(scan.cursor.from.clone()), readable))
+        Some((before, frontier, Some(scan.cursor.clone()), readable))
     }
 }
 
@@ -231,6 +231,24 @@ impl Store {
             statement!("INSERT OR IGNORE INTO room (room_id, floor) VALUES (?1, 0)", room_id.as_str()),
             statement!("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value", history_key(room_id), bytes),
         ]).await.map(drop)
+    }
+
+    pub(super) async fn update_history_scan(
+        &self,
+        room_id: &RoomId,
+        frontier: u64,
+        next: Option<&str>,
+    ) -> Result<()> {
+        let mut history = self.load_history_progress(room_id).await?;
+        history.scans.retain_mut(|scan| {
+            if scan.frontier != frontier {
+                return true;
+            }
+            let Some(next) = next else { return false };
+            next.clone_into(&mut scan.cursor.from);
+            true
+        });
+        self.save_history_progress(room_id, &history).await
     }
 
     pub(super) async fn merge_history_progress(
@@ -885,17 +903,15 @@ impl SignedIn {
         if span.after > span.before {
             return Ok(HistoryPageOk::default());
         }
-        let (from, stop_at) = match cursor {
-            Some(cursor) => (Some(cursor.from), cursor.stop_at),
+        let start = match cursor {
+            Some(cursor) => Some((Some(cursor.from), cursor.stop_at)),
             None => {
-                let Some(start) = self
-                    .history_page_start(&room, span, span.before == now)
+                self.history_page_start(&room, span, span.before == now)
                     .await?
-                else {
-                    return Ok(HistoryPageOk::default());
-                };
-                start
             }
+        };
+        let Some((from, stop_at)) = start else {
+            return Ok(HistoryPageOk::default());
         };
         let mut options = MessagesOptions::backward().from(from.as_deref());
         options.limit = UInt::from(HISTORY_BATCH);

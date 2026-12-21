@@ -115,7 +115,7 @@
     group_members: [],
     call_participants: [],
     screen_sharers: [],
-    counts: { unread: 0, notifying: 0, highlight: 0, marked: false },
+    counts: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
     unread: 0,
     highlight: 0,
     tags: [],

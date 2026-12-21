@@ -1,5 +1,5 @@
 import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
-import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
+import { afterOverlayPops, overlayBackDepth } from '#lib/platform/overlay-back.svelte.js';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
 
@@ -48,11 +48,26 @@ export async function leaveRoomView(): Promise<void> {
 }
 
 export function backToRoomList(): void {
+  if (page.state.roomBack) {
+    history.back();
+    return;
+  }
   if (matchesAppLayout()) {
     void leaveRoomView();
     return;
   }
   setMobileDrawerOpen(true);
+}
+
+export function revealRoomListOnBack(): boolean {
+  const revealable =
+    !matchesAppLayout() &&
+    ROOM_PATH.test(page.url.pathname) &&
+    overlayBackDepth(page.state) === 0 &&
+    !page.state.settings &&
+    page.state.mobileDrawer !== 'open';
+  if (revealable) setMobileDrawerOpen(true);
+  return revealable;
 }
 
 export function setMobileDrawerOpen(open: boolean): void {
@@ -207,6 +222,7 @@ export function goToPage(href: string): void {
       // eslint-disable-next-line svelte/no-navigation-without-resolve -- callers pass a resolved href
       void goto(href, {
         replace: onTab,
+        ...(target === '/navigate' && { reset: false }),
         state: { tabBack: onTab ? page.state.tabBack : true },
         persistState: true,
       });
@@ -271,7 +287,7 @@ export function searchInRoom(roomId: string): void {
   const target = scopedSearchPath('in', undefined, roomId);
 
   // eslint-disable-next-line svelte/no-navigation-without-resolve -- scopedSearchPath() resolves the route itself
-  goto(target).catch((error: unknown) => {
+  goto(target, { state: { roomBack: true } }).catch((error: unknown) => {
     console.debug('[sable room] search navigation failed', error);
   });
 }

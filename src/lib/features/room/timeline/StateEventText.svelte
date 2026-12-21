@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import type { MemberView, TimelineItemView } from '#src/generated/protocol';
 
+  import { redactName } from '#lib/privacy/redact.js';
   import { i18n } from '#lib/i18n.js';
 
   import { memberName } from '../members/members.js';
@@ -17,10 +18,14 @@
 
   let { item, members = [], onSenderProfile, reaction }: Props = $props();
   const REACTION_MARKER = '\u0001';
-  const translate: Translate = (key, values) =>
-    reaction && key === 'timeline.hiddenReaction'
-      ? i18n.t(key, { ...values, key: REACTION_MARKER })
-      : i18n.t(key, values);
+  const translate: Translate = (key, values) => {
+    if (!values) return i18n.t(key);
+    const params = { ...values };
+    if (typeof params.user === 'string') params.user = redactName(params.user, '');
+    if (typeof params.actor === 'string') params.actor = redactName(params.actor, '');
+    if (reaction && key === 'timeline.hiddenReaction') params.key = REACTION_MARKER;
+    return i18n.t(key, params);
+  };
   let subject = $derived(onSenderProfile ? stateEventSubject(item, translate) : null);
   let subjectName = $derived(
     subject && subject.name === subject.userId ? memberName(members, subject.userId) : subject?.name

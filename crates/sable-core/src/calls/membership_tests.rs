@@ -42,7 +42,7 @@ fn member(device: &str, created_ts: u64, foci: &[&str]) -> CallMember {
         created_ts,
         joined_ts: created_ts,
         expires_at_ms: None,
-        sticky_event_id: None,
+        membership_event_id: None,
         foci: foci.iter().map(|url| (*url).to_owned()).collect(),
         screen_sharing: false,
         deafened: false,

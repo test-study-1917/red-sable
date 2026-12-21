@@ -1,7 +1,7 @@
 import type { RoomListItemView, RoomUnreadView } from '#src/generated/protocol';
 
 export type UnreadCount = Pick<RoomUnreadView, 'unread' | 'highlight'> &
-  Partial<Pick<RoomUnreadView, 'marked' | 'notifying'>>;
+  Partial<Pick<RoomUnreadView, 'marked' | 'notifying' | 'partial'>>;
 
 export type RoomUnread = (room: RoomListItemView) => UnreadCount;
 

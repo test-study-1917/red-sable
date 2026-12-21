@@ -24,6 +24,7 @@
     recallTimelineView,
     rememberTimelineView,
     timelineSizes,
+    type TimelineAlignment,
     type TimelineEntry,
     type TimelineRow,
     type TimelineWindowState,
@@ -46,6 +47,7 @@
   import { bindingFor } from '#lib/ui/shortcuts/bindings.svelte.js';
   import { isMacPlatform } from '#lib/ui/shortcuts/global-shortcuts.js';
 
+  import { takeQuoteJump } from '../messages/quote-focus.svelte.js';
   import MessageContextMenu from '../messages/MessageContextMenu.svelte';
   import MessageDialogHost from '../messages/MessageDialogHost.svelte';
   import MessageSelectionBar from '../messages/MessageSelectionBar.svelte';
@@ -66,6 +68,8 @@
   import TimelineAnnouncements from './TimelineAnnouncements.svelte';
   import TimelineSkeleton from './TimelineSkeleton.svelte';
   import TypingIndicator, { type TypingUser } from './TypingIndicator.svelte';
+  import { formatFullTimestamp } from '#lib/ui/date-time.js';
+  import { selectionCopyText } from './selection-copy';
   import { TimelineEventIndex } from './timeline-event-index';
   import {
     cumulativeReadBy,
@@ -107,7 +111,7 @@
     onRequestFuture: () => Promise<boolean>;
     onRetryLoad?: () => Promise<void>;
     threadRootId?: string | null;
-    onRead: (eventId: string, fullyRead: boolean) => Promise<void>;
+    onRead: (eventId: string, fullyRead: boolean, roomId?: string) => Promise<void>;
     onFullyRead?: (roomId: string, eventId: string) => void;
     hasUnread?: boolean;
     /** Unread mentions of the reader in this timeline, oldest first. */
@@ -293,6 +297,13 @@
       console.warn('[sable timeline] loading newer messages failed', error);
     });
   }
+
+  function eventAlignment(eventId: string): TimelineAlignment {
+    return untrack(() => takeQuoteJump(roomId ?? '', eventId))
+      ? { centerOn: 'mark.quoted-passage-highlight' }
+      : 'center';
+  }
+
   const focus = new TimelineFocus<RowValue>({
     timeline: () => timeline,
     viewport: () => viewport,
@@ -621,7 +632,7 @@
       const entry = entryFor(focusEventId);
       if (entry) handledFocus = target;
       revealed = true;
-      if (entry) await focus.position(engine, target, entry.key, false);
+      if (entry) await focus.position(engine, target, entry.key, false, eventAlignment(target));
       return;
     }
     const landingEntry = () => entryFor(landingEventId);
@@ -725,6 +736,14 @@
     event.preventDefault();
     const page = viewport.clientHeight * KEY_PAGE_FRACTION;
     viewport.scrollBy({ top: event.key === 'PageUp' ? -page : page });
+  }
+  function copySelection(event: ClipboardEvent): void {
+    const { clipboardData } = event;
+    if (!viewport || !clipboardData) return;
+    const text = selectionCopyText(getSelection(), viewport, formatFullTimestamp);
+    if (text === null) return;
+    clipboardData.setData('text/plain', text);
+    event.preventDefault();
   }
   const ARTICLE = 'article.message:not([aria-hidden="true"])';
   const KEY_PAGE_ITEMS = 8;
@@ -948,7 +967,7 @@
     const entry = entryFor(target);
     if (!entry) return;
     handledFocus = target;
-    void focus.position(engine, target, entry.key, !shouldReduceMotion());
+    void focus.position(engine, target, entry.key, !shouldReduceMotion(), eventAlignment(target));
   });
   async function landOnUnloaded(
     engine: TimelineWindow<RowValue>,
@@ -1031,7 +1050,7 @@
   async function markRead(eventId: string): Promise<void> {
     if (windowState.pinned) followingRead = true;
     const fullyRead = !holdAtLatest && eventId === latestEventId(timeline.items);
-    await onRead(eventId, fullyRead);
+    await onRead(eventId, fullyRead, readRoomId);
     if (!holdAtLatest) readPosition.advance(eventId);
     if (fullyRead) readPosition.markFullyRead(eventId);
     if (disposed) {
@@ -1129,7 +1148,7 @@
     const key = entryFor(eventId)?.key;
     if (!key || !controller) return false;
     focus.cancel();
-    void controller.jumpTo(key, 'center', !shouldReduceMotion());
+    void controller.jumpTo(key, eventAlignment(eventId), !shouldReduceMotion());
     if (eventId === (focusEventId ?? landedEventId)) void replayHighlight(eventId);
     return true;
   }
@@ -1407,18 +1426,6 @@
         <span class="screen-reader-only">{i18n.t('timeline.loadingHistory')}</span>
       </div>
     {/if}
-    {#if futureLoading}
-      <div
-        class="timeline-loading future-loading"
-        role="status"
-        out:fade={{
-          duration: motionMs(TIMELINE_LAYOUT.historyLoadingFade),
-        }}
-      >
-        <Spinner />
-        <span class="screen-reader-only">{i18n.t('timeline.loadingNewer')}</span>
-      </div>
-    {/if}
     <div class={['timeline-viewport', { initial: !revealed && !preview }]}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
@@ -1428,6 +1435,7 @@
         aria-busy={timeline.backwardPagination === 'loading' || futureLoading}
         tabindex="-1"
         onkeydown={feedKeydown}
+        oncopy={copySelection}
         {@attach mountWindow}
         {@attach feedItems}
         {@attach userScrollMarker}
@@ -1509,6 +1517,18 @@
 
   {#if revealed && visibleItems.length > 0}
     <div class="timeline-jumps" bind:this={jumps}>
+      {#if futureLoading}
+        <div
+          class="timeline-loading future-loading"
+          role="status"
+          out:fade={{
+            duration: motionMs(TIMELINE_LAYOUT.historyLoadingFade),
+          }}
+        >
+          <Spinner />
+          <span class="screen-reader-only">{i18n.t('timeline.loadingNewer')}</span>
+        </div>
+      {/if}
       {#if mentions.pending.length > 0 && onJumpToEvent}
         {@const mentionLabel = i18n.t('timeline.jumpToMention', {
           count: mentions.pending.length,
@@ -1565,6 +1585,13 @@
                   >
                     <ArrowDownIcon />
                   </IconButton>
+                  {#if unreadCount > 0}
+                    <UnreadBadge
+                      class="mention-count"
+                      counts={{ unread: unreadCount, highlight: 0 }}
+                      aria-hidden="true"
+                    />
+                  {/if}
                 {:else}
                   <Button
                     {...props}
@@ -1671,10 +1698,7 @@
   }
 
   .future-loading {
-    inset-block-end: calc(var(--space-200) + var(--composer-overlap, 0%));
-    /* stylelint-disable-next-line csstools/use-logical -- centred, so the same in both directions */
-    left: 50%;
-    transform: translateX(-50%);
+    inset-inline-end: calc(100% + var(--space-200));
   }
 
   .timeline-viewport.initial {
@@ -1839,7 +1863,11 @@
     z-index: 4;
   }
 
-  .jump-to-mention-motion {
+  .jump-to-mention-motion,
+  .jump-to-latest-motion {
+    backdrop-filter: var(--timeline-overlay-backdrop, none);
+    background: var(--timeline-overlay-container, var(--surface-container));
+    border-radius: var(--radii-pill);
     pointer-events: auto;
     position: relative;
   }
@@ -1851,10 +1879,7 @@
     min-width: var(--timeline-indicator-size);
   }
 
-  .jump-to-latest-motion {
-    pointer-events: auto;
-  }
-
+  .jump-to-latest-motion :global(.mention-count),
   .jump-to-mention-motion :global(.mention-count) {
     inset-block-start: calc(var(--space-100) * -1);
     inset-inline-end: calc(var(--space-100) * -1);
@@ -1873,6 +1898,14 @@
     background-image: none;
     border-radius: 50%;
     box-shadow: var(--shadow-float);
+  }
+
+  :global(button.jump-to-latest:not(.jump-back)) {
+    --button-container: var(--primary-container);
+    --button-container-hover: var(--primary-container-hover);
+    --button-container-active: var(--primary-container-active);
+    --button-line: var(--primary-container-line);
+    --button-on-container: var(--primary-on-container);
   }
 
   :global(button.btn.jump-back) {

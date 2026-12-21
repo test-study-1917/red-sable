@@ -493,6 +493,18 @@ test('replaces the room behind the drawer when switching tabs from a room on mob
   expect(goto).toHaveBeenCalledWith(spaceRoom, { replace: true, state: { mobileDrawer: 'open' } });
 });
 
+test('a double tap on a space closes the drawer onto its last room on mobile', async () => {
+  onPhone();
+  rememberSpaceRoom();
+  visit(spaceRoom, { spaceId: '!space:example.org', roomId: '!room:example.org' });
+  renderRail({ spaces: [space()], mobile: true });
+  await tick();
+
+  await user.dblClick(tab('Space'));
+
+  expect(vi.mocked(goto).mock.calls.at(-1)?.[1]?.state).toMatchObject({ mobileDrawer: 'closed' });
+});
+
 test('does not navigate again when the remembered room is already behind the drawer', async () => {
   onPhone();
   rememberSpaceRoom();
@@ -582,7 +594,7 @@ test('shows a collapsed folder as one tab, with the names of the spaces inside',
         content: ['!a:example.org', '!b:example.org'],
       },
     ],
-    spaceUnread: new Map([['!b:example.org', { unread: 3, highlight: 0 }]]),
+    spaceUnread: new Map([['!b:example.org', { unread: 3, highlight: 0, partial: true }]]),
     openFolders: new Set<string>(),
     onToggleFolder: (folderId: string) => toggled.push(folderId),
     mobile: true,
@@ -593,7 +605,7 @@ test('shows a collapsed folder as one tab, with the names of the spaces inside',
   expect(folder).toHaveAttribute('aria-expanded', 'false');
   expect(folder.querySelectorAll('.folder-tile')).toHaveLength(2);
   expect(folder.querySelector('.unread-badge-dot')).toBeInTheDocument();
-  expect(folder).toHaveAccessibleDescription('nav.unreadMessages:3');
+  expect(folder).toHaveAccessibleDescription('nav.unreadMessagesAtLeast:3');
   expect(screen.queryByRole('treeitem', { name: 'Alpha' })).not.toBeInTheDocument();
 
   await user.click(folder);

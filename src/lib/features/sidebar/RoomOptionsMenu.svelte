@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redactName } from '#lib/privacy/redact.js';
   import { copyText } from '#lib/platform/clipboard.js';
   import { goto } from '$app/navigation';
   import type { RoomListItemView, RoomTag } from '#src/generated/protocol';
@@ -486,7 +487,7 @@
           }}
         >
           <SignInIcon />
-          {i18n.t('room.menuJoinParentSpace', { space: parent.name ?? parent.room_id })}
+          {i18n.t('room.menuJoinParentSpace', { space: redactName(parent.name, parent.room_id) })}
         </ActionMenuItem>
       {/each}
     </ActionMenuSub>
@@ -499,7 +500,7 @@
       >
         <UsersThreeIcon />
         {i18n.t('room.menuRemoveFromSpace', {
-          space: removableParent.name ?? removableParent.room_id,
+          space: redactName(removableParent.name, removableParent.room_id),
         })}
       </ActionMenuItem>
     {/if}

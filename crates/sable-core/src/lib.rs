@@ -20,6 +20,7 @@ mod dehydrated_device;
 mod delayed_events;
 mod encryption_details;
 mod errors;
+mod event_lookup;
 mod gestures;
 pub use errors::CoreError;
 pub(crate) use errors::ResultExt;
@@ -38,6 +39,8 @@ mod link_previews;
 pub mod matrix_html;
 mod media;
 mod media_health;
+#[cfg(not(target_family = "wasm"))]
+mod media_kind;
 mod member_look;
 mod messages;
 #[cfg(not(target_family = "wasm"))]
@@ -81,6 +84,8 @@ mod sealed_account_data;
 pub mod search;
 #[cfg(not(target_family = "wasm"))]
 pub mod secrets;
+#[cfg(not(target_family = "wasm"))]
+pub mod served_media;
 pub mod session;
 mod settings;
 mod signed_in;
@@ -104,6 +109,8 @@ mod timeline_overlay;
 mod timelines;
 pub mod tls;
 mod tunnel;
+#[cfg(any(target_os = "android", test))]
+mod upload_progress;
 mod usage_history;
 mod utd;
 mod verification;
@@ -214,6 +221,7 @@ pub struct Core {
     session_step: parking_lot::Mutex<&'static str>,
     supervisor: supervisor::Supervisor,
     foreground_paginations: AtomicU32,
+    sync_fresh: AtomicBool,
 }
 
 struct CallSession {
@@ -245,6 +253,8 @@ impl Drop for ForegroundPagination {
 type ThreadKey = (OwnedRoomId, OwnedEventId);
 
 pub(crate) struct SessionState {
+    #[cfg(not(target_family = "wasm"))]
+    served_media: parking_lot::Mutex<served_media::Registry>,
     ended: tokio_util::sync::CancellationToken,
     /// Cancelled when a logout ends the session, so the methods still running on it stop.
     discarded: tokio_util::sync::CancellationToken,
@@ -300,6 +310,7 @@ pub(crate) struct SessionState {
     accepted_rules: parking_lot::Mutex<HashMap<OwnedRoomId, i64>>,
     scalar_tokens: parking_lot::Mutex<HashMap<String, String>>,
     cosmetics_fetches: parking_lot::Mutex<HashMap<OwnedRoomId, Arc<Mutex<()>>>>,
+    send_orders: parking_lot::Mutex<HashMap<OwnedRoomId, Arc<Mutex<()>>>>,
     key_backup_downloads: tokio::sync::Semaphore,
     key_backup_download: parking_lot::Mutex<Option<protocol::KeyBackupDownloadView>>,
     preview_images: parking_lot::Mutex<
@@ -313,6 +324,8 @@ pub(crate) struct SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_family = "wasm"))]
+            served_media: parking_lot::Mutex::default(),
             ended: tokio_util::sync::CancellationToken::new(),
             discarded: tokio_util::sync::CancellationToken::new(),
             generation: AtomicU64::new(0),
@@ -357,6 +370,7 @@ impl Default for SessionState {
             accepted_rules: parking_lot::Mutex::new(HashMap::new()),
             scalar_tokens: parking_lot::Mutex::new(HashMap::new()),
             cosmetics_fetches: parking_lot::Mutex::new(HashMap::new()),
+            send_orders: parking_lot::Mutex::new(HashMap::new()),
             key_backup_downloads: tokio::sync::Semaphore::new(1),
             key_backup_download: parking_lot::Mutex::new(None),
             preview_images: parking_lot::Mutex::new(hashlink::LruCache::new(
@@ -447,6 +461,7 @@ impl Core {
             activity: activity::Activity::new(),
             next_subscription: AtomicU32::new(1),
             foreground_paginations: AtomicU32::new(0),
+            sync_fresh: AtomicBool::new(false),
             next_log_id: AtomicU64::new(1),
             next_registration_attempt: AtomicU64::new(1),
             lifecycle: lifecycle::Lifecycle::new(),

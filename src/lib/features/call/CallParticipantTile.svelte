@@ -67,6 +67,7 @@
     moderationPending?: boolean;
     unverified?: boolean;
     deafened?: boolean;
+    reaction?: string;
   }
 
   let {
@@ -90,6 +91,7 @@
     moderationPending = false,
     unverified = false,
     deafened = false,
+    reaction,
   }: Props = $props();
 
   function applyVolume(next: number): void {
@@ -390,6 +392,12 @@
     <div class="native-tools">{@render tileTools()}</div>
   {:else}
     {@render tileTools()}
+  {/if}
+
+  {#if reaction && !screen}
+    <span class="reaction" role="img" aria-label={i18n.t('call.reacted', { name, reaction })}>
+      {reaction}
+    </span>
   {/if}
 
   {#if !screen || videoOn}
@@ -696,6 +704,27 @@
     box-shadow:
       0 0 0 0.1875rem var(--surface-var-container),
       0 0 0 0.375rem var(--success-main);
+  }
+
+  .reaction {
+    font-size: var(--font-size-emoji-display);
+    inset: var(--space-200) auto auto var(--space-200);
+    line-height: 1;
+    pointer-events: none;
+    position: absolute;
+  }
+
+  @keyframes reaction-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.5);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .reaction {
+      animation: reaction-pop 200ms ease-out;
+    }
   }
 
   .tag {

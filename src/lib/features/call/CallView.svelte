@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
   import { i18n } from '#lib/i18n.js';
   import ColumnsIcon from 'phosphor-svelte/lib/ColumnsIcon';
   import RowsIcon from 'phosphor-svelte/lib/RowsIcon';
@@ -34,6 +35,7 @@
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
 
   import CallControls from './CallControls.svelte';
+  import CallReactionPicker from './CallReactionPicker.svelte';
   import CallEndAction from './CallEndAction.svelte';
   import CallEndNotice from './CallEndNotice.svelte';
   import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -96,14 +98,16 @@
       [...names.values()].filter((other) => other === name).length > 1;
     return new Map(
       identities.map((identity) => {
-        const name = names.get(identity) ?? identity;
+        const name = names.get(identity) ?? redact(identity);
         if (!shared(name)) return [identity, name];
         const local = tiles.some(
           (tile) => tile.participant.identity === identity && tile.participant.local === true
         );
         const device = local
           ? i18n.t('call.thisDevice')
-          : (session.members.find((member) => member.identity === identity)?.device_id ?? identity);
+          : redact(
+              session.members.find((member) => member.identity === identity)?.device_id ?? identity
+            );
         return [identity, i18n.t('call.nameOnDevice', { name, device })];
       })
     );
@@ -118,6 +122,8 @@
         ? 'reconnecting'
         : 'live'
   );
+  let reactionsOpen = $state(false);
+  let reactionsAnchor = $state<HTMLElement | null>(null);
   let endOverlayOpen = $state(false);
   let moderationOverlayCount = $state(0);
   let participantsCollapsed = $state(false);
@@ -128,6 +134,7 @@
       session.endStatus !== 'sending' &&
       session.endStatus !== 'failed' &&
       !endOverlayOpen &&
+      !reactionsOpen &&
       moderationOverlayCount === 0
   );
 
@@ -488,12 +495,20 @@
         audioRoutes={session.audioRoutes}
         audioInputs={session.audioInputs}
         onOpenSettings={onOpenSettings ? openCallSettings : undefined}
+        onOpenReactions={(event) => {
+          reactionsAnchor = event.currentTarget as HTMLElement;
+          reactionsOpen = true;
+          session.customReactions.load().catch((error: unknown) => {
+            console.warn('[sable call] custom reaction sounds unreadable', error);
+          });
+        }}
         onReportProblem={canReport ? () => void reportProblem() : undefined}
       >
         {#snippet action()}
           <CallEndAction {session} onOverlayChange={(open) => (endOverlayOpen = open)} />
         {/snippet}
       </CallControls>
+      <CallReactionPicker bind:open={reactionsOpen} anchor={reactionsAnchor} {session} />
       {#if busy}
         <p class="securing">{i18n.t('call.controlsLocked')}</p>
       {/if}
@@ -703,6 +718,7 @@
       : session.members.some(
           (member) => member.identity === item.participant.identity && member.deafened
         )}
+    reaction={session.reactions.get(item.participant.identity)}
     onWatchScreen={item.source === 'screen' && !item.participant.local && screenShare
       ? () => session.toggleWatchScreenShare(screenShare.id)
       : undefined}

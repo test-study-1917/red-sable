@@ -47,7 +47,9 @@ import {
 } from './call-moderation';
 import { DEVICE_PREFERENCE } from './devices';
 import type { CallBackendGrant, CallRemoteVideoOverlay, CallVideoOverlay } from './call-transport';
-import { playSound, releaseNotificationAudio } from '../notifications/sound';
+import { playReactionClip, playSound, releaseNotificationAudio } from '../notifications/sound';
+import { REACTION_ACTIVE_TIME_MS, reactionSound } from './call-reactions';
+import { CustomReactions } from './custom-reactions.svelte';
 
 export type CallLifecycle = 'idle' | 'joining' | 'connecting' | 'active' | 'leaving' | 'failed';
 
@@ -57,6 +59,7 @@ export type CallFailure =
   | 'e2ee-unsupported'
   | 'e2ee-failed'
   | 'local-network-blocked'
+  | 'not-allowed'
   | 'setup-failed';
 
 export type CallMedia = { microphone: boolean; camera: boolean };
@@ -92,6 +95,8 @@ type PendingEvent = Extract<
       | 'call_members'
       | 'call_backends'
       | 'call_signaling_error'
+      | 'call_reaction'
+      | 'call_ended'
       | 'call_terminated'
       | 'call_control_signal';
   }
@@ -102,6 +107,8 @@ const isCallEvent = (event: CoreEvent): event is PendingEvent =>
   event.type === 'call_members' ||
   event.type === 'call_backends' ||
   event.type === 'call_signaling_error' ||
+  event.type === 'call_reaction' ||
+  event.type === 'call_ended' ||
   event.type === 'call_terminated' ||
   event.type === 'call_control_signal';
 
@@ -173,6 +180,7 @@ export class CallSession {
   listenOnly = $state(false);
   #deviceErrorTimer: ReturnType<typeof setTimeout> | undefined;
   choosingScreenAudio = $state(false);
+  #startingScreenShare = $state(false);
   endStatus = $state<CallEndStatus>('idle');
   moderationPending = $state(false);
   moderationError = $state<CallModerationErrorCode | null>(null);
@@ -182,6 +190,10 @@ export class CallSession {
     this.watchedScreenShareIds = this.watchedScreenShareIds.includes(trackId)
       ? this.watchedScreenShareIds.filter((id) => id !== trackId)
       : [...this.watchedScreenShareIds, trackId];
+  }
+
+  get capturingScreen(): boolean {
+    return this.#startingScreenShare || this.transport.screenShareEnabled;
   }
 
   get startedAt(): number | null {
@@ -209,6 +221,7 @@ export class CallSession {
   #unsubscribeKeys: (() => void) | undefined;
   #buffer: PendingEvent[] = [];
   #pendingKeys: { key: CallEncryptionKey; backendId?: string }[] = [];
+  #pendingOwnKeyIndex: number | undefined;
   #ownKeyPending = false;
   #keysAccepted = false;
   #connected = false;
@@ -234,11 +247,19 @@ export class CallSession {
     { timer: ReturnType<typeof setTimeout>; done: () => void }
   >();
   #microphoneUpdate = Promise.resolve();
+  /** Emoji shown on a participant's tile, by LiveKit identity. */
+  readonly reactions = new SvelteMap<string, string>();
+  #reactionTimers = new SvelteMap<
+    string,
+    { timer: ReturnType<typeof setTimeout>; joined: number }
+  >();
+  readonly customReactions: CustomReactions;
   #inputsListed = $state(false);
 
   constructor(client: CoreClient, deps: CallSessionDeps = {}) {
     this.#client = client;
     this.#deps = deps;
+    this.customReactions = new CustomReactions(client);
   }
 
   get room(): LivekitTransport | undefined {
@@ -580,7 +601,10 @@ export class CallSession {
           this.#ownKey = undefined;
           return;
         }
-        if (keyState.ready) this.#markReady();
+        if (keyState.ready && keyState.keyIndex !== null && attempt === this.#attemptGeneration) {
+          this.#confirmOwnKey(grant.session, keyState.keyIndex);
+          this.#markReady();
+        }
       });
 
       this.#grant = grant;
@@ -651,6 +675,9 @@ export class CallSession {
       }
       this.#connected = true;
       if (attempt !== this.#attemptGeneration) return;
+      if (this.#pendingOwnKeyIndex !== undefined) {
+        this.#confirmOwnKey(grant.session, this.#pendingOwnKeyIndex);
+      }
       if (this.#latestBackends && this.#latestBackends.revision > this.#backendsRevision) {
         const snapshot = this.#latestBackends;
         this.#backendsRevision = snapshot.revision;
@@ -675,6 +702,10 @@ export class CallSession {
       if (attempt !== this.#attemptGeneration) return;
       if (error instanceof CoreError && error.detail.code === 'call_terminated_during_join') {
         await this.#finish(error.detail);
+        return;
+      }
+      if (error instanceof CoreError && error.detail.code === 'call_slot_closed_during_join') {
+        await this.#finish('slot-closed');
         return;
       }
       telemetry.terminal('call.join', error);
@@ -709,17 +740,17 @@ export class CallSession {
     }
   }
 
-  #finish(termination?: CallTermination): Promise<void> {
+  #finish(termination?: CallTermination | 'slot-closed'): Promise<void> {
     if (termination) {
       this.#backendEnded = true;
-      this.#termination ??= termination;
+      if (termination !== 'slot-closed') this.#termination ??= termination;
     }
     if (this.#finishPromise) return this.#finishPromise;
     ++this.#attemptGeneration;
     this.lifecycle = 'leaving';
     this.#finishPromise = (async () => {
       await this.#teardown();
-      this.#telemetry?.finish('cancelled');
+      this.#telemetry?.finish(termination ? 'ended' : 'cancelled');
       this.lifecycle = 'idle';
       this.failure = null;
       this.roomId = null;
@@ -884,6 +915,25 @@ export class CallSession {
     await this.#media?.setParticipantVolume?.(identity, volume, screen);
   }
 
+  get ownReactionActive(): boolean {
+    const own = this.#client.session;
+    const identity = this.members.find(
+      (member) => member.user_id === own?.user_id && member.device_id === own.device_id
+    )?.identity;
+    return identity !== undefined && this.reactions.has(identity);
+  }
+
+  async sendReaction(reaction: { name: string; emoji: string; url?: string }): Promise<void> {
+    const session = this.#session;
+    if (this.lifecycle !== 'active' || session === undefined || this.ownReactionActive) return;
+    await this.#client.rpc.calls.sendReaction({
+      session,
+      emoji: reaction.emoji,
+      name: reaction.name,
+      sound: reaction.url ?? null,
+    });
+  }
+
   setDeafened(deafened: boolean): void {
     if (deafened === this.deafened) return;
     this.#clearTalking();
@@ -944,9 +994,12 @@ export class CallSession {
   }
 
   async #shareScreen(audio: ScreenAudioChoice | undefined) {
+    // Protect the first captured frame, before the transport reports publication.
+    this.#startingScreenShare = true;
     const shared = await this.#device('screen', () =>
       this.#media?.capabilities.screenShare?.setEnabled(true, audio)
     );
+    this.#startingScreenShare = false;
     if (shared) this.#cue('screenshare_start');
   }
 
@@ -957,7 +1010,9 @@ export class CallSession {
   #classify(error: unknown): CallFailure {
     if (error instanceof Error && error.message === 'own-key-timeout') return 'e2ee-failed';
     if (error instanceof LocalNetworkBlockedError) return 'local-network-blocked';
-    return commandErrorCode(error) === 'no_call_focus' ? 'no-focus' : 'setup-failed';
+    const code = commandErrorCode(error);
+    if (code === 'no_call_focus') return 'no-focus';
+    return code === 'denied' ? 'not-allowed' : 'setup-failed';
   }
 
   #fail(failure: CallFailure): void {
@@ -971,6 +1026,7 @@ export class CallSession {
   #onCoreEvent(event: CoreEvent): void {
     if (!isCallEvent(event)) return;
     if (!this.#grant) {
+      if (event.type === 'call_reaction') return;
       this.#buffer.push(event);
       return;
     }
@@ -985,6 +1041,11 @@ export class CallSession {
 
   #apply(event: PendingEvent): void {
     if (this.#session === undefined || event.session !== this.#session) return;
+
+    if (event.type === 'call_ended') {
+      void this.#finish('slot-closed');
+      return;
+    }
 
     if (event.type === 'call_terminated') {
       if (event.room_id === this.roomId) void this.#finish(event);
@@ -1015,8 +1076,54 @@ export class CallSession {
       return;
     }
 
+    if (event.type === 'call_reaction') {
+      if (this.lifecycle !== 'active') return;
+      const identity = event.identity;
+      const member = this.members.find(
+        (entry) =>
+          entry.identity === identity &&
+          entry.user_id === event.user_id &&
+          entry.device_id === event.device_id
+      );
+      if (!member || this.reactions.has(identity)) return;
+      this.reactions.set(identity, event.emoji);
+      const timer = setTimeout(() => {
+        this.reactions.delete(identity);
+        this.#reactionTimers.delete(identity);
+      }, REACTION_ACTIVE_TIME_MS);
+      this.#reactionTimers.set(identity, { timer, joined: member.joined_ts });
+      if (this.deafened || preferences.soundsCallReactionVolume === 0) return;
+      const sound = event.sound;
+      if (sound === null) {
+        this.#cue(reactionSound(event.name));
+        return;
+      }
+      playReactionClip(
+        () => this.#client.media.fetchMedia(sound, 0, 0),
+        () =>
+          this.#session === event.session &&
+          this.lifecycle === 'active' &&
+          !this.deafened &&
+          this.#reactionTimers.get(identity)?.timer === timer
+      ).catch((error: unknown) => {
+        console.warn('[sable call] reaction sound not played', error);
+      });
+      return;
+    }
+
     if (event.type === 'call_members') {
       const before = this.#remoteMemberCount;
+      for (const [identity, { timer, joined }] of this.#reactionTimers) {
+        if (
+          event.members.some(
+            (member) => member.identity === identity && member.joined_ts === joined
+          )
+        )
+          continue;
+        clearTimeout(timer);
+        this.#reactionTimers.delete(identity);
+        this.reactions.delete(identity);
+      }
       this.members = event.members;
       const after = this.#remoteMemberCount;
       if (this.lifecycle === 'active' && before !== after) {
@@ -1068,6 +1175,7 @@ export class CallSession {
     if (!this.#keysAccepted) {
       this.#pendingKeys.push({ key: entry });
       if (event.own) {
+        this.#pendingOwnKeyIndex = event.key_index;
         this.#ownKeyPending = true;
         this.#ownKey?.resolve();
         this.#ownKey = undefined;
@@ -1075,16 +1183,29 @@ export class CallSession {
       return;
     }
 
+    const attempt = this.#attemptGeneration;
     void this.#media?.setEncryptionKey(entry, backendId).then(
       () => {
-        if (event.own) this.#markReady();
+        if (!event.own || attempt !== this.#attemptGeneration) return;
+        // The native transport queues keys until connect() has installed them.
+        if (!this.#connected) {
+          this.#pendingOwnKeyIndex = event.key_index;
+          return;
+        }
+        this.#confirmOwnKey(event.session, event.key_index);
+        this.#markReady();
       },
       (error: unknown) => {
+        if (attempt !== this.#attemptGeneration) return;
         this.#telemetry?.failure('call.encryption.key_import', error);
         this.#ownKey?.reject(new Error('own-key-failed'));
         this.#ownKey = undefined;
       }
     );
+  }
+
+  #confirmOwnKey(session: number, keyIndex: number): void {
+    this.#client.rpc.calls.ownKeyInUse({ session, key_index: keyIndex }).catch(ignoreError);
   }
 
   #markReady(): void {
@@ -1191,6 +1312,9 @@ export class CallSession {
     this.#unsubscribeKeys = undefined;
     this.#unsubscribeTransport?.();
     this.#unsubscribeTransport = undefined;
+    for (const { timer } of this.#reactionTimers.values()) clearTimeout(timer);
+    this.#reactionTimers.clear();
+    this.reactions.clear();
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
     this.#lease?.release();
@@ -1201,11 +1325,13 @@ export class CallSession {
     this.listenOnly = false;
     this.choosingScreenAudio = false;
     this.#session = undefined;
+    this.#startingScreenShare = false;
     this.#screenSharing = false;
     this.#publishedDeafened = false;
     this.#othersSharing = null;
     this.#buffer = [];
     this.#pendingKeys = [];
+    this.#pendingOwnKeyIndex = undefined;
     this.#ownKeyPending = false;
     this.#keyCount = 0;
     this.#backendsRevision = -1;

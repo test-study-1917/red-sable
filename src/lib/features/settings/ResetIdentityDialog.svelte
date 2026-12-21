@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { redact } from '#lib/privacy/redact.js';
+  import { Copied } from '#lib/ui/copied.svelte.js';
   import { Dialog } from 'bits-ui';
 
   import { useCoreClient } from '#lib/core/context.js';
@@ -19,6 +21,7 @@
 
   let { open = $bindable(false), onReset }: Props = $props();
   const core = useCoreClient();
+  const copied = new Copied();
   let reset = $state(new IdentityReset(core));
   let understood = $state(false);
 
@@ -60,7 +63,13 @@
     {#if reset.phase === 'done'}
       <Dialog.Title class="reset-identity-title">{i18n.t('settings.saveRecoveryKey')}</Dialog.Title>
       <p>{i18n.t('settings.saveRecoveryKeyDescription')}</p>
-      <code>{reset.recoveryKey}</code>
+      {#if reset.recoveryKey}
+        {@const key = reset.recoveryKey}
+        <code>{redact(key)}</code>
+        <Button type="button" variant="ghost" onclick={() => void copied.copy(key)}>
+          {i18n.t(copied.value ? 'common.copied' : 'common.copy')}
+        </Button>
+      {/if}
     {:else}
       <Dialog.Title class="reset-identity-title"
         >{i18n.t('settings.resetIdentityTitle')}</Dialog.Title

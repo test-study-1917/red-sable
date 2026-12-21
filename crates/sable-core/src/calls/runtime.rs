@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ pub(crate) struct State {
     pub(super) sticky: StickyMemberships,
     members: Vec<CallMember>,
     pub(super) termination: super::termination::Reader,
+    recent_reactions: VecDeque<ruma::OwnedEventId>,
     emitted_members: Option<Vec<CallMemberView>>,
     backends: BTreeMap<String, CallBackendView>,
     /// Foci that lead to a room we are already in, by the backend connected to it.
@@ -117,6 +118,7 @@ impl State {
             termination,
             sticky,
             distributor,
+            recent_reactions: VecDeque::new(),
             emitted_members: None,
             backends: BTreeMap::new(),
             backend_aliases: BTreeMap::new(),
@@ -375,6 +377,30 @@ async fn send_delayed_leave(
     .await
 }
 
+fn slot_error(core: &Core, blocked: super::SlotBlocked) -> RpcError {
+    match blocked {
+        super::SlotBlocked::NotAllowed => {
+            tracing::info!(
+                context = "join_call",
+                "no open call slot and no permission to open one"
+            );
+            RpcCode::Denied.into()
+        }
+        super::SlotBlocked::Unsupported => {
+            tracing::info!(
+                context = "join_call",
+                "the open call slot uses an unknown encryption"
+            );
+            RpcCode::Unsupported.into()
+        }
+        super::SlotBlocked::Unknown => {
+            tracing::warn!(context = "join_call", "the call slot could not be read");
+            RpcCode::Unavailable.into()
+        }
+        super::SlotBlocked::Send(error) => core.rpc_error("join_call", &error),
+    }
+}
+
 async fn publish(
     core: &SignedIn,
     room: &Room,
@@ -385,11 +411,9 @@ async fn publish(
 ) -> Result<Published, RpcError> {
     let state_key = state_key(room, own);
     let delay = if own.mode == CallMode::Matrix2 {
-        if !super::ensure_open_slot(room, encrypted, own.wire).await {
-            return Err(core
-                .core()
-                .failed("join_call", "no compatible open RTC slot"));
-        }
+        super::ensure_open_slot(room, encrypted, own.wire)
+            .await
+            .map_err(|blocked| slot_error(core.core(), blocked))?;
         let support = crate::delayed_events::support(&room.client())
             .await
             .unwrap_or_default();
@@ -881,10 +905,16 @@ impl PreparedJoin {
         )
         .await
         else {
-            let ended = state.lock().await.termination.ended.clone();
+            let (ended, slot_closed) = {
+                let state = state.lock().await;
+                (state.termination.ended.clone(), state.slot_closed_midcall)
+            };
             abort_join(core, &room, &own, delay, postpone).await;
             if let Some(ended) = ended {
                 return Err(termination_during_join(session, room_id, ended));
+            }
+            if slot_closed {
+                return Err(RpcCode::CallSlotClosedDuringJoin.into());
             }
             return Err(core
                 .core()
@@ -1028,6 +1058,7 @@ enum Refreshed {
     Current,
     Absent,
     Ended,
+    SlotClosed,
     Terminated,
 }
 
@@ -1047,7 +1078,7 @@ async fn current_members(
     let mut state = shared.lock().await;
     let now = crate::now_ms();
     merge_sdk_sticky(room, &mut state, now);
-    let own = state.own.clone();
+    let mut own = state.own.clone();
     let mut members = if own.mode == CallMode::Matrix2 && own.wire == membership::RtcWire::Stable {
         Vec::new()
     } else {
@@ -1061,6 +1092,16 @@ async fn current_members(
     merge_sticky(&mut members, sticky);
     let present = own_is_present(&members, &own);
     let observed_local = super::termination::local_members(&members, &own);
+    let local = observed_local.iter().find(|member| {
+        member.member_id == own.member_id
+            && member.mode == own.mode
+            && (member.mode == CallMode::Matrix2 || member.created_ts == own.created_ts)
+    });
+    own.membership_event_id = local.and_then(|member| member.membership_event_id.clone());
+    state
+        .own
+        .membership_event_id
+        .clone_from(&own.membership_event_id);
     members.retain(|member| {
         !(member.is_own(&own.user_id, own.own_device_id())
             || member.user_id == own.user_id && member.member_id == own.member_id)
@@ -1194,7 +1235,7 @@ async fn refresh(
 ) -> Refreshed {
     recheck_slot(room, shared).await;
     if shared.lock().await.slot_closed_midcall {
-        return Refreshed::Ended;
+        return Refreshed::SlotClosed;
     }
     let (mut verified, own) = match refresh_members(core, generation, session, room, shared).await {
         Ok(current) => current,
@@ -1464,6 +1505,13 @@ async fn follow_oldest_focus(
         },
     );
     moved
+}
+
+pub(super) async fn confirm_own_key(state: &Mutex<State>, key_index: u8) {
+    let distributor = state.lock().await.distributor.clone();
+    if let Some(distributor) = distributor {
+        distributor.lock().await.confirm_in_use(key_index);
+    }
 }
 
 pub(super) async fn set_own_flag(
@@ -2001,6 +2049,56 @@ pub(super) fn watch_termination(
     client.event_handler_drop_guard(handler)
 }
 
+async fn deliver_reaction(
+    core: &SignedIn,
+    generation: u64,
+    session: CallSessionId,
+    room: &Room,
+    shared: &Arc<Mutex<State>>,
+    event: super::reactions::OriginalSyncCallReactionEvent,
+) {
+    if !room.are_members_synced() {
+        return;
+    }
+    let (Ok((members, own)), true) = current_members(room, shared, true).await else {
+        return;
+    };
+    let Some(reaction) = super::reactions::accept(&members, &event.sender, &event.content) else {
+        return;
+    };
+    let sent = u64::from(event.origin_server_ts.get());
+    if own.membership_event_id.is_none() || sent < own.joined_ts || sent < reaction.created_ts {
+        return;
+    }
+    let calls = core.state().calls.lock().await;
+    if !calls
+        .get(session)
+        .is_some_and(|call| Arc::ptr_eq(&call.state, shared))
+    {
+        return;
+    }
+    let mut state = shared.lock().await;
+    if state.termination.ended.is_some() || state.recent_reactions.contains(&event.event_id) {
+        return;
+    }
+    state.recent_reactions.push_back(event.event_id);
+    if state.recent_reactions.len() > 256 {
+        state.recent_reactions.pop_front();
+    }
+    core.core().emit_if_current(
+        generation,
+        CoreEvent::CallReaction {
+            session,
+            user_id: event.sender,
+            device_id: reaction.device_id,
+            identity: reaction.identity,
+            emoji: reaction.emoji,
+            name: event.content.name,
+            sound: reaction.sound,
+        },
+    );
+}
+
 async fn retry_pending_terminations(
     core: &SignedIn,
     generation: u64,
@@ -2098,6 +2196,16 @@ async fn receive_live_termination(
                 return false;
             }
         }
+    }
+    if value.get("type").and_then(Value::as_str) == Some(super::termination::EVENT_TYPE)
+        && value
+            .get("content")
+            .is_some_and(super::termination::has_reaction_fields)
+    {
+        if let Some(event) = super::reactions::parse(value, age_ms, received_at) {
+            deliver_reaction(core, generation, session, room, state, event).await;
+        }
+        return false;
     }
     if let Some(control) = super::termination::moderation(&value, session, age_ms, received_at) {
         if core.call_account_is_current(generation) {
@@ -2481,6 +2589,24 @@ impl UpdateContext {
                 Refreshed::Current => false,
                 Refreshed::Absent => true,
                 Refreshed::Terminated => return,
+                Refreshed::SlotClosed => {
+                    let Ok(teardown) = self
+                        .core
+                        .claim_call_teardown(self.generation, self.session)
+                        .await
+                    else {
+                        return;
+                    };
+                    self.core.core().emit_if_current(
+                        self.generation,
+                        CoreEvent::CallEnded {
+                            session: self.session,
+                        },
+                    );
+                    self.core
+                        .start_call_teardown(self.generation, teardown, None);
+                    return;
+                }
                 Refreshed::Ended => {
                     self.terminate_membership();
                     return;

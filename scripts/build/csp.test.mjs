@@ -22,6 +22,7 @@ test('browser policy keeps worklets, custom CSS, fonts and widgets available', (
   assert.equal(policy['base-uri'], "'none'");
   assert.ok(!cspHeader(policy).includes('ipc:'));
   assert.ok(!cspHeader(policy).includes('sable-tiles'));
+  assert.ok(!cspHeader(policy).includes('sable-media'));
 });
 
 test('only inline script bodies receive bootstrap hashes', () => {

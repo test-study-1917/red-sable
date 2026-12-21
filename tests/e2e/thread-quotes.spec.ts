@@ -106,10 +106,11 @@ for (const [surface, mode, path] of [
         { op: 'reset', values: [root, older] },
       ]);
       await expect(thread.locator('[data-item-id="older"]')).toBeInViewport();
-      await thread.getByRole('button', { name: en.timeline.jumpToLatest, exact: true }).click();
+      await thread.getByRole('button', { name: en.timeline.jumpBack, exact: true }).click();
       await expect
         .poll(() => page.evaluate(() => window.__e2eTimelineFocus.at(-1)))
         .toEqual({ kind: 'thread', root_event_id: root.event_id });
+      await expect(quote).toBeInViewport();
       await expect(thread).toBeVisible();
       expect(new URL(page.url()).searchParams.has('event')).toBe(false);
     });

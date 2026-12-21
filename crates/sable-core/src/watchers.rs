@@ -2,7 +2,7 @@ use sable_model::text::visible_name;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::tasks::JoinHandleExt;
 use futures_util::{StreamExt, pin_mut};
@@ -75,6 +75,13 @@ fn redecrypted_notification(
 }
 
 impl SignedIn {
+    pub(crate) fn set_sync_fresh(&self, fresh: bool) {
+        if self.core().sync_fresh.swap(fresh, Ordering::Relaxed) != fresh {
+            self.core()
+                .emit_sync_status(self.generation(), self.sync_service().state().get());
+        }
+    }
+
     /// Restarts a stalled sync with backoff and reports each state change.
     pub(crate) fn watch_sync_state(
         &self,
@@ -228,6 +235,8 @@ impl SignedIn {
         use matrix_sdk::send_queue::RoomSendQueueUpdate;
         use tokio::sync::broadcast::error::RecvError;
 
+        #[cfg(any(target_os = "android", test))]
+        self.watch_upload_progress();
         let client = self.client();
         let queue = client.send_queue();
         let mut errors = queue.subscribe_errors();
@@ -250,7 +259,14 @@ impl SignedIn {
                             Err(RecvError::Closed) => break,
                         },
                         error = errors.recv() => match error {
-                            Ok(error) => error.is_recoverable,
+                            Ok(error) => {
+                                if matches!(&*error.error, matrix_sdk::Error::Http(http)
+                                    if matches!(**http, matrix_sdk::HttpError::Reqwest(_)))
+                                {
+                                    core.set_sync_fresh(false);
+                                }
+                                error.is_recoverable
+                            }
                             Err(RecvError::Lagged(_)) => true,
                             Err(RecvError::Closed) => break,
                         },
@@ -276,6 +292,7 @@ impl SignedIn {
     }
 
     pub(crate) async fn watch_notifications(&self, generation: u64) {
+        let calls = self.watch_incoming_calls(generation);
         let client = self.client();
         let session = self.downgrade();
         let handle = client.add_event_handler(
@@ -309,7 +326,7 @@ impl SignedIn {
         *route.lock() = Some(sender.clone());
         let redecrypted = sender.clone();
         let route_guard = NotificationWorkerRoute { route, sender };
-        self.watch_redecrypted_notifications(redecrypted, generation);
+        self.watch_redecrypted_notifications(redecrypted, calls, generation);
 
         let core = self.clone();
         let client = client.clone();
@@ -328,7 +345,12 @@ impl SignedIn {
         );
     }
 
-    fn watch_redecrypted_notifications(&self, notifications: NotificationSender, generation: u64) {
+    fn watch_redecrypted_notifications(
+        &self,
+        notifications: NotificationSender,
+        calls: crate::calls::IncomingCalls,
+        generation: u64,
+    ) {
         let client = self.client();
         let Some(event_cache) = client.event_cache() else {
             return;
@@ -355,6 +377,8 @@ impl SignedIn {
                         let Ok(Some(event)) = cache.find_event(&event_id).await else {
                             continue;
                         };
+                        // The SDK does not replay live handlers after a late Megolm key.
+                        calls.enqueue(&room, event.raw()).await;
                         let actions = match event.push_actions() {
                             Some(actions) => actions.to_vec(),
                             None => room
@@ -1012,7 +1036,8 @@ impl ForegroundNotifier {
         }
         let event = raw.deserialize().ok()?;
         let now = MilliSecondsSinceUnixEpoch::now();
-        if Some(event.sender()) == self.client.user_id()
+        if !notifications::is_alertable_kind(&self.client, &event).await
+            || Some(event.sender()) == self.client.user_id()
             || notifications::is_backfill(now, event.origin_server_ts())
             || notifications::is_read(room, event.origin_server_ts()).await
             || !first_alert(
@@ -1047,10 +1072,16 @@ impl Core {
         {
             return SyncStatus::Offline;
         }
+        if matches!(state, SyncState::Running) && !self.sync_fresh.load(Ordering::Relaxed) {
+            return SyncStatus::Syncing;
+        }
         sync_status(state)
     }
 
-    fn emit_sync_status(&self, generation: u64, state: SyncState) {
+    pub(crate) fn emit_sync_status(&self, generation: u64, state: SyncState) {
+        if !matches!(state, SyncState::Running) {
+            self.sync_fresh.store(false, Ordering::Relaxed);
+        }
         self.emit_if_current(
             generation,
             CoreEvent::SyncStatus(self.shown_sync_status(state)),
@@ -1086,6 +1117,53 @@ mod tests {
     use crate::store::MemorySessionStore;
 
     const ALICE: &str = "@alice:example.org";
+
+    #[tokio::test]
+    async fn a_room_rule_can_alert_for_messages_and_upgrades_but_not_ordinary_state() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let alertable = async |event: Value| {
+            let raw: Raw<ruma::events::AnySyncTimelineEvent> =
+                serde_json::from_value(event).expect("event");
+            crate::notifications::is_alertable_kind(
+                &client,
+                &raw.deserialize().expect("deserialize"),
+            )
+            .await
+        };
+        let state = |kind: &str, state_key: &str, content: Value| {
+            json!({
+                "type": kind, "state_key": state_key, "event_id": "$s", "sender": ALICE,
+                "origin_server_ts": 1, "content": content
+            })
+        };
+
+        assert!(!alertable(state("m.room.name", "", json!({"name": "new"}))).await);
+        assert!(!alertable(state("m.room.topic", "", json!({"topic": "new"}))).await);
+        assert!(
+            !alertable(state(
+                "m.room.member",
+                "@bob:example.org",
+                json!({ "membership": "invite" })
+            ))
+            .await
+        );
+        assert!(
+            alertable(state(
+                "m.room.tombstone",
+                "",
+                json!({ "body": "moved", "replacement_room": "!new:example.org" })
+            ))
+            .await
+        );
+        assert!(
+            alertable(json!({
+                "type": "m.room.message", "event_id": "$m", "sender": ALICE,
+                "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "hi" }
+            }))
+            .await
+        );
+    }
 
     #[test]
     fn an_alerted_event_is_alerted_once_and_forgotten_after_the_backfill_window() {

@@ -34,7 +34,7 @@ pub(in crate::calls) fn member(mode: CallMode, created_ts: u64, foci: &[&str]) -
         created_ts,
         joined_ts: created_ts,
         expires_at_ms: None,
-        sticky_event_id: None,
+        membership_event_id: None,
         foci: foci.iter().map(ToString::to_string).collect(),
         screen_sharing: false,
         deafened: false,
@@ -707,13 +707,18 @@ async fn a_member_whose_key_was_ignored_is_flagged_as_unverified() {
     assert_eq!(unverified(true).await, Vec::<String>::new());
 }
 
-#[tokio::test]
-async fn joining_an_unsupported_slot_does_not_publish_membership() {
+async fn join_without_an_open_slot(
+    users_default: u8,
+    slot: wiremock::ResponseTemplate,
+) -> (
+    MatrixMockServer,
+    Result<super::Published, crate::protocol::RpcError>,
+) {
     use matrix_sdk::ruma::{events::AnySyncStateEvent, serde::Raw};
     use matrix_sdk_test::JoinedRoomBuilder;
     use serde_json::json;
     use wiremock::{
-        Mock, ResponseTemplate,
+        Mock,
         matchers::{method, path_regex},
     };
 
@@ -723,7 +728,7 @@ async fn joining_an_unsupported_slot_does_not_publish_membership() {
     let power = json!({
         "type": "m.room.power_levels", "state_key": "", "event_id": "$power",
         "sender": client.user_id().unwrap(), "origin_server_ts": 1,
-        "content": {"users_default": 100, "state_default": 50}
+        "content": {"users_default": users_default, "state_default": 50}
     });
     let room = server
         .sync_room(
@@ -736,32 +741,68 @@ async fn joining_an_unsupported_slot_does_not_publish_membership() {
         )
         .await;
     Mock::given(method("GET"))
-        .and(path_regex(r"/state/org\.matrix\.msc4143\.rtc\.slot/.*"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "status": "open", "application": {"type": "m.call"},
-            "encryption": {"type": "example.unsupported"}
-        })))
+        .and(path_regex(
+            r"/state/(org\.matrix\.msc4143\.rtc|m\.rtc)\.slot/.*",
+        ))
+        .respond_with(slot)
         .mount(server.server())
         .await;
 
-    let core = crate::test_support::session_for(&server, room.client()).await;
+    let session = crate::test_support::session_for(&server, room.client()).await;
     let mut own = member(CallMode::Matrix2, 1, &[]);
     own.user_id = client.user_id().unwrap().to_owned();
     own.device_id = Some(client.device_id().unwrap().to_owned());
     own.member_id = Some("member".to_owned());
-    assert!(
-        super::publish(&core, &room, &own, "https://sfu.example.org", true, None)
-            .await
-            .is_err()
-    );
-    let requests = server.received_requests().await.unwrap();
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request.method.as_str() == "PUT"
-                && (request.url.path().contains("/send/")
-                    || request.url.path().contains("/state/")))
-    );
+    let published =
+        super::publish(&session, &room, &own, "https://sfu.example.org", true, None).await;
+    (server, published)
+}
+
+async fn published_nothing(server: &MatrixMockServer) -> bool {
+    !server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .any(|request| {
+            request.method.as_str() == "PUT"
+                && (request.url.path().contains("/send/") || request.url.path().contains("/state/"))
+        })
+}
+
+#[tokio::test]
+async fn joining_an_unsupported_slot_does_not_publish_membership() {
+    let slot = wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "status": "open", "application": {"type": "m.call"},
+        "encryption": {"type": "example.unsupported"}
+    }));
+    let (server, published) = join_without_an_open_slot(100, slot).await;
+
+    assert!(matches!(
+        published,
+        Err(crate::protocol::RpcError {
+            code: crate::protocol::RpcCode::Unsupported,
+            ..
+        })
+    ));
+    assert!(published_nothing(&server).await);
+}
+
+#[tokio::test]
+async fn a_member_who_cannot_open_the_slot_is_denied() {
+    let slot = wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
+        "errcode": "M_NOT_FOUND", "error": "not found"
+    }));
+    let (server, published) = join_without_an_open_slot(0, slot).await;
+
+    assert!(matches!(
+        published,
+        Err(crate::protocol::RpcError {
+            code: crate::protocol::RpcCode::Denied,
+            ..
+        })
+    ));
+    assert!(published_nothing(&server).await);
 }
 
 #[test]
@@ -999,6 +1040,7 @@ async fn an_element_call_peers_key_is_emitted_on_the_oldest_members_focus() {
         termination,
         sticky: super::StickyMemberships::default(),
         members,
+        recent_reactions: std::collections::VecDeque::new(),
         emitted_members: None,
         backends: BTreeMap::new(),
         backend_aliases: BTreeMap::new(),
@@ -1178,6 +1220,7 @@ async fn refresh_fixture(
             own,
             sticky: super::StickyMemberships::default(),
             members: Vec::new(),
+            recent_reactions: std::collections::VecDeque::new(),
             emitted_members: None,
             backends,
             backend_aliases: BTreeMap::new(),
@@ -1294,6 +1337,34 @@ async fn refresh_stops_when_an_unobserved_membership_is_old() {
         refresh(&core, 0, CallSessionId(1), &room, &state).await,
         Refreshed::Ended
     );
+}
+
+#[tokio::test]
+async fn a_slot_closed_midcall_ends_the_call_instead_of_failing_it() {
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    let (server, _sfu, room, _, _, state) = legacy_move_fixture(true).await;
+    let core = crate::test_support::session_for(&server, room.client()).await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/state/.*rtc\.slot/.*"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "closed"
+        })))
+        .mount(server.server())
+        .await;
+    {
+        let mut state = state.lock().await;
+        state.own.mode = CallMode::Matrix2;
+        state.slot_checked_ms = 0;
+    }
+    assert_eq!(
+        refresh(&core, core.generation(), CallSessionId(1), &room, &state).await,
+        Refreshed::SlotClosed
+    );
+    assert!(state.lock().await.left_because_slot_closed());
 }
 
 #[tokio::test]

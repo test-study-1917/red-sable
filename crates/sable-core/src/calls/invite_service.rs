@@ -165,40 +165,47 @@ fn matches_key(event: &Value, key: &StickyKey) -> bool {
             == Some(key.sticky_key.as_str())
 }
 
-async fn enqueue<T>(send: &UnboundedSender<Event>, room: Room, raw: &Raw<T>) {
-    let relevant = notify::is_call_event_type(raw)
-        || notify::is_call_membership_event_type(raw)
-        || raw
-            .get_field::<String>("type")
-            .ok()
-            .flatten()
-            .is_some_and(|kind| {
-                kind == "m.room.redaction"
-                    || kind == "m.room.power_levels"
-                    || super::SLOT_TYPES.contains(&kind.as_str())
-            });
-    if relevant
-        && let Ok(value) = serde_json::from_str(raw.json().get())
-        && let Some(value) = invite_event(&room, &value).await
-    {
-        let _ = send.send((room, value, Instant::now()));
+#[derive(Clone)]
+pub(crate) struct IncomingCalls(UnboundedSender<Event>);
+
+impl IncomingCalls {
+    pub(crate) async fn enqueue<T>(&self, room: &Room, raw: &Raw<T>) {
+        let relevant = notify::is_call_event_type(raw)
+            || notify::is_call_membership_event_type(raw)
+            || raw
+                .get_field::<String>("type")
+                .ok()
+                .flatten()
+                .is_some_and(|kind| {
+                    kind == "m.room.redaction"
+                        || kind == "m.room.power_levels"
+                        || super::SLOT_TYPES.contains(&kind.as_str())
+                });
+        if relevant
+            && let Ok(value) = serde_json::from_str(raw.json().get())
+            && let Some(value) = invite_event(room, &value).await
+        {
+            let _ = self.0.send((room.clone(), value, Instant::now()));
+        }
     }
 }
 
-pub(super) fn watch(core: &SignedIn, client: &Client, generation: u64) {
+pub(super) fn watch(core: &SignedIn, client: &Client, generation: u64) -> IncomingCalls {
     let (send, receive) = unbounded_channel();
-    let messages = send.clone();
+    let calls = IncomingCalls(send);
+    let messages = calls.clone();
     let handler = client.add_event_handler(move |raw: Raw<AnySyncMessageLikeEvent>, room: Room| {
         let send = messages.clone();
         async move {
-            enqueue(&send, room, &raw).await;
+            send.enqueue(&room, &raw).await;
         }
     });
     core.track_session_handler(client, handler);
+    let states = calls.clone();
     let handler = client.add_event_handler(move |raw: Raw<AnySyncStateEvent>, room: Room| {
-        let send = send.clone();
+        let send = states.clone();
         async move {
-            enqueue(&send, room, &raw).await;
+            send.enqueue(&room, &raw).await;
         }
     });
     core.track_session_handler(client, handler);
@@ -211,6 +218,7 @@ pub(super) fn watch(core: &SignedIn, client: &Client, generation: u64) {
         ))
         .abort_on_drop(),
     );
+    calls
 }
 
 async fn run(
@@ -422,7 +430,7 @@ fn state_value(event: RawAnySyncOrStrippedState) -> Option<Value> {
     }
 }
 
-async fn cached_state(room: &Room, kind: &str) -> Vec<Value> {
+pub(super) async fn cached_state(room: &Room, kind: &str) -> Vec<Value> {
     room.get_state_events(kind.into())
         .await
         .unwrap_or_default()
@@ -475,8 +483,8 @@ async fn withdraw_closed(room: &Room, watched: &mut WatchedRoom) {
         {
             continue;
         }
-        let stable = invite.event["content"].get("sticky_key").is_some();
-        let content = serde_json::json!({if stable { "sticky_key" } else { "msc4354_sticky_key" }: invite.slot});
+        let content =
+            serde_json::json!({"msc4354_sticky_key": invite.slot, "sticky_key": invite.slot});
         let duration = invite
             .event
             .get("sticky")
@@ -730,6 +738,37 @@ mod tests {
                 "content":{"status":"open", "application":{"type":"m.call"}}
             })).unwrap().cast_unchecked(),
         )).await
+    }
+
+    #[tokio::test]
+    async fn late_decryption_cannot_revive_an_expired_invite_or_ring_twice() {
+        let server = MatrixMockServer::new().await;
+        let room = cached_open_room(&server).await;
+        let (send, mut receive) = super::unbounded_channel();
+        let calls = super::IncomingCalls(send);
+        let mut watcher = Watcher::default();
+        let now = crate::now_ms();
+        for (id, sent, count) in [
+            ("$expired", now - 30_000, 0),
+            ("$current", now, 1),
+            ("$current", now, 0),
+        ] {
+            let raw = ruma::serde::Raw::new(&json!({
+                "type": "org.matrix.msc4075.rtc.notification", "event_id": id,
+                "sender": "@caller:example.org", "origin_server_ts": sent,
+                "content": {"notification_type": "ring", "sender_ts": sent, "lifetime": 30_000,
+                    "m.mentions": {"user_ids": [room.own_user_id()]}}
+            }))
+            .unwrap();
+            calls.enqueue(&room, &raw).await;
+            let (room, event, received) = receive.try_recv().unwrap();
+            watcher.observe(&room, &event, received).await;
+            let state = watcher.rooms.get_mut(room.room_id()).unwrap();
+            let (starts, _) = state
+                .invitations
+                .reconcile(room.own_user_id().as_str(), now);
+            assert_eq!(starts.len(), count);
+        }
     }
 
     #[tokio::test]
