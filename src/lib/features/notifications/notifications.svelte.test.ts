@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   retireRead: vi.fn().mockResolvedValue(undefined),
   setReadRoom: vi.fn().mockResolvedValue(undefined),
   ackWebPusher: vi.fn().mockResolvedValue(undefined),
+  fetchMedia: vi.fn(),
   watchNativePushMessages: vi.fn().mockResolvedValue(() => {}),
   sound: vi.fn().mockResolvedValue(undefined),
   faviconUrl: vi.fn<() => string | null>(() => null),
@@ -73,6 +74,7 @@ function center(
   notifications.start(
     {
       session: { account_id: 'a1', user_id: '@me:example.org' },
+      media: { fetchMedia: mocks.fetchMedia },
       rpc: {
         push: { ackWebPusher: mocks.ackWebPusher },
         session: { setReadRoom: mocks.setReadRoom },
@@ -82,6 +84,20 @@ function center(
     open
   );
   return notifications;
+}
+
+function incomingCall(): Extract<CoreEvent, { type: 'incoming_call' }> {
+  return {
+    type: 'incoming_call',
+    room_id: '!room:example.org',
+    notification_event_id: '$call',
+    sender: '@bob:example.org',
+    sender_name: 'Bob',
+    room_name: 'Room',
+    ring: true,
+    has_video: false,
+    expires_at_ms: Date.now() + 30000,
+  };
 }
 
 test('calls post silent system banners even in the open room and close on cancellation or expiry', async () => {
@@ -108,17 +124,7 @@ test('calls post silent system banners even in the open room and close on cancel
     }
   );
   notifications.readRoom('!room:example.org');
-  const incoming: CoreEvent = {
-    type: 'incoming_call',
-    room_id: '!room:example.org',
-    notification_event_id: '$call',
-    sender: '@bob:example.org',
-    sender_name: 'Bob',
-    room_name: 'Room',
-    ring: true,
-    has_video: false,
-    expires_at_ms: Date.now() + 30000,
-  };
+  const incoming = incomingCall();
   emit(incoming);
   emit(incoming);
   expect(show).toHaveBeenCalledExactlyOnceWith(
@@ -136,6 +142,33 @@ test('calls post silent system banners even in the open room and close on cancel
   emit({ ...incoming, notification_event_id: '$next' });
   await vi.advanceTimersByTimeAsync(30000);
   expect(close).toHaveBeenCalledTimes(2);
+  notifications.stop();
+});
+
+test('a call cancelled before the worker is ready never flashes a notification', async () => {
+  vi.useFakeTimers();
+  preferences.systemNotifications = true;
+  vi.stubGlobal('Notification', { permission: 'granted' });
+  let emit!: (event: CoreEvent) => void;
+  const notifications = center(undefined, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  const showNotification = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', {
+    serviceWorker: {
+      getRegistration: () =>
+        Promise.resolve({ showNotification, getNotifications: () => Promise.resolve([]) }),
+    },
+  });
+  emit(incomingCall());
+  emit({ type: 'incoming_call_ended', notification_event_id: '$call' });
+  emit({ ...incomingCall(), notification_event_id: '$next' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(
+    expect.any(String),
+    expect.objectContaining({ tag: '@me:example.org !room:example.org:$next' })
+  );
   notifications.stop();
 });
 
@@ -441,6 +474,42 @@ test('reading a room closes every banner it posted', async () => {
   notifications.retireRead([readThrough('$two')]);
   expect(close).toHaveBeenCalledTimes(2);
   notifications.stop();
+});
+
+test('reading during avatar loading retires the old alert but not the next message', async () => {
+  vi.useFakeTimers();
+  const show = stubSystemAlerts();
+  const notifications = center();
+  const avatar = Promise.withResolvers<Uint8Array>();
+  mocks.fetchMedia.mockReturnValueOnce(avatar.promise);
+  notifications.present({ ...message('$old'), sender_avatar_url: 'mxc://example.org/avatar' });
+  notifications.retireRead([readThrough('$old')]);
+  notifications.present(message('$new'));
+  avatar.resolve(new Uint8Array([1, 2, 3]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenCalledExactlyOnceWith(
+    'Alice',
+    expect.objectContaining({ tag: '@me:example.org !room:example.org:$new' })
+  );
+  notifications.stop();
+});
+
+test('a stopped session cannot post an alert after worker registration finishes', async () => {
+  vi.useFakeTimers();
+  stubSystemAlerts();
+  const notifications = center();
+  const showNotification = vi.fn().mockResolvedValue(undefined);
+  const registration = Promise.withResolvers<{ showNotification: typeof showNotification }>();
+  const getRegistration = vi.fn(() => registration.promise);
+  vi.stubGlobal('PushManager', function () {});
+  vi.stubGlobal('navigator', { serviceWorker: { getRegistration } });
+  notifications.present(message('$old'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(getRegistration).toHaveBeenCalledOnce();
+  notifications.stop();
+  registration.resolve({ showNotification });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(showNotification).not.toHaveBeenCalled();
 });
 
 test('a browser without the Notification constructor shows through the service worker', async () => {

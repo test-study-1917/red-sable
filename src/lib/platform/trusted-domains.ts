@@ -80,7 +80,11 @@ export function misleadingLinkText(text: string, hostname: string): string | nul
   const actual = comparable(hostname);
   const label = text.normalize('NFKC').replace(/\p{Cf}/gu, '');
   for (const word of label.split(/\s+/)) {
-    const value = word.replace(/^[([<]+|[)>\],.]+$/g, '');
+    // A caption can touch the URL directly. Stop before a scheme, port or path.
+    const value = word
+      .replace(/^[^:/?#]+:(?![/\d])/, '')
+      .replace(/^[^:/?#]*?[\p{Ps}\p{Pi}<"']+/u, '')
+      .replace(/[\p{Pe}\p{Pf}>"',.。]+$/u, '');
     const scheme = /^https?:\/\//i.exec(value);
     const authority = value.slice(scheme?.[0].length ?? 0).split(/[/?#]/)[0];
     const host = authority.replace(/:\d+$/, '').toLowerCase();

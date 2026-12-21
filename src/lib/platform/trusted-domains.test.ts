@@ -56,6 +56,11 @@ test('trusting a domain twice keeps one entry', () => {
 test.each([
   ['https://paypal.com/login', 'https://evil.example/', 'paypal.com'],
   ['see https://example.com now', 'https://other.example/', 'example.com'],
+  ['访问：https://example.com/帮助', 'https://other.example/', 'example.com'],
+  ['「example.com」', 'https://other.example/', 'example.com'],
+  ['请打开【example.com】', 'https://other.example/', 'example.com'],
+  ['“example.com”。', 'https://other.example/', 'example.com'],
+  ['"example.com"', 'https://other.example/', 'example.com'],
   ['example.com', 'https://www.example.com/', 'example.com'],
   ['https://pay\u200bpal.com', 'https://other.example/', 'paypal.com'],
   ['xn--bcher-kva.example', 'https://other.example/', 'xn--bcher-kva.example'],
@@ -68,6 +73,8 @@ test.each([
 
 test.each([
   ['https://example.com/a', 'https://example.com/b'],
+  ['访问：https://example.com:443/帮助', 'https://example.com/'],
+  ['https://example.com/doc(another.example)', 'https://example.com/'],
   ['README.md', 'https://github.com/x/y'],
   ['click here', 'https://example.com/'],
 ])('accepts %s pointing at %s', (text, href) => {
