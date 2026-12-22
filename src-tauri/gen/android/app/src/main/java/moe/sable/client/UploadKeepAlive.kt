@@ -1,18 +1,18 @@
 package moe.sable.client
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
@@ -47,6 +47,8 @@ object UploadKeepAlive {
   private val throttle = UpdateThrottle()
   private var context: Context? = null
   private var running = false
+  private var foreground = false
+  private var stopping = false
   private var percent = 0
 
   @Synchronized
@@ -60,12 +62,11 @@ object UploadKeepAlive {
     if (total <= 0) {
       throttle.reset()
       percent = 0
-      if (running) {
-        running = false
-        context.stopService(Intent(context, UploadKeepAliveService::class.java))
-      }
+      stopping = running && !foreground
+      if (foreground) context.stopService(Intent(context, UploadKeepAliveService::class.java))
       return
     }
+    stopping = false
     val next = uploadPercent(loaded, total)
     if (!throttle.admit(next)) return
     percent = next
@@ -85,29 +86,29 @@ object UploadKeepAlive {
 
   @Synchronized
   internal fun started(service: Service) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      service.getSystemService(NotificationManager::class.java).createNotificationChannel(
-        NotificationChannel(
-          CHANNEL_ID,
-          service.getString(R.string.uploads_channel_name),
-          NotificationManager.IMPORTANCE_LOW,
-        )
-      )
-    }
     ServiceCompat.startForeground(
       service,
       NOTIFICATION_ID,
       notification(service),
       ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
     )
+    foreground = true
+    if (stopping) service.stopSelf()
   }
 
   @Synchronized
   internal fun stopped() {
     running = false
+    foreground = false
+    stopping = false
   }
 
   private fun notification(context: Context): Notification {
+    NotificationManagerCompat.from(context).createNotificationChannel(
+      NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+        .setName(context.getString(R.string.uploads_channel_name))
+        .build()
+    )
     val open = PendingIntent.getActivity(
       context,
       0,
@@ -131,7 +132,6 @@ object UploadKeepAlive {
 class UploadKeepAliveService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
-  // A stop that lands before onStartCommand still needs the startForeground call.
   override fun onCreate() {
     super.onCreate()
     UploadKeepAlive.started(this)
@@ -140,8 +140,10 @@ class UploadKeepAliveService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
 
   // Android 15 caps dataSync services and kills one that outlasts the timeout.
-  override fun onTimeout(startId: Int, fgsType: Int) {
+  override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+
+  override fun onDestroy() {
     UploadKeepAlive.stopped()
-    stopSelf()
+    super.onDestroy()
   }
 }
