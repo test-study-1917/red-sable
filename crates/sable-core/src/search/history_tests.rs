@@ -467,3 +467,37 @@ async fn local_history_walks_equal_timestamps_across_joined_rooms_without_backfi
         .unwrap();
     assert!(page.items.is_empty() && page.cursor.is_none());
 }
+
+#[tokio::test]
+async fn history_documents_seek_without_skipping_timestamp_ties_or_widening_the_span() {
+    use super::HistoryCacheCursor;
+    use crate::search::tests::document;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_account(dir.path().to_str().unwrap()).await;
+    let room = room_id!("!seek:example.org");
+    let mut tx = store.room(room).await.unwrap();
+    for (id, ts) in [("new", 44), ("c", 42), ("b", 42), ("a", 42), ("old", 41)] {
+        tx.upsert(&document(id, "body", "@a:example.org", ts, None, vec![]))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    for (timestamp, before) in [(42, 50), (43, 42)] {
+        let cursor = HistoryCacheCursor {
+            timestamp,
+            event_id: event_id!("$c").to_owned(),
+        };
+        let docs = store
+            .history_documents(room, Span { after: 42, before }, Some(&cursor))
+            .await
+            .unwrap();
+        let ids: Vec<_> = docs.iter().map(|doc| doc.event_id.as_str()).collect();
+        if timestamp == 42 {
+            assert_eq!(ids, ["$b", "$a"]);
+        } else {
+            assert_eq!(ids, ["$c", "$b", "$a"]);
+        }
+    }
+}

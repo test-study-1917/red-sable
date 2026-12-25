@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { LocalHistoryCursor, Rpc } from '#src/generated/protocol';
+  import { historyYield } from './history-paging.js';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
     dateTime,
@@ -80,6 +81,16 @@
   async function read(query: Query, cursor: LocalHistoryCursor | null, serial: number) {
     const page = await readPage({ ...query.params, cursor });
     if (serial !== generation) return null;
+    // historyLocal walks raw rows in descending (ts, id) order, even on empty pages.
+    const nextCursor = page.cursor;
+    if (
+      cursor &&
+      nextCursor &&
+      (nextCursor.timestamp > cursor.timestamp ||
+        (nextCursor.timestamp === cursor.timestamp && nextCursor.id >= cursor.id))
+    ) {
+      throw new Error('Local history pagination did not advance');
+    }
     sessionOnly = page.session_only;
     return {
       cursor: page.cursor,
@@ -105,6 +116,7 @@
     busy = 'query';
     status = '正在查找本机记录…';
     let cursor = starts.at(-1) ?? null;
+    let slice = performance.now();
     try {
       for (;;) {
         if (serial !== generation) return;
@@ -128,8 +140,10 @@
           results?.scrollTo(0, 0);
           return;
         }
-        // Yield between cache pages so a long search remains interruptible.
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (performance.now() - slice >= 8) {
+          await historyYield();
+          slice = performance.now();
+        }
       }
     } catch (error) {
       if (serial === generation) {
@@ -179,6 +193,7 @@
     busy = 'export';
     status = '正在读取符合条件的本机记录…';
     let cursor: LocalHistoryCursor | null = null;
+    let slice = performance.now();
     try {
       do {
         if (serial !== generation) return;
@@ -186,8 +201,11 @@
         if (!page) return;
         output.addNewestFirstPage(page.entries);
         cursor = page.cursor;
-        status = `正在导出 · 已整理 ${output.count} 条`;
-        if (cursor) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (cursor && performance.now() - slice >= 8) {
+          status = `正在导出 · 已整理 ${output.count} 条`;
+          await historyYield();
+          slice = performance.now();
+        }
       } while (cursor);
       if (serial !== generation) return;
       if (output.count) {

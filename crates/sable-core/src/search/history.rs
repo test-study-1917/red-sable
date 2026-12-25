@@ -284,8 +284,11 @@ impl Store {
         let limit = usize::from(HISTORY_BATCH) + 1;
         let rows = match after {
             Some(cursor) => {
+                // Seek doc_by_age to this page, not the top of the original range.
+                // Keep the timestamp inclusive; the tuple breaks ties within a millisecond.
                 self.rows(statement!(
-                    "SELECT json FROM doc WHERE room_id = ?1 AND state = 0 AND ts BETWEEN ?2 AND ?3
+                    "SELECT json FROM doc WHERE room_id = ?1 AND state = 0
+                 AND ts BETWEEN ?2 AND min(?3, ?4)
                  AND (ts, event_id) < (?4, ?5) ORDER BY ts DESC, event_id DESC LIMIT ?6",
                     room_id.as_str(),
                     span.after,

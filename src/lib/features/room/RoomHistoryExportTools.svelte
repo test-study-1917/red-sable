@@ -19,9 +19,11 @@
     type RoomHistoryExportContext,
   } from './room-history-export-context.js';
   import type { Rpc } from '#src/generated/protocol';
+  import { HistoryPacer, historyRates, historyYield, type HistoryRate } from './history-paging.js';
   import LocalHistoryResults from './LocalHistoryResults.svelte';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
+    historyFileParts,
     createHistoryText,
     createHistoryMarkdown,
     createHistoryHtml,
@@ -78,6 +80,18 @@
   let hasUndecryptableEvents = $state(false);
   let feedback = $state('');
   let requestId = 0;
+  let rate = $state<HistoryRate>(0);
+  let exporting = $state(false);
+  let reading: AbortController | undefined;
+  const pacer = new HistoryPacer();
+
+  function invalidate(): number {
+    reading?.abort();
+    reading = undefined;
+    exporting = false;
+    return ++requestId;
+  }
+
   let queryUsesCache = false;
   let flushQuery: (() => void) | undefined;
   let visibleCount = $state(100);
@@ -198,11 +212,14 @@
   let records = $derived(result === 'loaded' ? loadedRecords : queryRecords);
   let matching = $derived(filterHistory(records, filters));
   let visibleMessages = $derived(matching.slice(Math.max(0, matching.length - visibleCount)));
-  let people = $derived(
-    [...new Map(records.map((item) => [item.senderId, item.senderName] as const)).entries()].sort(
-      (a, b) => a[1].localeCompare(b[1], 'zh-CN')
-    )
-  );
+  let people = $derived(historySenders(records));
+  function historySenders(items: readonly ExportedMessage[]) {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporary map, only the sorted array escapes
+    const names = new Map<string, string>();
+    for (const item of items) names.set(item.senderId, item.senderName);
+    return [...names].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
+  }
+
   const senderOptions = $derived([
     { value: '', label: '全部成员' },
     ...(filters.senderId && !people.some(([id]) => id === filters.senderId)
@@ -228,32 +245,35 @@
         ? '仅导出已读取结果'
         : `导出 ${matching.length} 条`
   );
-  let canExport = $derived(result !== 'reading' && !cachedQueryReading && matching.length > 0);
+  let canExport = $derived(
+    !exporting && !clearing && result !== 'reading' && !cachedQueryReading && matching.length > 0
+  );
 
   $effect(() => {
-    if (!source || allRooms) return;
+    if (!historyOpen || !source || allRooms || result !== 'loaded') return;
     loadedRecords = loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
   });
 
   onDestroy(() => {
-    requestId += 1;
+    invalidate();
   });
 
   async function openHistory(): Promise<void> {
     if (!dialog || dialog.open) return;
     referenceDay = startOfDay(Date.now());
     filtersExpanded = false;
-    const serial = ++requestId;
+    const serial = invalidate();
+    if (result === 'loaded') {
+      loadedCursor = null;
+      loadedCache = new HistoryExportCache();
+      loadedPreviews.clear();
+    }
     dialog.showModal();
     historyOpen = true;
     await tick();
     if (messageArea) messageArea.scrollTop = messageArea.scrollHeight;
     if (!source || allRooms || result === 'pending' || serial !== requestId) return;
     if (result === 'loaded') {
-      loadedCursor = null;
-      loadedCache = new HistoryExportCache();
-      loadedPreviews.clear();
-      loadedRecords = loadedCache.collect(currentHistoryItems(), nameMap(source.members()));
       await loadCachedWindow(serial);
       await tick();
       if (serial === requestId && messageArea) messageArea.scrollTop = messageArea.scrollHeight;
@@ -262,7 +282,7 @@
     if (!queryUsesCache) return;
     cachedQueryReading = true;
     const cache = new HistoryExportCache();
-    let refreshedRecords: readonly ExportedMessage[] = [];
+    const names = nameMap(source.members());
     const previews = new SvelteMap<string, TimelineItemView>();
     let hasUnreadable = false;
     try {
@@ -271,13 +291,13 @@
         filters.before ? parseHistoryBoundary(filters.before, true) : null,
         serial,
         (items, unreadable) => {
-          refreshedRecords = cache.collect(items, nameMap(source.members()));
+          cache.stage(items, names);
           collectPreviews(previews, items);
           hasUnreadable = unreadable;
         }
       );
       if (!refreshed || serial !== requestId) return;
-      queryRecords = refreshedRecords;
+      queryRecords = cache.publish();
       queryPreviews.clear();
       for (const [id, preview] of previews) queryPreviews.set(id, preview);
       hasUndecryptableEvents = hasUnreadable;
@@ -288,7 +308,7 @@
 
   async function changeRoom(roomId: string): Promise<void> {
     if (!scope || !source || source.roomId() === roomId) return;
-    const serial = ++requestId;
+    const serial = invalidate();
     flushQuery = undefined;
     closeFilterOptions();
     filtersExpanded = false;
@@ -355,14 +375,15 @@
     after: number | null,
     before: number | null,
     serial: number,
-    append: (items: readonly TimelineItemView[], unreadable: boolean) => void
+    append: (items: readonly TimelineItemView[], unreadable: boolean, publish: boolean) => void
   ): Promise<boolean> {
     if (!source) return false;
     let cursor: HistoryCacheCursor | null = null;
     let unreadable = false;
-    let step = 1;
-    let pages = 0;
-    let pending: TimelineItemView[] = [];
+    let slice = performance.now();
+    let lastUpdate = -Infinity;
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local cursor guard
+    const seen = new Set<string>();
     do {
       const response: Awaited<ReturnType<Rpc['timeline']['historyCache']>> | null = await source
         .readCache({ room_id: source.roomId(), after, before, cursor })
@@ -374,14 +395,20 @@
       if (!response || serial !== requestId) return false;
       sessionOnlyCache = response.session_only === true;
       unreadable ||= response.has_undecryptable_events;
-      pending.push(...response.items);
       cursor = response.cursor;
-      pages += 1;
-      if (!cursor || pages === step) {
-        append(pending, unreadable);
-        pending = [];
-        pages = 0;
-        step *= 2;
+      const now = performance.now();
+      const publish = !cursor || now - lastUpdate >= 200;
+      append(response.items, unreadable, publish);
+      if (publish) lastUpdate = now;
+      if (cursor) {
+        const token = JSON.stringify([cursor.timestamp, cursor.event_id]);
+        if (seen.has(token)) return false;
+        seen.add(token);
+        if (performance.now() - slice >= 10) {
+          await historyYield();
+          if (serial !== requestId) return false;
+          slice = performance.now();
+        }
       }
     } while (cursor);
     return true;
@@ -389,7 +416,7 @@
 
   async function clearHistory(): Promise<void> {
     if (!source || clearing) return;
-    requestId += 1;
+    invalidate();
     clearing = true;
     confirmClear = false;
     loadedCacheReading = false;
@@ -419,13 +446,14 @@
     if (result !== 'reading') return;
     flushQuery?.();
     flushQuery = undefined;
-    requestId += 1;
+    invalidate();
     result = 'partial';
+    feedback = '';
   }
 
   function closeHistory(): void {
     stopReading();
-    requestId += 1;
+    invalidate();
     confirmClear = false;
     loadedCacheReading = false;
     cachedQueryReading = false;
@@ -524,7 +552,7 @@
     if (filters.after === after && filters.before === before) return;
     filters.after = after;
     filters.before = before;
-    requestId += 1;
+    invalidate();
     flushQuery = undefined;
     queryRecords = [];
     queryPreviews.clear();
@@ -561,14 +589,16 @@
     }
     const lower = after === null ? null : Math.max(0, after);
     const upper = before === null ? null : Math.max(0, before);
-    const serial = ++requestId;
+    const serial = invalidate();
     const roomId = source.roomId();
     const cache = new HistoryExportCache();
     const names = nameMap(source.members());
-    const pending: (TimelineItemView | { event_id: string; content: { kind: 'redacted' } })[] = [];
-    flushQuery = undefined;
-    let batchSize = 1;
-    let pages = 0;
+    const controller = new AbortController();
+    reading = controller;
+    const speed = rate;
+    flushQuery = () => {
+      queryRecords = cache.publish();
+    };
     let cursor: HistoryPageCursor | null = null;
     queryRecords = [];
     queryPreviews.clear();
@@ -582,42 +612,60 @@
     formatMenuOpen = false;
 
     try {
-      const useCache = await readCachedPages(lower, upper, serial, (items, unreadable) => {
-        queryRecords = cache.collect(items, names);
+      const useCache = await readCachedPages(lower, upper, serial, (items, unreadable, publish) => {
+        cache.stage(items, names);
+        if (publish) queryRecords = cache.publish();
         collectPreviews(queryPreviews, items);
         hasUndecryptableEvents = unreadable;
       });
       if (serial !== requestId) return;
       queryUsesCache = useCache;
       const results = useCache ? cache : new HistoryExportCache();
-      flushQuery = () => {
-        if (!pending.length) return;
-        queryRecords = results.collect(pending, names);
-        pending.length = 0;
-      };
+      flushQuery?.();
+      let lastUpdate = -Infinity;
+      let slice = performance.now();
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- cursor tracking is local to this request
       const seen = new Set<string>();
       for (;;) {
         if (serial !== requestId) return;
-        const response = await source.readPage({
+        const params: Parameters<Rpc['timeline']['historyPage']>[0] = {
           room_id: roomId,
           after: lower,
           before: upper,
           cursor,
           use_cache: useCache,
-        });
-        if (serial !== requestId) return;
-        if (!useCache && cursor === null) {
-          queryRecords = [];
-          queryPreviews.clear();
-          hasUndecryptableEvents = false;
+        };
+        const response = await pacer.read(
+          speed,
+          controller.signal,
+          () => source.readPage(params),
+          (ms) => {
+            if (serial !== requestId) return;
+            feedback = `服务器限速，等待 ${Math.ceil(ms / 1000)} 秒后重试…`;
+          }
+        );
+        if (!response || serial !== requestId) return;
+        feedback = '';
+        if (cursor === null) {
+          if (!useCache) {
+            queryRecords = [];
+            queryPreviews.clear();
+            hasUndecryptableEvents = false;
+          }
+          flushQuery = () => {
+            queryRecords = results.publish();
+          };
         }
         hasUndecryptableEvents =
           response.remaining_undecryptable_events ??
           (hasUndecryptableEvents || response.has_undecryptable_events);
         const removed = response.removed ?? [];
-        pending.push(...response.items);
-        for (const event_id of removed) pending.push({ event_id, content: { kind: 'redacted' } });
+        results.stage(response.items, names);
+        if (removed.length)
+          results.stage(
+            removed.map((event_id) => ({ event_id, content: { kind: 'redacted' } })),
+            names
+          );
         collectPreviews(queryPreviews, response.items, removed);
         if (!response.cursor) {
           result = 'complete';
@@ -627,27 +675,31 @@
         if (seen.has(token)) break;
         seen.add(token);
         cursor = response.cursor;
-        pages += 1;
-        if (pages === batchSize) {
+        if (performance.now() - lastUpdate >= 500 || removed.length) {
+          lastUpdate = performance.now();
           flushQuery?.();
-          pages = 0;
-          batchSize *= 2;
+        }
+        if (performance.now() - slice >= 10) {
+          await historyYield();
+          slice = performance.now();
         }
       }
       result = 'partial';
     } catch (error) {
       if (serial !== requestId) return;
       console.warn('[sable history] Could not read history', error);
+      feedback = '未能读完历史，请稍后重新查询。';
       result = 'partial';
     } finally {
       if (serial === requestId) {
         flushQuery?.();
         flushQuery = undefined;
+        reading = undefined;
       }
     }
   }
 
-  function exportHistory(format: HistoryExportFormat): void {
+  async function exportHistory(format: HistoryExportFormat): Promise<void> {
     formatMenuOpen = false;
     if (!source || !canExport) return;
     const items = matching;
@@ -668,14 +720,36 @@
       .filter(Boolean)
       .join('；');
     const roomName = source.roomName();
-    const data =
-      format === 'txt'
-        ? createHistoryText(roomName, source.roomId(), items, scope)
-        : format === 'md'
-          ? createHistoryMarkdown(roomName, source.roomId(), items, scope)
-          : createHistoryHtml(roomName, source.roomId(), items, scope);
-    saveHistoryFile(roomName, format, data);
-    feedback = `已导出 ${items.length} 条 ${format.toUpperCase()}${partial ? '（部分历史）' : ''}`;
+    const serial = requestId;
+    const room = source.roomId();
+    const current = () => serial === requestId && source.roomId() === room && items === matching;
+    try {
+      let data: string | BlobPart[] | null;
+      if (items.length <= 1024) {
+        const encode =
+          format === 'txt'
+            ? createHistoryText
+            : format === 'md'
+              ? createHistoryMarkdown
+              : createHistoryHtml;
+        data = encode(roomName, room, items, scope);
+      } else {
+        exporting = true;
+        feedback = '正在生成文件…';
+        data = await historyFileParts(format, roomName, room, items, scope, current);
+      }
+      if (serial !== requestId) return;
+      if (!data || !current()) {
+        feedback = '结果已改变，已取消导出。';
+        return;
+      }
+      saveHistoryFile(roomName, format, data);
+      feedback = `已导出 ${items.length} 条 ${format.toUpperCase()}${partial ? '（部分历史）' : ''}`;
+    } catch {
+      if (serial === requestId) feedback = '文件生成失败，请缩小时间范围重试。';
+    } finally {
+      if (serial === requestId) exporting = false;
+    }
   }
 </script>
 
@@ -836,6 +910,19 @@
                         {/each}
                       </select>
                     {/if}
+                  </label>
+                  <label>
+                    补读速率
+                    <select
+                      bind:value={rate}
+                      disabled={result === 'reading'}
+                      aria-label="服务器补读速率"
+                      title="仅限制服务器补读请求，每页最多请求 100 个事件。本地缓存不受影响。"
+                    >
+                      {#each historyRates as speed (speed)}
+                        <option value={speed}>{speed ? `${speed} 页/秒` : '自动（串行）'}</option>
+                      {/each}
+                    </select>
                   </label>
                 </div>
               {/if}
@@ -1012,9 +1099,14 @@
               >
               {#if formatMenuOpen && canExport}
                 <div class="format-menu" role="group" aria-label="导出格式">
-                  <button type="button" onclick={() => exportHistory('txt')}>TXT (.txt)</button>
-                  <button type="button" onclick={() => exportHistory('md')}>Markdown (.md)</button>
-                  <button type="button" onclick={() => exportHistory('html')}>HTML (.html)</button>
+                  <button type="button" onclick={() => void exportHistory('txt')}>TXT (.txt)</button
+                  >
+                  <button type="button" onclick={() => void exportHistory('md')}
+                    >Markdown (.md)</button
+                  >
+                  <button type="button" onclick={() => void exportHistory('html')}
+                    >HTML (.html)</button
+                  >
                 </div>
               {/if}
             </div>
@@ -1255,7 +1347,7 @@
     align-items: end;
     display: grid;
     gap: var(--space-200);
-    grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
   }
 
   .search-filters label {
@@ -1460,7 +1552,8 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .search-filters > :first-child {
+    .search-filters > :first-child,
+    .search-filters > :last-child {
       grid-column: 1 / -1;
     }
 
