@@ -1,3 +1,5 @@
+import { historyYield } from './history-paging.js';
+
 /**
  * Client-side, plaintext-only Matrix room history exporter.
  * It deliberately never uploads events or downloads media attachments.
@@ -64,6 +66,18 @@ function categoryOf(content: Record<string, unknown>): ExportedMessage['category
     if (content.items.some((item) => record(item).kind === 'video')) return 'video';
     return 'file';
   }
+  if (
+    content.kind === 'message' &&
+    content.msgtype === 'text' &&
+    !content.message &&
+    !content.media &&
+    !content.content &&
+    !content.mimetype &&
+    !content.info &&
+    !content.type &&
+    !content.message_type
+  )
+    return 'message';
   const embedded = record(content.message);
   const media = record(content.media);
   const nested = record(embedded.content);
@@ -216,6 +230,12 @@ export function mergeHistory(
   existing: readonly ExportedMessage[],
   incoming: readonly ExportedMessage[]
 ): ExportedMessage[] {
+  if (!existing.length) return incoming.slice();
+  if (!incoming.length) return existing.slice();
+  if (historyCompare(incoming[incoming.length - 1], existing[0]) < 0)
+    return incoming.concat(existing);
+  if (historyCompare(existing[existing.length - 1], incoming[0]) <= 0)
+    return existing.concat(incoming);
   const merged: ExportedMessage[] = [];
   let i = 0;
   let j = 0;
@@ -235,8 +255,17 @@ export class HistoryExportCache {
     snapshot: readonly unknown[],
     names: ReadonlyMap<string, string>
   ): readonly ExportedMessage[] {
-    const changed = new Set<string>();
-    let replacesRecords = false;
+    this.stage(snapshot, names);
+    return this.publish();
+  }
+
+  readonly #changed = new Set<string>();
+  #replacesRecords = false;
+
+  // Normalize a page immediately and release the raw timeline objects. Merge only
+  // when we need a new immutable snapshot for the UI (or a partial export).
+  stage(snapshot: readonly unknown[], names: ReadonlyMap<string, string>): void {
+    const changed = this.#changed;
     for (const value of snapshot) {
       const item = historyChange(value, names);
       if (!item) continue;
@@ -246,7 +275,7 @@ export class HistoryExportCache {
         this.#items.set(item.eventId, null);
         if (previous) {
           changed.add(item.eventId);
-          replacesRecords = true;
+          this.#replacesRecords = true;
         }
         continue;
       }
@@ -261,8 +290,12 @@ export class HistoryExportCache {
         continue;
       this.#items.set(item.eventId, item);
       changed.add(item.eventId);
-      if (previous) replacesRecords = true;
+      if (previous) this.#replacesRecords = true;
     }
+  }
+
+  publish(): readonly ExportedMessage[] {
+    const changed = this.#changed;
     if (changed.size === 0) return this.#records;
     const incoming: ExportedMessage[] = [];
     for (const eventId of changed) {
@@ -270,9 +303,13 @@ export class HistoryExportCache {
       if (item) incoming.push(item);
     }
     this.#records = mergeHistory(
-      replacesRecords ? this.#records.filter((item) => !changed.has(item.eventId)) : this.#records,
+      this.#replacesRecords
+        ? this.#records.filter((item) => !changed.has(item.eventId))
+        : this.#records,
       sortedHistory(incoming)
     );
+    changed.clear();
+    this.#replacesRecords = false;
     return this.#records;
   }
 }
@@ -306,28 +343,37 @@ export function parseHistoryBoundary(value: string, upper: boolean): number | nu
   return parsed.getTime();
 }
 
+// Records are replaced on edit. Weak keys let cleared histories be collected.
+const searchKeys = new WeakMap<ExportedMessage, string>();
+
+function searchKey(item: ExportedMessage): string {
+  let key = searchKeys.get(item);
+  if (key === undefined) {
+    key = `${item.senderName} ${item.senderId} ${item.body}`.toLocaleLowerCase();
+    searchKeys.set(item, key);
+  }
+  return key;
+}
+
 export function filterHistory(
   items: readonly ExportedMessage[],
   filters: HistoryFilter
 ): ExportedMessage[] {
+  const { senderId, category, after: from, before: to } = filters;
   const query = filters.query.trim().toLocaleLowerCase();
-  const after = filters.after ? parseHistoryBoundary(filters.after, false) : null;
-  const before = filters.before ? parseHistoryBoundary(filters.before, true) : null;
+  const after = from ? parseHistoryBoundary(from, false) : null;
+  const before = to ? parseHistoryBoundary(to, true) : null;
+  if (!senderId && !query && category === 'all' && after === null && before === null)
+    return items.slice();
   return items.filter((item) => {
-    if (filters.senderId && item.senderId !== filters.senderId) return false;
-    if (
-      query &&
-      !`${item.senderName} ${item.senderId} ${item.body}`.toLocaleLowerCase().includes(query)
-    ) {
-      return false;
-    }
+    if (senderId && item.senderId !== senderId) return false;
     if (after !== null && (item.timestamp === null || item.timestamp < after)) return false;
     if (before !== null && (item.timestamp === null || item.timestamp > before)) return false;
-    if (filters.category === 'file' && item.category !== 'file') return false;
-    if (filters.category === 'media' && item.category !== 'image' && item.category !== 'video')
+    if (category === 'file' && item.category !== 'file') return false;
+    if (category === 'media' && item.category !== 'image' && item.category !== 'video')
       return false;
-    if (filters.category === 'link' && !item.hasLink) return false;
-    return true;
+    if (category === 'link' && !item.hasLink) return false;
+    return !query || searchKey(item).includes(query);
   });
 }
 
@@ -398,6 +444,7 @@ export function saveHistoryText(roomName: string, text: string): void {
 export type HistoryExportFormat = 'txt' | 'md' | 'html';
 
 function escapeHtml(value: string): string {
+  if (!/[&<>"']/.test(value)) return value;
   return value.replace(
     /[&<>"']/g,
     (char) =>
@@ -412,7 +459,9 @@ function escapeHtml(value: string): string {
 }
 
 function markdownFence(body: string): string {
-  const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map((run) => run[0].length));
+  if (!body.includes('`')) return '```';
+  let longest = 0;
+  for (const run of body.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   return '`'.repeat(Math.max(3, longest + 1));
 }
 
@@ -544,6 +593,35 @@ export function createHistoryHtml(
     htmlEntries(roomId, entries) +
     '</body></html>'
   );
+}
+
+/** Match the synchronous serializers byte for byte, including separators at page boundaries. */
+export async function historyFileParts(
+  format: HistoryExportFormat,
+  roomName: string,
+  roomId: string,
+  entries: readonly ExportedMessage[],
+  scope: string,
+  current: () => boolean
+): Promise<BlobPart[] | null> {
+  const newline = format === 'txt' ? '\r\n' : '\n';
+  const header = format === 'html' ? htmlHeader : format === 'md' ? markdownHeader : textHeader;
+  const encode = format === 'html' ? htmlEntries : format === 'md' ? markdownEntries : textEntries;
+  const parts: BlobPart[] = [header(roomName, roomId, entries.length, scope)];
+  if (format !== 'html') parts.push(newline);
+  let start = performance.now();
+  const size = 512;
+  for (let offset = 0; offset < entries.length; offset += size) {
+    if (offset && performance.now() - start >= 8) {
+      await historyYield();
+      start = performance.now();
+    }
+    if (!current()) return null;
+    if (offset) parts.push(newline);
+    parts.push(new Blob([encode(roomId, entries.slice(offset, offset + size))]));
+  }
+  if (format === 'html') parts.push('</body></html>');
+  return parts;
 }
 
 /** Store encoded pages, not a second unbounded collection of message objects. */
