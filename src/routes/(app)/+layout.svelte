@@ -483,6 +483,7 @@
   let answeredCallRoom = $state<string | null>(null);
 
   $effect(() => {
+    if (callSession.lifecycle === 'reconnecting') return;
     if (callSession.lifecycle !== 'active') answeredCallRoom = null;
     else if (callSession.transport.participants.length > 0) answeredCallRoom = callSession.roomId;
   });

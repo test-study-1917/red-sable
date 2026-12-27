@@ -198,7 +198,7 @@ export type CallModeReason = "requested" | "sticky_only" | "legacy_peer" | "stic
 
 export type CallSessionId = number;
 
-export type CallSignalingStage = "membership" | "sync" | "provision";
+export type CallSignalingStage = "membership" | "membership_expired" | "sync" | "provision";
 
 export type CallSupportView = {
 	has_focus: boolean,
@@ -2908,6 +2908,7 @@ export type Rpc = {
 	livekit_service_url?: string | null,
 	mode?: CallMode | null,
 	intent?: CallIntent | null,
+	reconnect?: boolean,
 }) => Promise<{
 	session: CallSessionId,
 	url: string,

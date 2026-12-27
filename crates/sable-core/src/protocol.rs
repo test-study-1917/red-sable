@@ -992,6 +992,7 @@ pub enum CallIntent {
 #[serde(rename_all = "snake_case")]
 pub enum CallSignalingStage {
     Membership,
+    MembershipExpired,
     Sync,
     Provision,
 }

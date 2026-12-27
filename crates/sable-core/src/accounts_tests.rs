@@ -2364,7 +2364,8 @@ async fn encryption_lookup_failure_prevents_plaintext_operations() {
                 room_id,
                 Some("https://focus.example.org".to_owned()),
                 None,
-                None
+                None,
+                false
             )
             .await,
         Err(RpcError {
