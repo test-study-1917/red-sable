@@ -113,7 +113,11 @@
     );
   });
 
-  let busy = $derived(session.lifecycle === 'joining' || session.lifecycle === 'connecting');
+  let busy = $derived(
+    session.lifecycle === 'joining' ||
+      session.lifecycle === 'connecting' ||
+      session.lifecycle === 'reconnecting'
+  );
   let ready = $derived(session.mediaReady && session.lifecycle === 'active');
   let health = $derived(
     session.failure

@@ -51,6 +51,7 @@ use matrix_sdk::ruma::events::call::member::{CallMemberEventContent, CallMemberS
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{DeviceId, EventId, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId};
+use matrix_sdk::timeout::timeout;
 use matrix_sdk::{Client, Room};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -133,12 +134,15 @@ async fn stable_transports(client: &Client) -> Vec<String> {
 }
 
 const HANGUP_DELAY: Duration = Duration::from_secs(20);
-const HANGUP_POSTPONE_INTERVAL: Duration = Duration::from_secs(5);
+const HANGUP_POSTPONE_INTERVAL: Duration = Duration::from_secs(4);
+const HANGUP_RESTART_TIMEOUT: Duration = Duration::from_secs(2);
+const HANGUP_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+const HANGUP_RETRY_BUDGET: Duration = Duration::from_secs(12);
 
 pub(crate) struct DelayState {
     id: Option<String>,
     active: bool,
-    lost: bool,
+    loss: Option<DelayLoss>,
 }
 
 impl DelayState {
@@ -146,18 +150,23 @@ impl DelayState {
         Arc::new(tokio::sync::Mutex::new(Self {
             id,
             active: true,
-            lost: false,
+            loss: None,
         }))
     }
 }
-const HANGUP_RETRY_BACKOFF: Duration = Duration::from_secs(1);
-const HANGUP_RETRY_BUDGET: Duration = Duration::from_secs(12);
+
 const USE_KEY_DELAY: Duration = Duration::from_millis(keys::USE_KEY_DELAY_MS);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DelayLoss {
+    Expired,
+    Unavailable,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Postponed {
     Restarted,
-    Gone,
+    Gone(DelayLoss),
     Unreachable,
 }
 
@@ -1537,33 +1546,43 @@ impl SignedIn {
     }
 
     async fn postpone_hangup(client: &Client, delay_id: &str) -> Postponed {
-        let mut backoff = HANGUP_RETRY_BACKOFF;
-        let mut spent = Duration::ZERO;
+        let retry = async {
+            let mut backoff = HANGUP_RETRY_BACKOFF;
+            loop {
+                let restart =
+                    delayed_events::update(client, delay_id.to_owned(), UpdateAction::Restart);
+                let error = match timeout(restart, HANGUP_RESTART_TIMEOUT).await {
+                    Ok(Ok(())) => return Postponed::Restarted,
+                    Ok(Err(error)) => error,
+                    Err(_) => {
+                        // Like Element Call, retry a stalled restart immediately: the
+                        // homeserver's delayed leave is still counting down.
+                        tracing::debug!("call keepalive timed out, retrying immediately");
+                        continue;
+                    }
+                };
 
-        loop {
-            let Err(error) =
-                delayed_events::update(client, delay_id.to_owned(), UpdateAction::Restart).await
-            else {
-                return Postponed::Restarted;
-            };
-
-            if matches!(
-                error.client_api_error_kind(),
-                Some(ErrorKind::NotFound | ErrorKind::Forbidden)
-            ) {
+                let loss = match error.client_api_error_kind() {
+                    Some(ErrorKind::NotFound) => DelayLoss::Expired,
+                    Some(ErrorKind::Forbidden) => DelayLoss::Unavailable,
+                    _ => {
+                        tracing::debug!(?error, ?backoff, "could not postpone the call hangup");
+                        matrix_sdk::sleep::sleep(backoff).await;
+                        backoff *= 2;
+                        continue;
+                    }
+                };
                 tracing::warn!(?error, "the delayed hangup is gone");
-                return Postponed::Gone;
+                return Postponed::Gone(loss);
             }
+        };
 
-            if spent.saturating_add(backoff) >= HANGUP_RETRY_BUDGET {
-                tracing::warn!(?error, "could not postpone the call hangup in time");
-                return Postponed::Unreachable;
-            }
-
-            matrix_sdk::sleep::sleep(backoff).await;
-            spent = spent.saturating_add(backoff);
-            backoff = backoff.saturating_mul(2);
-        }
+        timeout(retry, HANGUP_RETRY_BUDGET)
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!("could not postpone the call hangup in time");
+                Postponed::Unreachable
+            })
     }
 
     fn spawn_postpone_loop(client: Client, delay_id: String) -> crate::Task {
@@ -1585,8 +1604,8 @@ impl SignedIn {
         wake: Arc<tokio::sync::Notify>,
     ) -> crate::Task {
         spawn(async move {
+            matrix_sdk::sleep::sleep(HANGUP_POSTPONE_INTERVAL).await;
             loop {
-                matrix_sdk::sleep::sleep(HANGUP_POSTPONE_INTERVAL).await;
                 let id = {
                     let delay = delay.lock().await;
                     if !delay.active {
@@ -1594,15 +1613,22 @@ impl SignedIn {
                     }
                     delay.id.clone()
                 };
-                let Some(id) = id else { continue };
-                if Self::postpone_hangup(&client, &id).await == Postponed::Gone {
-                    let mut delay = delay.lock().await;
-                    if delay.id.as_deref() == Some(id.as_str()) {
-                        delay.id = None;
-                        delay.lost = true;
-                        wake.notify_one();
+                if let Some(id) = id {
+                    match Self::postpone_hangup(&client, &id).await {
+                        Postponed::Restarted => {}
+                        // After 4s + 12s, waiting another interval would reach the 20s leave.
+                        Postponed::Unreachable => continue,
+                        Postponed::Gone(loss) => {
+                            let mut delay = delay.lock().await;
+                            if delay.id.as_deref() == Some(id.as_str()) {
+                                delay.id = None;
+                                delay.loss = Some(loss);
+                                wake.notify_one();
+                            }
+                        }
                     }
                 }
+                matrix_sdk::sleep::sleep(HANGUP_POSTPONE_INTERVAL).await;
             }
         })
         .abort_on_drop()
@@ -1614,8 +1640,9 @@ impl SignedIn {
         livekit_service_url: Option<String>,
         mode: Option<CallMode>,
         intent: Option<crate::protocol::CallIntent>,
+        reconnect: bool,
     ) -> Result<JoinOk, RpcError> {
-        runtime::join(self, room_id, livekit_service_url, mode, intent).await
+        runtime::join(self, room_id, livekit_service_url, mode, intent, reconnect).await
     }
 
     pub(crate) fn watch_incoming_calls(&self, generation: u64) -> IncomingCalls {

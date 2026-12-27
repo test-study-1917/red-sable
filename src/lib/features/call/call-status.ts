@@ -5,6 +5,7 @@ const lifecycleKeys: Record<CallLifecycle, string> = {
   idle: 'call.title',
   joining: 'call.joining',
   connecting: 'call.connecting',
+  reconnecting: 'call.reconnecting',
   active: 'call.active',
   leaving: 'call.leaving',
   failed: 'call.failed',

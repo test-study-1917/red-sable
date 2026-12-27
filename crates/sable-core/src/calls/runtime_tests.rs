@@ -1413,6 +1413,43 @@ async fn delayed_leave_fixture() -> (MatrixMockServer, matrix_sdk::Room) {
 }
 
 #[tokio::test]
+async fn a_stalled_keepalive_is_retried_before_the_delayed_leave_fires() {
+    use std::time::Duration;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let (server, room) = delayed_leave_fixture().await;
+    let restart = || {
+        Mock::given(method("POST"))
+            .and(path(
+                "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/pending",
+            ))
+            .and(body_json(serde_json::json!({"action": "restart"})))
+    };
+    let success = ResponseTemplate::new(200).set_body_json(serde_json::json!({}));
+    restart()
+        .respond_with(success.clone().set_delay(Duration::from_secs(31)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(server.server())
+        .await;
+    restart()
+        .respond_with(success)
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        SignedIn::postpone_hangup(&room.client(), "pending"),
+    )
+    .await
+    .expect("a stalled restart must not block the next keepalive");
+    assert_eq!(result, super::super::Postponed::Restarted);
+}
+
+#[tokio::test]
 async fn a_delayed_leave_the_server_already_sent_is_reported_gone() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
@@ -1430,8 +1467,35 @@ async fn a_delayed_leave_the_server_already_sent_is_reported_gone() {
 
     assert_eq!(
         SignedIn::postpone_hangup(&room.client(), "fired").await,
-        super::super::Postponed::Gone
+        super::super::Postponed::Gone(super::DelayLoss::Expired)
     );
+}
+
+#[tokio::test]
+async fn a_forbidden_keepalive_does_not_request_an_automatic_rejoin() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let (server, room) = delayed_leave_fixture().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/denied",
+        ))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_json(
+                serde_json::json!({"errcode": "M_FORBIDDEN", "error": "Not allowed"}),
+            ),
+        )
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let delay = super::super::DelayState::shared(Some("denied".to_owned()));
+    assert_eq!(
+        super::protect_membership_renewal(&room.client(), &delay).await,
+        super::super::Postponed::Gone(super::DelayLoss::Unavailable)
+    );
+    assert_eq!(delay.lock().await.loss, Some(super::DelayLoss::Unavailable));
 }
 
 #[tokio::test]
@@ -1450,17 +1514,13 @@ async fn renewal_checks_that_the_delayed_leave_is_still_pending() {
         .expect(1)
         .mount(server.server())
         .await;
-    let delay = Mutex::new(super::super::DelayState {
-        id: Some("fired".to_owned()),
-        active: true,
-        lost: false,
-    });
+    let delay = super::super::DelayState::shared(Some("fired".to_owned()));
     assert_eq!(
         super::protect_membership_renewal(&room.client(), &delay).await,
-        super::super::Postponed::Gone
+        super::super::Postponed::Gone(super::DelayLoss::Expired)
     );
     let delay = delay.lock().await;
-    assert!(delay.lost);
+    assert_eq!(delay.loss, Some(super::DelayLoss::Expired));
     assert!(delay.id.is_none());
 }
 
@@ -1485,7 +1545,7 @@ async fn a_lost_delayed_leave_is_scheduled_again_once() {
     let delay = Mutex::new(super::super::DelayState {
         id: None,
         active: true,
-        lost: true,
+        loss: Some(super::DelayLoss::Expired),
     });
 
     super::restore_hangup(&room, &own, &delay).await;
@@ -1493,7 +1553,7 @@ async fn a_lost_delayed_leave_is_scheduled_again_once() {
 
     let delay = delay.lock().await;
     assert_eq!(delay.id.as_deref(), Some("new"));
-    assert!(!delay.lost);
+    assert!(delay.loss.is_none());
 }
 
 #[tokio::test]
@@ -1641,6 +1701,36 @@ async fn legacy_move_fixture(
 }
 
 #[tokio::test]
+async fn automatic_recovery_does_not_start_a_new_call_in_an_empty_room() {
+    let (server, sfu, room, _, _, _) = legacy_move_fixture(true).await;
+    let core = crate::test_support::session_for(&server, room.client()).await;
+    let result = core
+        .join_call(
+            room.room_id().to_owned(),
+            Some(sfu.uri()),
+            Some(CallMode::Legacy),
+            None,
+            true,
+        )
+        .await;
+    assert!(matches!(
+        result.unwrap_err().code,
+        crate::protocol::RpcCode::UnknownCall
+    ));
+    assert!(
+        !server
+            .server()
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| {
+                request.method.as_str() == "PUT" && request.url.path().contains("/rooms/")
+            })
+    );
+}
+
+#[tokio::test]
 async fn rejoining_a_call_resumes_sync_after_a_background_leave() {
     use matrix_sdk_ui::sync_service::State as SyncState;
     use std::time::Duration;
@@ -1679,6 +1769,7 @@ async fn rejoining_a_call_resumes_sync_after_a_background_leave() {
             Some(sfu.uri()),
             Some(CallMode::Legacy),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -1695,6 +1786,7 @@ async fn rejoining_a_call_resumes_sync_after_a_background_leave() {
             Some(sfu.uri()),
             Some(CallMode::Legacy),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -1777,6 +1869,7 @@ async fn join_on_an_sfu_url_only_homeserver(
             None,
             Some(CallMode::Compatibility),
             None,
+            false,
         )
         .await;
     (server, core, member_id, joined)
@@ -1862,6 +1955,7 @@ async fn a_prepared_join_publishes_only_after_the_old_membership_is_retracted() 
             Some(sfu.uri()),
             Some(CallMode::Legacy),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -1874,7 +1968,7 @@ async fn a_prepared_join_publishes_only_after_the_old_membership_is_retracted() 
     )
     .await
     .unwrap();
-    let mut publishing = std::pin::pin!(prepared.publish(&core));
+    let mut publishing = std::pin::pin!(prepared.publish(&core, false));
     assert!(futures_util::poll!(&mut publishing).is_pending());
 
     let state = core
@@ -1975,7 +2069,13 @@ async fn account_retirement_waits_for_a_membership_put_and_its_abort() {
     let worker = core.clone();
     let joining = tokio::spawn(async move {
         worker
-            .join_call(room_id, Some(sfu.uri()), Some(CallMode::Legacy), None)
+            .join_call(
+                room_id,
+                Some(sfu.uri()),
+                Some(CallMode::Legacy),
+                None,
+                false,
+            )
             .await
     });
     tokio::time::timeout(Duration::from_secs(5), started.notified())
@@ -2097,7 +2197,7 @@ async fn a_limited_sync_end_queued_during_the_announcement_prevents_a_join_grant
     let state = prepared.state.clone();
     let mut publishing = tokio::spawn({
         let core = core.clone();
-        async move { prepared.publish(&core).await }
+        async move { prepared.publish(&core, false).await }
     });
     tokio::select! {
         result = &mut publishing => panic!("join returned before the held announcement: {result:?}"),
@@ -2195,7 +2295,7 @@ async fn cancelling_a_join_during_handoff_retracts_before_the_next_join() {
     let url = sfu.uri();
     let joining = tokio::spawn(async move {
         worker
-            .join_call(room_id, Some(url), Some(CallMode::Legacy), None)
+            .join_call(room_id, Some(url), Some(CallMode::Legacy), None, false)
             .await
     });
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -2217,6 +2317,7 @@ async fn cancelling_a_join_during_handoff_retracts_before_the_next_join() {
             Some(sfu.uri()),
             Some(CallMode::Legacy),
             None,
+            false,
         ),
     )
     .await

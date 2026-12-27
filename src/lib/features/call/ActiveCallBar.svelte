@@ -24,7 +24,9 @@
       session.mediaReady &&
       session.transport.connection === 'connected'
   );
-  let reconnecting = $derived(session.transport.connection === 'reconnecting');
+  let reconnecting = $derived(
+    session.lifecycle === 'reconnecting' || session.transport.connection === 'reconnecting'
+  );
   let count = $derived(
     session.members.length > 0 ? session.members.length : session.transport.self ? 1 : 0
   );

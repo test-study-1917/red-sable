@@ -24,7 +24,7 @@ use super::discover::{Discovered, ModeInfo, discover};
 use super::keys::{self, KeyDistributor, Rolled};
 use super::membership::{self, CallMember, StickyMemberships};
 use super::termination::{LiveEnvelope, MembershipWait};
-use super::{HANGUP_DELAY, RoomMembership, USE_KEY_DELAY, sfu, sticky};
+use super::{DelayLoss, HANGUP_DELAY, RoomMembership, USE_KEY_DELAY, sfu, sticky};
 use crate::api::calls::JoinOk;
 use crate::protocol::{
     CallBackendView, CallIntent, CallMemberView, CallMode, CallSessionId, CoreEvent, RpcCode,
@@ -76,6 +76,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn has_peers(&self) -> bool {
+        self.members
+            .iter()
+            .any(|member| !member.is_own(&self.own.user_id, self.own.own_device_id()))
+    }
+
     pub(super) fn own_member(&self) -> CallMember {
         self.own.clone()
     }
@@ -639,7 +645,7 @@ async fn confirm_join(
     room: &Room,
     state: &Mutex<State>,
     provision: &sfu::Provisioned,
-    membership_event: &ruma::OwnedEventId,
+    announcement: Option<&ruma::OwnedEventId>,
 ) -> Option<(String, Vec<CallBackendView>)> {
     let own = state.lock().await.own.clone();
     let publisher_id = publisher_backend_id(&room.room_id().to_owned(), &own);
@@ -659,13 +665,11 @@ async fn confirm_join(
         let state = state.lock().await;
         (
             state.backends.values().cloned().collect(),
-            state
-                .members
-                .iter()
-                .any(|member| !member.is_own(&own.user_id, own.own_device_id())),
+            state.has_peers(),
         )
     };
     if !was_running && state.lock().await.termination.ended.is_none() {
+        let membership_event = announcement?;
         core.announce_call(room, membership_event, &own).await;
     }
     Some((publisher_id, backends))
@@ -746,10 +750,11 @@ pub(super) async fn join(
     configured: Option<String>,
     requested: Option<CallMode>,
     intent: Option<CallIntent>,
+    reconnect: bool,
 ) -> Result<JoinOk, RpcError> {
     prepare_join(core, room_id, configured, requested, intent)
         .await?
-        .publish(core)
+        .publish(core, reconnect)
         .await
 }
 
@@ -787,7 +792,7 @@ async fn prepare_join(
 }
 
 impl PreparedJoin {
-    async fn publish(self, core: &SignedIn) -> Result<JoinOk, RpcError> {
+    async fn publish(self, core: &SignedIn, reconnect: bool) -> Result<JoinOk, RpcError> {
         let generation = self.generation;
         let room_id = self.room.room_id().to_owned();
         // Discovery may complete while an older membership is still active.
@@ -807,7 +812,9 @@ impl PreparedJoin {
         let worker = core.clone();
         let slot = signal.task.clone();
         *slot.lock() = Some(spawn(async move {
-            let result = self.publish_registered(&worker, membership, &reply).await;
+            let result = self
+                .publish_registered(&worker, membership, &reply, reconnect)
+                .await;
             signal.done.send_replace(true);
             match result {
                 Ok(joined) => {
@@ -846,6 +853,7 @@ impl PreparedJoin {
         core: &SignedIn,
         membership: RoomMembership,
         reply: &oneshot::Sender<Result<JoinHandoff, RpcError>>,
+        reconnect: bool,
     ) -> Result<JoinOk, RpcError> {
         let Self {
             generation,
@@ -864,6 +872,14 @@ impl PreparedJoin {
         }
         {
             let mut state = state.lock().await;
+            // Recovery may only join an ongoing call, never reopen a closed slot.
+            if reconnect
+                && (room.state() != matrix_sdk::RoomState::Joined
+                    || (state.own.mode == CallMode::Matrix2 && state.slot_closed)
+                    || !state.has_peers())
+            {
+                return Err(RpcCode::UnknownCall.into());
+            }
             let now = crate::now_ms();
             state.own.created_ts = now;
             state.own.joined_ts = now;
@@ -901,7 +917,7 @@ impl PreparedJoin {
             &room,
             &state,
             &provision,
-            &membership_event,
+            (!reconnect).then_some(&membership_event),
         )
         .await
         else {
@@ -2338,11 +2354,11 @@ async fn refresh_encrypted_hangup(
         }
         delay.id = None;
     }
-    delay.lost = true;
+    delay.loss = Some(DelayLoss::Unavailable);
     match send_delayed_leave(&room, support, &own).await {
         Ok(id) => {
             delay.id = Some(id);
-            delay.lost = false;
+            delay.loss = None;
         }
         Err(error) => tracing::warn!(?error, "could not refresh the delayed call leave"),
     }
@@ -2350,7 +2366,7 @@ async fn refresh_encrypted_hangup(
 
 async fn restore_hangup(room: &Room, own: &CallMember, delay: &Mutex<super::DelayState>) {
     let mut delay = delay.lock().await;
-    if !delay.active || !delay.lost {
+    if !delay.active || delay.loss.is_none() {
         return;
     }
     let id = if own.mode == CallMode::Matrix2 {
@@ -2366,7 +2382,7 @@ async fn restore_hangup(room: &Room, own: &CallMember, delay: &Mutex<super::Dela
     };
     if let Some(id) = id {
         delay.id = Some(id);
-        delay.lost = false;
+        delay.loss = None;
     }
 }
 
@@ -2376,19 +2392,19 @@ async fn protect_membership_renewal(
 ) -> super::Postponed {
     let mut delay = delay.lock().await;
     if !delay.active {
-        return super::Postponed::Gone;
+        return super::Postponed::Gone(DelayLoss::Unavailable);
     }
     let Some(id) = delay.id.as_deref() else {
-        return if delay.lost {
+        return if delay.loss.is_some() {
             super::Postponed::Unreachable
         } else {
             super::Postponed::Restarted
         };
     };
     let result = SignedIn::postpone_hangup(client, id).await;
-    if result == super::Postponed::Gone {
+    if let super::Postponed::Gone(loss) = result {
         delay.id = None;
-        delay.lost = true;
+        delay.loss = Some(loss);
     }
     result
 }
@@ -2479,13 +2495,14 @@ impl UpdateContext {
         }
     }
 
-    fn terminate_membership(&self) {
-        terminate(
-            &self.core,
-            self.generation,
-            self.session,
-            crate::protocol::CallSignalingStage::Membership,
-        );
+    fn terminate_membership(&self, loss: Option<DelayLoss>) {
+        use crate::protocol::CallSignalingStage;
+
+        let stage = match loss {
+            Some(DelayLoss::Expired) => CallSignalingStage::MembershipExpired,
+            _ => CallSignalingStage::Membership,
+        };
+        terminate(&self.core, self.generation, self.session, stage);
     }
 
     async fn renew_membership(
@@ -2511,8 +2528,8 @@ impl UpdateContext {
             *delay_roster = roster;
             (state.own.clone(), state.intent, changed)
         };
-        if absent && self.delay.lock().await.lost {
-            self.terminate_membership();
+        if absent && let Some(loss) = self.delay.lock().await.loss {
+            self.terminate_membership(Some(loss));
             return;
         }
         restore_hangup(&self.room, &own, &self.delay).await;
@@ -2524,8 +2541,8 @@ impl UpdateContext {
         };
         if absent || crate::now_ms().saturating_sub(*renewed) >= renew_interval {
             match protect_membership_renewal(&self.room.client(), &self.delay).await {
-                super::Postponed::Gone => {
-                    self.terminate_membership();
+                super::Postponed::Gone(loss) => {
+                    self.terminate_membership(Some(loss));
                     return;
                 }
                 super::Postponed::Unreachable => return,
@@ -2574,7 +2591,7 @@ impl UpdateContext {
                 return;
             }
             if self.encryption_changed().await {
-                self.terminate_membership();
+                self.terminate_membership(None);
                 return;
             }
             let refreshed = refresh(
@@ -2608,7 +2625,7 @@ impl UpdateContext {
                     return;
                 }
                 Refreshed::Ended => {
-                    self.terminate_membership();
+                    self.terminate_membership(None);
                     return;
                 }
             };

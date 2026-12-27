@@ -51,7 +51,14 @@ import { playReactionClip, playSound, releaseNotificationAudio } from '../notifi
 import { REACTION_ACTIVE_TIME_MS, reactionSound } from './call-reactions';
 import { CustomReactions } from './custom-reactions.svelte';
 
-export type CallLifecycle = 'idle' | 'joining' | 'connecting' | 'active' | 'leaving' | 'failed';
+export type CallLifecycle =
+  | 'idle'
+  | 'joining'
+  | 'connecting'
+  | 'reconnecting'
+  | 'active'
+  | 'leaving'
+  | 'failed';
 
 export type CallFailure =
   | 'busy'
@@ -84,6 +91,16 @@ export type CallTermination = {
 };
 
 const OWN_KEY_TIMEOUT_MS = 10_000;
+const AUTO_REJOIN_LIMIT = 3;
+const recoverableDisconnects = new Set([
+  'CONNECTION_TIMEOUT',
+  'SIGNAL_CLOSE',
+  'MEDIA_FAILURE',
+  'STATE_MISMATCH',
+  'SERVER_SHUTDOWN',
+  'MIGRATION',
+  'UNKNOWN', // LiveKit exhausted its own retries without a server leave reason.
+]);
 const DEVICE_ERROR_TIMEOUT_MS = 5_000;
 export const TALK_RELEASE_DELAY_MS = 150;
 
@@ -240,7 +257,8 @@ export class CallSession {
   #backendEnded = false;
   #ownKey: { resolve: () => void; reject: (error: Error) => void } | undefined;
   #telemetry: CallTelemetry | undefined;
-  #lastJoin: CallJoinRequest | undefined;
+  #lastJoin: (CallJoinRequest & { deafened: boolean }) | undefined;
+  #autoRejoins = 0;
   #talkSources = new SvelteSet<string>();
   #talkReleases = new SvelteMap<
     string,
@@ -408,6 +426,7 @@ export class CallSession {
   ): Promise<void> {
     this.pendingSwitch = null;
     if (this.active) await this.leave();
+    this.#autoRejoins = 0;
     await this.#start(roomId, media, serviceUrl);
   }
 
@@ -427,23 +446,27 @@ export class CallSession {
 
     this.#lease = lease;
     this.#accountRevision = this.#client.accountRevision;
-    this.#lastJoin = { roomId, media, serviceUrl };
+    const reconnect = this.#autoRejoins > 0;
+    this.#lastJoin = { roomId, media: { ...media }, serviceUrl, deafened: this.deafened };
     this.microphoneEnabled = media.microphone;
-    this.inputMode = preferences.callInputMode;
-    setPreference('callMicrophoneMuted', !media.microphone);
-    this.layout = { pinned: null, gridForced: false };
-    this.watchedScreenShareIds = [];
+    if (!reconnect) {
+      this.inputMode = preferences.callInputMode;
+      setPreference('callMicrophoneMuted', !media.microphone);
+      this.layout = { pinned: null, gridForced: false };
+      this.watchedScreenShareIds = [];
+    }
     this.#inputsListed = false;
     this.clearDeviceError();
     const attempt = ++this.#attemptGeneration;
     const telemetry = new CallTelemetry({
+      'call.auto_rejoin': this.#autoRejoins,
       'call.microphone_requested': media.microphone,
       'call.camera_requested': media.camera,
       'call.native_expected': hasNativeCalls(),
     });
     this.#telemetry = telemetry;
     this.roomId = roomId;
-    this.lifecycle = 'joining';
+    this.lifecycle = reconnect ? 'reconnecting' : 'joining';
     this.failure = null;
     this.mediaReady = false;
     this.endStatus = 'idle';
@@ -461,7 +484,8 @@ export class CallSession {
           roomId,
           serviceUrl,
           preferences.callMode === 'auto' ? null : preferences.callMode,
-          media.camera ? 'video' : 'audio'
+          media.camera ? 'video' : 'audio',
+          reconnect
         )
       );
       if (attempt !== this.#attemptGeneration) {
@@ -477,6 +501,7 @@ export class CallSession {
       if (grant.encrypt_media && !supported()) {
         telemetry.terminal('call.encryption.unsupported', new Error('e2ee-unsupported'));
         await this.#teardown();
+        if (attempt !== this.#attemptGeneration) return;
         this.#fail('e2ee-unsupported');
         telemetry.finish('failed');
         return;
@@ -576,17 +601,13 @@ export class CallSession {
           }
         }
         if (state.connection === 'disconnected' && this.lifecycle === 'active') {
-          telemetry.terminal(
+          void this.#connectionLost(
             'call.transport.disconnected',
-            new TransportDisconnectError(state.disconnectReason ?? 'UNKNOWN')
+            new TransportDisconnectError(state.disconnectReason ?? 'UNKNOWN'),
+            state.disconnectReason === undefined
+              ? state.errorCode === 'disconnected'
+              : recoverableDisconnects.has(state.disconnectReason)
           );
-          this.lifecycle = 'leaving';
-          void this.#teardown().then(() => {
-            if (this.lifecycle === 'leaving') {
-              this.#fail('setup-failed');
-              telemetry.finish('failed');
-            }
-          });
         }
       });
 
@@ -646,7 +667,11 @@ export class CallSession {
       }
       if (attempt !== this.#attemptGeneration) return;
 
-      this.lifecycle = 'connecting';
+      if (!reconnect) this.lifecycle = 'connecting';
+      if (this.deafened) {
+        await transport.setDeafened?.(true);
+        if (attempt !== this.#attemptGeneration) return;
+      }
       const encryptionKeys = this.#pendingKeys.splice(0, this.#pendingKeys.length);
       const connectBackends = this.#latestBackends?.backends ?? grant.backends;
       const connectPublisherId = this.#latestBackends?.publisherId ?? grant.publisher_id;
@@ -687,16 +712,18 @@ export class CallSession {
       if (this.#ownKeyPending) this.#markReady();
       this.mediaReady = true;
 
+      // LiveKit unpublishes the camera before reporting a terminal disconnect.
+      this.#lastJoin.media.camera = this.transport.cameraEnabled;
       this.lifecycle = 'active';
       if (this.transport.microphoneEnabled !== this.#canTransmit()) {
         await this.#setMicrophone(this.#canTransmit());
         if (attempt !== this.#attemptGeneration) return;
       }
-      this.connectedAt = Date.now();
+      this.connectedAt ??= Date.now();
       void transport.capabilities.audioInputs?.list().then((inputs) => {
         if (attempt === this.#attemptGeneration) this.#inputsListed = inputs.length > 0;
       }, ignoreError);
-      this.#cue('call_join');
+      if (!reconnect) this.#cue('call_join');
       telemetry.finish('connected');
     } catch (error) {
       if (attempt !== this.#attemptGeneration) return;
@@ -708,11 +735,61 @@ export class CallSession {
         await this.#finish('slot-closed');
         return;
       }
+      if (reconnect) {
+        const code = commandErrorCode(error);
+        if (code === 'unknown_call') {
+          await this.#finish();
+          return;
+        }
+        const reason = error instanceof Error && 'reasonName' in error ? error.reasonName : null;
+        if (
+          code === 'unavailable' ||
+          reason === 'Timeout' ||
+          reason === 'WebSocket' ||
+          reason === 'ServerUnreachable'
+        ) {
+          await this.#connectionLost('call.join', error, true);
+          return;
+        }
+      }
       telemetry.terminal('call.join', error);
       await this.#teardown();
+      if (attempt !== this.#attemptGeneration) return;
       this.#fail(this.#classify(error));
       telemetry.finish('failed');
     }
+  }
+
+  async #connectionLost(stage: string, error: unknown, recoverable: boolean): Promise<void> {
+    const last = this.#lastJoin;
+    if (last && this.lifecycle === 'active') {
+      last.media.microphone = this.microphoneEnabled && !this.listenOnly;
+      last.deafened = this.deafened;
+    }
+    const rejoin =
+      recoverable && this.endStatus !== 'sending' && this.#autoRejoins < AUTO_REJOIN_LIMIT
+        ? last
+        : undefined;
+    const attempt = ++this.#attemptGeneration;
+    this.lifecycle = rejoin ? 'reconnecting' : 'leaving';
+    this.mediaReady = false;
+    this.#telemetry?.failure(stage, error);
+    await this.#teardown();
+    if (attempt !== this.#attemptGeneration) return;
+    if (this.#accountRevision !== this.#client.accountRevision) {
+      await this.#finish();
+      return;
+    }
+    if (!rejoin) {
+      this.#telemetry?.terminal(stage, error);
+      this.#telemetry?.finish('failed');
+      this.#fail('setup-failed');
+      return;
+    }
+    this.#telemetry?.finish('failed');
+    this.#autoRejoins++;
+    this.deafened = rejoin.deafened;
+    await this.#start(rejoin.roomId, rejoin.media, rejoin.serviceUrl);
   }
 
   async leave(): Promise<void> {
@@ -779,6 +856,7 @@ export class CallSession {
   async retry(): Promise<void> {
     const last = this.#lastJoin;
     if (this.lifecycle !== 'failed' || !last) return;
+    this.deafened = last.deafened;
     await this.join(last.roomId, last.media, last.serviceUrl);
   }
 
@@ -973,7 +1051,10 @@ export class CallSession {
   }
 
   async setCameraEnabled(enabled: boolean): Promise<void> {
-    await this.#device('camera', () => this.#media?.setCameraEnabled(enabled));
+    const join = this.#lastJoin;
+    if (join && !enabled) join.media.camera = false;
+    const applied = await this.#device('camera', () => this.#media?.setCameraEnabled(enabled));
+    if (join && enabled && applied) join.media.camera = true;
     this.#cue(enabled ? 'camera_on' : 'camera_off');
   }
 
@@ -1059,20 +1140,22 @@ export class CallSession {
 
     if (event.type === 'call_signaling_error') {
       const signalingError = new Error('signaling-error');
-      if (!event.fatal || this.lifecycle === 'idle' || this.lifecycle === 'leaving') {
+      if (
+        !event.fatal ||
+        this.lifecycle === 'idle' ||
+        this.lifecycle === 'leaving' ||
+        this.#teardownPromise
+      ) {
         this.#telemetry?.failure(`call.signaling.${event.stage}`, signalingError);
         return;
       }
-      this.#telemetry?.terminal(`call.signaling.${event.stage}`, signalingError);
-      ++this.#attemptGeneration;
       this.#backendEnded = true;
-      this.lifecycle = 'leaving';
-      void this.#teardown().then(() => {
-        if (this.lifecycle === 'leaving') {
-          this.#fail('setup-failed');
-          this.#telemetry?.finish('failed');
-        }
-      });
+      void this.#connectionLost(
+        `call.signaling.${event.stage}`,
+        signalingError,
+        event.stage === 'membership_expired' &&
+          (this.lifecycle === 'active' || this.lifecycle === 'reconnecting')
+      );
       return;
     }
 
