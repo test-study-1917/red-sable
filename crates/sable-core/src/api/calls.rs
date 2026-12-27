@@ -89,6 +89,8 @@ pub struct JoinParams {
     pub mode: Option<CallMode>,
     #[serde(default)]
     pub intent: Option<CallIntent>,
+    #[serde(default)]
+    pub reconnect: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +120,7 @@ impl SessionHandler for JoinParams {
                 self.livekit_service_url,
                 self.mode,
                 self.intent,
+                self.reconnect,
             )
             .await
     }

@@ -641,8 +641,8 @@ test('only remote membership changes announce a leave or join across a full reco
   expect(sounds.played).toEqual(['call_leave', 'call_join']);
 });
 
-test('duplicate disconnected states tear down a call once', async () => {
-  const { client, transport, emitTransportState, leaveCall } = harness();
+test('leaving cancels a pending rejoin even after duplicate disconnects', async () => {
+  const { client, transport, emitTransportState, leaveCall, joinCall } = harness();
   const session = new CallSession(client, { createTransport: () => transport });
   let resolveDisconnect!: () => void;
   transport.disconnect = vi.fn(
@@ -653,8 +653,10 @@ test('duplicate disconnected states tear down a call once', async () => {
   );
 
   await session.join('!room:example.org', { microphone: true, camera: false });
-  emitTransportState({ ...idleTransportState(), connection: 'disconnected' });
-  emitTransportState({ ...idleTransportState(), connection: 'disconnected' });
+  const lost = { ...idleTransportState(), disconnectReason: 'SIGNAL_CLOSE' };
+  emitTransportState(lost);
+  emitTransportState(lost);
+  expect(session.lifecycle).toBe('reconnecting');
   await vi.waitFor(() => {
     expect(transport.disconnect).toHaveBeenCalledOnce();
   });
@@ -665,6 +667,7 @@ test('duplicate disconnected states tear down a call once', async () => {
 
   expect(session.lifecycle).toBe('idle');
   expect(session.failure).toBeNull();
+  expect(joinCall).toHaveBeenCalledOnce();
   expect(leaveCall).toHaveBeenCalledOnce();
   expect(transport.disconnect).toHaveBeenCalledOnce();
 });
@@ -2043,38 +2046,143 @@ const reportedCause = (): string =>
     'call.error_category'
   ];
 
-test('an abnormal disconnect after joining is reported once with the livekit reason', async () => {
-  const { client, transport, emitTransportState } = harness();
-  const session = new CallSession(client, { createTransport: () => transport });
-  await session.join('!room:example.org', { microphone: true, camera: false });
+test('Matrix and LiveKit share three automatic rejoins until a manual retry resets the limit', async () => {
+  const h = harness();
+  const session = new CallSession(h.client, { createTransport: () => h.transport });
+  await session.join(
+    '!room:example.org',
+    { microphone: true, camera: false },
+    'https://sfu.example.org'
+  );
+  const started = session.connectedAt;
+  await session.setMicrophoneEnabled(false);
+  await session.setCameraEnabled(true);
+  h.emitTransportState({ ...session.transport, cameraEnabled: true });
+  sounds.played.length = 0;
 
-  emitTransportState({
-    ...idleTransportState(),
-    connection: 'disconnected',
-    disconnectReason: 'CONNECTION_TIMEOUT',
-  });
+  const expire = () => {
+    h.emit({ type: 'call_signaling_error', session: 7, stage: 'membership_expired', fatal: true });
+  };
+  const disconnect = () => {
+    h.emitTransportState({ ...session.transport, cameraEnabled: false });
+    h.emitTransportState({ ...idleTransportState(), disconnectReason: 'UNKNOWN' });
+  };
+  for (const [index, loseConnection] of [expire, disconnect, disconnect].entries()) {
+    h.joinCall.mockResolvedValueOnce({ ...defaultGrant, session: 8 + index });
+    loseConnection();
+    expect(session.lifecycle).toBe('reconnecting');
+    await vi.waitFor(() => {
+      expect(session.lifecycle).toBe('active');
+    });
+    expect(session.connectedAt).toBe(started);
+    expect(h.joinCall).toHaveBeenLastCalledWith({
+      room_id: '!room:example.org',
+      livekit_service_url: 'https://sfu.example.org',
+      mode: null,
+      intent: 'video',
+      reconnect: true,
+    });
+    expect(h.transport.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ microphoneEnabled: false, cameraEnabled: true })
+    );
+  }
+  expect(h.leaveCall.mock.calls).toEqual([[{ session: 8 }], [{ session: 9 }]]);
+  expect(sounds.played).toEqual([]);
+  expect(sentry.captureException).not.toHaveBeenCalled();
+
+  await session.setCameraEnabled(false);
+  sounds.played.length = 0;
+  const timeout = { ...idleTransportState(), disconnectReason: 'CONNECTION_TIMEOUT' };
+  h.emitTransportState(timeout);
   await vi.waitFor(() => {
     expect(session.lifecycle).toBe('failed');
   });
-
+  expect(h.joinCall).toHaveBeenCalledTimes(4);
+  expect(sounds.played).toEqual(['call_leave']);
   expect(sentry.captureException).toHaveBeenCalledOnce();
   expect(reportedCause()).toBe('disconnect.CONNECTION_TIMEOUT');
+
+  await session.retry();
+  expect(session.lifecycle).toBe('active');
+  h.emitTransportState(timeout);
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('active');
+  });
+  expect(h.joinCall).toHaveBeenCalledTimes(6);
+  expect(session.microphoneEnabled).toBe(false);
+  expect(session.transport.cameraEnabled).toBe(false);
+  await session.leave();
 });
 
-test('a server-side room end is not reported', async () => {
-  const { client, transport, emitTransportState } = harness();
+test('an encrypted rejoin keeps deafen and waits for the new session key', async () => {
+  const h = harness({ encryptMedia: true });
+  h.transport.setDeafened = vi.fn(() => Promise.resolve());
+  const session = new CallSession(h.client, {
+    createTransport: () => h.transport,
+    e2eeSupported: () => true,
+  });
+  const joining = session.join('!room:example.org', { microphone: true, camera: false });
+  h.emit(ownKey());
+  await joining;
+  session.setDeafened(true);
+  h.joinCall.mockResolvedValueOnce({ ...defaultGrant, session: 8, encrypt_media: true });
+  h.emitTransportState({ ...idleTransportState(), errorCode: 'disconnected' });
+  await vi.waitFor(() => {
+    expect(h.joinCall).toHaveBeenCalledTimes(2);
+  });
+  h.emit(ownKey(7));
+  expect(h.transport.connect).toHaveBeenCalledOnce();
+  expect(session.lifecycle).toBe('reconnecting');
+  h.emit(ownKey(8));
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('active');
+  });
+  expect(h.ownKeyInUse).toHaveBeenLastCalledWith({ session: 8, key_index: 0 });
+  expect(session.deafened).toBe(true);
+  expect(session.transport.microphoneEnabled).toBe(false);
+  expect(h.setCallDeafened).toHaveBeenLastCalledWith({ session: 8, deafened: true });
+  expect(h.transport.setDeafened).toHaveBeenCalledTimes(2);
+  await session.leave();
+});
+
+test.each(['unavailable', 'denied', 'unknown_call'] as const)(
+  'a rejoin stops as appropriate on %s',
+  async (code) => {
+    const h = harness();
+    const session = new CallSession(h.client, { createTransport: () => h.transport });
+    await session.join('!room:example.org', { microphone: true, camera: false });
+    h.joinCall.mockRejectedValue(new CoreError({ code }));
+    h.emitTransportState({ ...idleTransportState(), disconnectReason: 'MEDIA_FAILURE' });
+    await vi.waitFor(() => {
+      expect(session.lifecycle).toBe(code === 'unknown_call' ? 'idle' : 'failed');
+    });
+    expect(h.joinCall).toHaveBeenCalledTimes(code === 'unavailable' ? 4 : 2);
+    expect(h.transport.connect).toHaveBeenCalledOnce();
+    if (code === 'denied') expect(session.failure).toBe('not-allowed');
+  }
+);
+
+test.each([
+  'ROOM_DELETED',
+  'ROOM_CLOSED',
+  'DUPLICATE_IDENTITY',
+  'PARTICIPANT_REMOVED',
+  'CLIENT_INITIATED',
+])('%s is not reported or retried', async (disconnectReason) => {
+  const { client, transport, emitTransportState, joinCall } = harness();
   const session = new CallSession(client, { createTransport: () => transport });
   await session.join('!room:example.org', { microphone: true, camera: false });
 
   emitTransportState({
     ...idleTransportState(),
     connection: 'disconnected',
-    disconnectReason: 'ROOM_DELETED',
+    disconnectReason,
   });
   await vi.waitFor(() => {
     expect(session.lifecycle).toBe('failed');
   });
 
+  expect(joinCall).toHaveBeenCalledOnce();
   expect(sentry.captureException).not.toHaveBeenCalled();
 });
 
@@ -2239,6 +2347,28 @@ test('a remote end and a concurrent leave share one teardown and notification', 
   expect(ended).toHaveBeenCalledOnce();
   expect(ended).toHaveBeenCalledWith(expect.objectContaining({ local: false }));
   expect(sounds.played.filter((sound) => sound === 'call_leave')).toHaveLength(soundCount + 1);
+});
+
+test('a remote end during disconnect cleanup cancels the automatic rejoin', async () => {
+  const h = harness();
+  const stopped = Promise.withResolvers<undefined>();
+  h.transport.disconnect = () => stopped.promise;
+  const ended = vi.fn();
+  const session = new CallSession(h.client, {
+    createTransport: () => h.transport,
+    onTerminated: ended,
+  });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  h.emitTransportState({ ...idleTransportState(), disconnectReason: 'SIGNAL_CLOSE' });
+  expect(session.lifecycle).toBe('reconnecting');
+  h.emit(termination());
+  stopped.resolve(undefined);
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('idle');
+  });
+  expect(ended).toHaveBeenCalledOnce();
+  expect(h.joinCall).toHaveBeenCalledOnce();
+  expect(h.leaveCall).not.toHaveBeenCalled();
 });
 
 test('a typed termination while joining ends normally without a grant', async () => {
