@@ -90,6 +90,32 @@ test('date filtering includes both ends of the selected minute', () => {
   ).toEqual([entry, end]);
 });
 
+test('narrowing an export search respects backspacing, changed filters and new history', () => {
+  const first = { ...entry, eventId: '$first', body: '项目预算 2026' };
+  const second = {
+    ...entry,
+    eventId: '$second',
+    senderId: '@bob:example.org',
+    senderName: '项目组',
+    body: '预算',
+  };
+  const items = [first, second, entry];
+  const search = { ...filters, query: '项目' };
+  expect(filterHistory(items, search)).toEqual([first, second]);
+  search.query = '项目预算';
+  expect(filterHistory(items, search)).toEqual([first]);
+  search.query = '项目';
+  expect(filterHistory(items, search)).toEqual([first, second]);
+  search.senderId = first.senderId;
+  expect(filterHistory(items, search)).toEqual([first]);
+  search.senderId = '';
+  search.query = '项目组';
+  expect(filterHistory(items, search)).toEqual([second]);
+  expect(filterHistory(items, { ...filters, query: '2026' })).toEqual([first]);
+  const edited = { ...second, body: '2026 Budget' };
+  expect(filterHistory([first, edited], { ...filters, query: '2026 b' })).toEqual([edited]);
+});
+
 test('link extraction stops at controls, trims punctuation and rejects private media URLs', () => {
   expect(
     extractSafeLinks(
@@ -164,6 +190,7 @@ test('the preview and all downloads use the same reconciled messages', async () 
     members: () => [],
     readPage: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
     readCache: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
+    readAttachments: () => Promise.resolve({ items: [] }),
     clearCache: () => Promise.resolve(null),
     jumpToMessage: () => {},
   };

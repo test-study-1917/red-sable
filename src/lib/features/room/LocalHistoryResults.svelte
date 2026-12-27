@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import type { LocalHistoryCursor, Rpc } from '#src/generated/protocol';
+  import type { HistoryAttachment, LocalHistoryCursor, Rpc } from '#src/generated/protocol';
   import { historyYield } from './history-paging.js';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
@@ -16,13 +16,18 @@
     readPage,
     roomName,
     jump,
+    preview,
   }: {
     readPage: Rpc['timeline']['historyLocal'];
     roomName: (id: string) => string;
     jump: (roomId: string, eventId: string) => void;
+    preview: (roomId: string, attachment: HistoryAttachment, query: string) => void;
   } = $props();
 
-  type Entry = ExportedMessage & { room: { id: string; name: string } };
+  type Entry = ExportedMessage & {
+    room: { id: string; name: string };
+    attachment: HistoryAttachment | null;
+  };
   type Filters = {
     query: string;
     sender: string;
@@ -99,6 +104,7 @@
         eventId: item.event_id,
         timestamp: item.timestamp,
         body: item.body,
+        attachment: item.attachment,
         senderId: item.sender,
         // eslint-disable-next-line no-restricted-properties -- local history projects a cached name, not a timeline profile
         senderName: item.sender_name ?? item.sender,
@@ -297,7 +303,9 @@
       {/if}
     </div>
     <p class="scope">
-      仅查本机记录。要补读旧消息，请先选房间。{sessionOnly ? ' 当前记录仅在本次会话内保留。' : ''}
+      仅查本机消息和已缓存的文本附件。要补读旧消息或附件，请先选房间。{sessionOnly
+        ? ' 当前记录仅在本次会话内保留。'
+        : ''}
     </p>
     <p class="status" aria-live="polite">
       {invalidRange
@@ -324,6 +332,15 @@
             </button>
           </header>
           <p>{entry.body}</p>
+          {#if entry.attachment?.hit}
+            {@const file = entry.attachment}
+            <button
+              class="file-hit"
+              type="button"
+              onclick={() => preview(entry.room.id, file, filters.query.trim())}
+              >{entry.attachment.hit.snippet}</button
+            >
+          {/if}
         </article>
       {/each}
     {/if}
@@ -448,6 +465,25 @@
     margin: var(--space-100) 0 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+
+  .file-hit {
+    background: var(--surface-var-container);
+    border: var(--border-width) solid var(--surface-container-line);
+    border-radius: var(--radius);
+    color: inherit;
+    cursor: pointer;
+    display: block;
+    font: inherit;
+    margin-block-start: var(--space-200);
+    overflow-wrap: anywhere;
+    padding: var(--space-200);
+    text-align: start;
+    white-space: pre-wrap;
+  }
+
+  .file-hit:hover {
+    border-color: var(--primary-main);
   }
 
   .room-name {

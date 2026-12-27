@@ -1112,6 +1112,94 @@ async fn next_room_list_diff(
 }
 
 #[tokio::test]
+async fn room_list_fills_unread_gaps_without_marking_the_room_read() {
+    use matrix_sdk::ruma::{
+        EventId, event_id,
+        events::receipt::{ReceiptThread, ReceiptType},
+    };
+    use matrix_sdk::test_utils::mocks::RoomMessagesResponseTemplate;
+    use matrix_sdk_test::{User, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!unread-gap:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let message = |i| {
+        factory
+            .text_msg("message")
+            .event_id(EventId::parse(format!("$m{i}")).unwrap())
+    };
+    let receipt = factory
+        .read_receipts()
+        .add(
+            event_id!("$m0"),
+            client.user_id().unwrap(),
+            ReceiptType::Read,
+            ReceiptThread::Unthreaded,
+        )
+        .into_event();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(message(0))
+                .add_receipt(receipt),
+        )
+        .await;
+    let mut recent = JoinedRoomBuilder::new(room_id)
+        .set_timeline_limited()
+        .set_timeline_prev_batch("page0");
+    for i in 368..=387 {
+        recent = recent.add_timeline_event(message(i));
+    }
+    let room = server.sync_room(&client, recent).await;
+    for (page, ids) in (0..=367).rev().collect::<Vec<_>>().chunks(100).enumerate() {
+        server
+            .mock_room_messages()
+            .match_from(&format!("page{page}"))
+            .match_limit(100)
+            .ok(RoomMessagesResponseTemplate::default()
+                .events(ids.iter().copied().map(message).collect())
+                .end_token(format!("page{}", page + 1)))
+            .mock_once()
+            .mount()
+            .await;
+    }
+    let (core, mut events) = core_with_events(&server, client).await;
+    let SubscribeRoomListOk { subscription, .. } =
+        core.run(SubscribeRoomListParams::default()).await.unwrap();
+    let mut rows: Vec<crate::protocol::RoomListItemView> = Vec::new();
+    for diff in next_room_list_diff(&mut events, subscription).await {
+        crate::view::apply_diff(&mut rows, &diff);
+    }
+    assert_eq!(rows[0].counts.unread, 20);
+    assert!(rows[0].counts.partial);
+    while rows[0].counts.partial {
+        for diff in next_room_list_diff(&mut events, subscription).await {
+            crate::view::apply_diff(&mut rows, &diff);
+        }
+    }
+    assert_eq!(rows[0].counts.unread, 387);
+    assert_eq!(
+        room.read_receipts().latest_active.unwrap().event_id,
+        event_id!("$m0")
+    );
+    let requests = server.server().received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/messages"))
+            .count(),
+        4
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.url.path().contains("/receipt/") || r.url.path().ends_with("/read_markers"))
+    );
+}
+
+#[tokio::test]
 async fn space_row_follows_whether_the_account_may_add_children() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;

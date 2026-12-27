@@ -337,6 +337,7 @@ mod tests {
             text: "world".into(),
             start: 6,
             end: 11,
+            attachment: None,
         };
         let base = Some(serde_json::Map::from_iter([(
             "custom".to_owned(),

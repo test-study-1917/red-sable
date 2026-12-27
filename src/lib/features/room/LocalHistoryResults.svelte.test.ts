@@ -16,6 +16,7 @@ const first: RpcResult<ReadPage> = {
       sender: '@alice:example.org',
       sender_name: 'Alice',
       body: '预算',
+      attachment: null,
       timestamp: 42,
       kind: 'message',
       links: [],
@@ -32,8 +33,14 @@ afterEach(() => vi.restoreAllMocks());
 
 function preview(readPage: ReadPage) {
   const jump = vi.fn();
-  const view = render(LocalHistoryResults, { readPage, roomName: (id: string) => id, jump });
-  return { view, jump };
+  const openFile = vi.fn();
+  const view = render(LocalHistoryResults, {
+    readPage,
+    roomName: (id: string) => id,
+    jump,
+    preview: openFile,
+  });
+  return { view, jump, openFile };
 }
 
 test('skips empty filtered pages without losing the result’s room or querying history', async () => {
@@ -80,3 +87,26 @@ test.each(['stop', 'close'] as const)(
     expect(download).not.toHaveBeenCalled();
   }
 );
+
+test('opens a cross-room text hit with the matching room, original file and search term', async () => {
+  const attachment = {
+    event_id: '$one',
+    file: { filename: 'news.txt', source: 'mxc://example.org/daily', mime: 'text/plain', size: 42 },
+    cached: true,
+    hit: { snippet: '年度预算', start: 2 },
+  };
+  const read = vi
+    .fn<ReadPage>()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({
+      ...first,
+      items: [{ ...first.items[0], body: 'news.txt', kind: 'file', attachment }],
+    });
+  const { view, openFile, jump } = preview(read);
+  await view.findByText('预算');
+  await fireEvent.input(view.getByLabelText('关键词'), { target: { value: ' 预算 ' } });
+  await fireEvent.click(view.getByRole('button', { name: '查找' }));
+  await fireEvent.click(await view.findByRole('button', { name: '年度预算' }));
+  expect(openFile).toHaveBeenCalledWith('!one:example.org', attachment, '预算');
+  expect(jump).not.toHaveBeenCalled();
+});

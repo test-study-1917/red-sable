@@ -3,6 +3,7 @@
   import { MediaQuery, SvelteMap } from 'svelte/reactivity';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
   import type {
+    HistoryAttachment,
     HistoryCacheCursor,
     HistoryPageCursor,
     TimelineItemView,
@@ -21,6 +22,7 @@
   import type { Rpc } from '#src/generated/protocol';
   import { HistoryPacer, historyRates, historyYield, type HistoryRate } from './history-paging.js';
   import LocalHistoryResults from './LocalHistoryResults.svelte';
+  import AttachmentReader from './media/AttachmentReader.svelte';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
     historyFileParts,
@@ -30,6 +32,7 @@
     dateTime,
     filterHistory,
     HistoryExportCache,
+    mergeHistory,
     nameMap,
     parseHistoryBoundary,
     saveHistoryFile,
@@ -100,8 +103,20 @@
   let messageArea = $state<HTMLElement | undefined>(undefined);
   let senderOptionsOpen = $state(false);
   let typeOptionsOpen = $state(false);
+  let reader = $state.raw<{ roomId: string; attachment: HistoryAttachment; query: string } | null>(
+    null
+  );
+  const files = new SvelteMap<string, HistoryAttachment>();
+  let fileStatus = $state('');
+  let fileRequest = $state.raw<AbortController | null>(null);
+  let downloading = $state(false);
+  const missingFiles = $derived([...files.values()].filter((file) => !file.cached));
 
   holdOverlayBack(() => browserBack && historyOpen, closeHistory);
+  holdOverlayBack(
+    () => browserBack && reader !== null,
+    () => (reader = null)
+  );
   holdOverlayBack(
     () => browserBack && historyOpen && (senderOptionsOpen || typeOptionsOpen),
     closeFilterOptions
@@ -210,7 +225,15 @@
       sessionOnlyCache
   );
   let records = $derived(result === 'loaded' ? loadedRecords : queryRecords);
-  let matching = $derived(filterHistory(records, filters));
+  const messageMatches = $derived(filterHistory(records, filters));
+  const matching = $derived.by(() => {
+    const hits = fileEvents.filter((item) => files.get(item.eventId)?.hit);
+    if (!hits.length) return messageMatches;
+    return mergeHistory(
+      messageMatches.filter((item) => !files.get(item.eventId)?.hit),
+      hits
+    );
+  });
   let visibleMessages = $derived(matching.slice(Math.max(0, matching.length - visibleCount)));
   let people = $derived(historySenders(records));
   function historySenders(items: readonly ExportedMessage[]) {
@@ -246,8 +269,115 @@
         : `导出 ${matching.length} 条`
   );
   let canExport = $derived(
-    !exporting && !clearing && result !== 'reading' && !cachedQueryReading && matching.length > 0
+    !exporting &&
+      !clearing &&
+      result !== 'reading' &&
+      !cachedQueryReading &&
+      !fileRequest &&
+      matching.length > 0
   );
+
+  const fileRecords = $derived(records.filter((item) => item.category === 'file'));
+  const fileEvents = $derived(
+    filterHistory(fileRecords, {
+      category: filters.category,
+      senderId: filters.senderId,
+      after: filters.after,
+      before: filters.before,
+      query: '',
+    })
+  );
+
+  $effect(() => {
+    files.clear();
+    fileStatus = '';
+    if (
+      !historyOpen ||
+      allRooms ||
+      !source ||
+      result === 'reading' ||
+      clearing ||
+      !fileEvents.length
+    )
+      return;
+    const room = source.roomId();
+    const ids = fileEvents.map((item) => item.eventId);
+    const query = filters.query.trim();
+    const request = new AbortController();
+    fileRequest = request;
+    const timer = setTimeout(
+      () => {
+        void readFiles(room, ids, query, request, false);
+      },
+      query ? 180 : 0
+    );
+    return () => {
+      clearTimeout(timer);
+      fileRequest?.abort();
+      fileRequest = null;
+      downloading = false;
+    };
+  });
+
+  async function readFiles(
+    room: string,
+    ids: string[],
+    query: string,
+    request: AbortController,
+    download: boolean
+  ): Promise<void> {
+    if (!source) return;
+    const step = download ? 1 : 100;
+    try {
+      for (let index = 0; index < ids.length; index += step) {
+        if (request.signal.aborted) return;
+        fileStatus = download
+          ? `正在补读文本附件 · ${index + 1}/${ids.length}`
+          : '正在查找本地文本附件…';
+        const params = {
+          room_id: room,
+          event_ids: ids.slice(index, index + step),
+          query,
+          download,
+        };
+        const response = download
+          ? await pacer.read(
+              rate,
+              request.signal,
+              () => source.readAttachments(params),
+              (wait) => {
+                fileStatus = `服务器限速，等待 ${Math.ceil(wait / 1000)} 秒后继续补读附件…`;
+              }
+            )
+          : await source.readAttachments(params);
+        if (!response || request.signal.aborted) return;
+        for (const file of response.items) files.set(file.event_id, file);
+      }
+      fileStatus =
+        download && missingFiles.length ? `${missingFiles.length} 个文本附件未能读取` : '';
+    } catch {
+      if (!request.signal.aborted) fileStatus = '文本附件读取未完成';
+    } finally {
+      if (fileRequest === request) {
+        fileRequest = null;
+        downloading = false;
+      }
+    }
+  }
+
+  function downloadMissing(): void {
+    if (!source) return;
+    const request = new AbortController();
+    fileRequest = request;
+    downloading = true;
+    void readFiles(
+      source.roomId(),
+      missingFiles.map((file) => file.event_id),
+      filters.query.trim(),
+      request,
+      true
+    );
+  }
 
   $effect(() => {
     if (!historyOpen || !source || allRooms || result !== 'loaded') return;
@@ -452,6 +582,7 @@
   }
 
   function closeHistory(): void {
+    reader = null;
     stopReading();
     invalidate();
     confirmClear = false;
@@ -769,6 +900,11 @@
     class="history-dialog"
     aria-labelledby="history-dialog-title"
     oncancel={(event) => {
+      if (reader) {
+        event.preventDefault();
+        reader = null;
+        return;
+      }
       if (senderOptionsOpen || typeOptionsOpen) {
         event.preventDefault();
         closeFilterOptions();
@@ -777,7 +913,7 @@
       closeHistory();
     }}
   >
-    <div class="dialog-grid">
+    <div class="dialog-grid" inert={reader !== null}>
       <header class="dialog-header">
         <div class="dialog-heading">
           <h2 id="history-dialog-title">聊天记录</h2>
@@ -808,6 +944,7 @@
           <LocalHistoryResults
             readPage={scope.readLocal}
             roomName={scope.roomName}
+            preview={(roomId, attachment, query) => (reader = { roomId, attachment, query })}
             jump={(roomId, eventId) => {
               closeHistory();
               scope?.jump(roomId, eventId);
@@ -914,10 +1051,11 @@
                   <label>
                     补读速率
                     <select
-                      bind:value={rate}
-                      disabled={result === 'reading'}
+                      value={rate}
+                      onchange={(event) => (rate = historyRates[event.currentTarget.selectedIndex])}
+                      disabled={result === 'reading' || downloading}
                       aria-label="服务器补读速率"
-                      title="仅限制服务器补读请求，每页最多请求 100 个事件。本地缓存不受影响。"
+                      title="仅限制服务器补读请求，每次最多请求 100 条消息或一个文本附件。本地缓存不受影响。"
                     >
                       {#each historyRates as speed (speed)}
                         <option value={speed}>{speed ? `${speed} 页/秒` : '自动（串行）'}</option>
@@ -1034,16 +1172,24 @@
                     </span>
                   </button>
                 {:else if item.category === 'file'}
+                  {@const attachment = files.get(item.eventId)}
                   <button
                     type="button"
                     class="media-preview file-preview"
-                    onclick={() => previewOriginal(item.eventId, false)}
+                    onclick={() => {
+                      if (!attachment) return previewOriginal(item.eventId, false);
+                      reader = { roomId: source.roomId(), attachment, query: filters.query.trim() };
+                    }}
                   >
                     <span class="preview-icon" aria-hidden="true">▤</span>
-                    <span class="preview-description"
-                      ><strong>{L.viewFile}</strong><span class="preview-name">{item.body}</span
-                      ></span
-                    >
+                    <span class="preview-description">
+                      <strong>{attachment ? attachment.file.filename : L.viewFile}</strong>
+                      {#if attachment?.hit}
+                        <span class="preview-name">{attachment.hit.snippet}</span>
+                      {:else if item.body !== attachment?.file.filename}
+                        <span class="preview-name">{item.body}</span>
+                      {/if}
+                    </span>
                   </button>
                 {:else}
                   <div class="message-content">{item.body}</div>
@@ -1070,8 +1216,28 @@
         </section>
 
         <footer class="dialog-footer">
-          <div class="feedback-line" role="status">{feedback}</div>
+          <div class="feedback-line" role="status">{fileStatus || feedback}</div>
           <div class="dialog-actions">
+            {#if downloading}
+              <button
+                class="action"
+                type="button"
+                onclick={() => {
+                  fileRequest?.abort();
+                  fileRequest = null;
+                  downloading = false;
+                  fileStatus = '已停止补读文本附件';
+                }}>停止补读附件</button
+              >
+            {:else if missingFiles.length}
+              <button
+                class="action"
+                type="button"
+                disabled={Boolean(fileRequest)}
+                title="从服务器下载当前筛选范围内尚未缓存的 TXT、MD 文件，在本机建立索引"
+                onclick={downloadMissing}>补读文本附件（{missingFiles.length}）</button
+              >
+            {/if}
             {#if confirmClear}
               <button class="action" type="button" onclick={() => (confirmClear = false)}
                 >取消</button
@@ -1114,6 +1280,27 @@
         </footer>
       {/if}
     </div>
+    {#if reader}
+      {@const target = reader}
+      <div class="history-reader">
+        <AttachmentReader
+          embedded
+          roomId={target.roomId}
+          eventId={target.attachment.event_id}
+          file={target.attachment.file}
+          query={target.attachment.hit ? target.query : undefined}
+          start={target.attachment.hit?.start}
+          mode={target.attachment.hit ? 'source' : undefined}
+          onCompose={closeHistory}
+          onJump={(eventId) => {
+            closeHistory();
+            if (scope) return scope.jump(target.roomId, eventId);
+            source.jumpToMessage(eventId);
+          }}
+          onClose={() => (reader = null)}
+        />
+      </div>
+    {/if}
   </dialog>
 {/if}
 
@@ -1188,6 +1375,15 @@
 
   .history-dialog::backdrop {
     background: color-mix(in srgb, var(--surface-on-container) 42%, transparent);
+  }
+
+  .history-reader {
+    background: var(--surface-container);
+    border-radius: inherit;
+    inset: 0;
+    overflow: hidden;
+    position: absolute;
+    z-index: 6;
   }
 
   .dialog-grid {

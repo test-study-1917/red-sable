@@ -16,6 +16,7 @@
   import { preferences } from '#lib/settings/preferences.svelte.js';
 
   import { previewableLinks } from '../media/link-preview.js';
+  import { getAttachmentReader, readableFile } from '../media/attachment-reader';
   import FormattedBody from './FormattedBody.svelte';
   import EmoteCard from './EmoteCard.svelte';
   import LinkEmbed from '../media/embeds/LinkEmbed.svelte';
@@ -37,6 +38,7 @@
 
   const HIDEABLE_MEDIA = ['image', 'video', 'sticker', 'gallery'];
   const roomMedia = hasRoomMediaPreviews() ? useRoomMediaPreviews() : null;
+  const reader = getAttachmentReader();
 
   interface Props {
     item: TimelineItemView;
@@ -67,6 +69,12 @@
     onEndPoll,
     onSenderProfile,
   }: Props = $props();
+  let openDocument = $derived.by(() => {
+    const eventId = item.event_id;
+    const file = item.content;
+    if (!reader || !eventId || file.kind !== 'file' || !readableFile(file)) return;
+    return () => reader.open({ eventId, file });
+  });
   let previewLinks = $derived(
     item.content.kind === 'gallery' && item.link_previews_removed !== true
       ? previewableLinks(item.content.html, item.content.body)
@@ -245,6 +253,7 @@
 {:else if item.content.kind === 'video' || item.content.kind === 'audio' || item.content.kind === 'file'}
   <div class={['captioned', `caption-${preferences.captionPosition}`]}>
     <MediaContent
+      onOpenDocument={openDocument}
       class="media privacy-media"
       source={item.content.source}
       mime={item.content.mime}
@@ -287,25 +296,23 @@
     --button-container-active: var(--surface-container-active);
     --button-on-container: var(--surface-on-container);
 
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    box-sizing: border-box;
-
-    width: min(100%, 36rem);
+    gap: var(--space-200);
     height: clamp(12rem, 30vh, 20rem);
     max-width: 100%;
-
-    padding: var(--space-400);
-    gap: var(--space-200);
-
     outline: var(--border-width) dashed var(--surface-container-line);
     outline-offset: calc(-1 * var(--border-width));
+    padding: var(--space-400);
+    width: min(100%, 36rem);
   }
 
   :global(.sable-hidden-image-card .sable-hidden-image-note) {
     font-size: var(--font-size-body);
     font-weight: var(--font-weight-600);
   }
+
   .body {
     line-height: var(--line-height-body);
     margin: 0;

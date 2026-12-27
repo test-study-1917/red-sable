@@ -2,4 +2,4 @@
 default: patch
 ---
 
-Room history now seeks directly to older cache pages. You can limit server backfill speed in the history dialog. Large exports yield to the interface while preparing the file.
+The chat history export dialog filters messages faster as you type and speeds up local searches across rooms, especially for Chinese text and exact sender IDs. It also loads older cached pages directly and lets you limit server backfill speed. The interface stays responsive while preparing large exports.

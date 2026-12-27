@@ -933,6 +933,7 @@ test.each(['connected', 'compact', 'expanded'] as const)(
       text: 'selected words',
       start: 11,
       end: 25,
+      attachment: null,
     };
     if (!message.in_reply_to) throw new Error('missing reply fixture');
     message.in_reply_to.selected_quote = quote;
@@ -979,7 +980,7 @@ test('updating a highlighted source does not scroll the reader back to the quote
   setQuoteFocus({
     roomId: '!room:example.org',
     eventId: message.event_id as string,
-    quote: { body: text, text, start: 0, end: text.length },
+    quote: { body: text, text, start: 0, end: text.length, attachment: null },
   });
   await tick();
   expect(document.querySelector('mark.quoted-passage-highlight')).not.toBeNull();
@@ -1003,7 +1004,7 @@ test('expired passage highlights are removed and do not return when the source r
     setQuoteFocus({
       roomId: '!room:example.org',
       eventId: message.event_id as string,
-      quote: { body: 'waves', text: 'waves', start: 0, end: 5 },
+      quote: { body: 'waves', text: 'waves', start: 0, end: 5, attachment: null },
     });
     await tick();
     expect(document.querySelector('mark.quoted-passage-highlight')).not.toBeNull();
@@ -1037,6 +1038,7 @@ for (const layout of ['modern', 'compact', 'bubble'] as const) {
         text: 'selected',
         start: 7,
         end: 15,
+        attachment: null,
       };
       render(TimelineItemHarness, {
         props: { core, item: { item: message, collapsed: false, layout } },

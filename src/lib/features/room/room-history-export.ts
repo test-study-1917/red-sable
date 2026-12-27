@@ -345,6 +345,11 @@ export function parseHistoryBoundary(value: string, upper: boolean): number | nu
 
 // Records are replaced on edit. Weak keys let cleared histories be collected.
 const searchKeys = new WeakMap<ExportedMessage, string>();
+// Each published history snapshot is immutable, including across edits and redactions.
+const lastSearch = new WeakMap<
+  readonly ExportedMessage[],
+  HistoryFilter & { matches: readonly ExportedMessage[] }
+>();
 
 function searchKey(item: ExportedMessage): string {
   let key = searchKeys.get(item);
@@ -365,7 +370,19 @@ export function filterHistory(
   const before = to ? parseHistoryBoundary(to, true) : null;
   if (!senderId && !query && category === 'all' && after === null && before === null)
     return items.slice();
-  return items.filter((item) => {
+  const previous = lastSearch.get(items);
+  const candidates =
+    previous &&
+    query.includes(previous.query) &&
+    senderId === previous.senderId &&
+    category === previous.category &&
+    from === previous.after &&
+    to === previous.before
+      ? previous.matches
+      : items;
+  // Uncased letters and digits cannot span the spaces between sender and body.
+  const literal = /^[\p{Lo}\p{Nd}]+$/u.test(query);
+  const matches = candidates.filter((item) => {
     if (senderId && item.senderId !== senderId) return false;
     if (after !== null && (item.timestamp === null || item.timestamp < after)) return false;
     if (before !== null && (item.timestamp === null || item.timestamp > before)) return false;
@@ -373,8 +390,17 @@ export function filterHistory(
     if (category === 'media' && item.category !== 'image' && item.category !== 'video')
       return false;
     if (category === 'link' && !item.hasLink) return false;
+    if (literal)
+      return (
+        item.body.includes(query) ||
+        item.senderName.includes(query) ||
+        item.senderId.includes(query)
+      );
     return !query || searchKey(item).includes(query);
   });
+  if (query && matches.length < items.length)
+    lastSearch.set(items, { ...filters, query, matches: matches.slice() });
+  return matches;
 }
 
 function pad(value: number): string {

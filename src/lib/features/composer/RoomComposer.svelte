@@ -57,6 +57,13 @@
   import BotCommandForm from './BotCommandForm.svelte';
   import ComposerAttachments from './ComposerAttachments.svelte';
   import ComposerAutocomplete from './ComposerAutocomplete.svelte';
+  import LongMessagePanel from './LongMessagePanel.svelte';
+  import {
+    longMessage,
+    messageBudget,
+    type LongMessage,
+    type LongMessageChoice,
+  } from './long-message';
   import ComposerOffer, { type OfferChoice } from './ComposerOffer.svelte';
   import { OFFER_RULES } from './editor/offer-rules';
   import type { ComposerOffer as Offer } from './editor/offers';
@@ -88,6 +95,9 @@
     readDraft,
     readEdit,
     readReply,
+    interruptedSplits,
+    setInterruptedSplits,
+    type InterruptedSplit,
     writeEdit,
     writeReply,
     writeBotCommand,
@@ -169,8 +179,10 @@
       formatted: string | null,
       mentions: OutgoingMentions,
       imageSourcePacks?: import('#src/generated/protocol').ImageSourcePackReferenceView[],
-      queued?: PendingSend
+      queued?: PendingSend,
+      segment?: { threadRoot: string | null }
     ) => Promise<unknown>;
+    onSendThreadRoot?: (roomId: string, title: string) => Promise<string>;
     onSendBotCommand?: (
       roomId: string,
       bot: string,
@@ -254,6 +266,7 @@
     onEditSubmit,
     hasDraftTitle = false,
     onSend,
+    onSendThreadRoot,
     onSendBotCommand,
     onSendAttachment,
     onSendGallery,
@@ -392,6 +405,17 @@
   let formattingClosing = $state(false);
   let richText = $derived(preferences.richTextComposer);
   let richSend = $derived(richText && !sourceMode);
+  let article = $state.raw<LongMessage | null>(null);
+  let longPanel = $state<LongMessagePanel>();
+  let dismissedLong = false;
+  let confirmedChoice: LongMessageChoice | undefined;
+  const canCreateThread = $derived(
+    !!onSendThreadRoot && !context && threadRoot === null && !hasDraftTitle
+  );
+  const canSplitDraft = $derived(
+    !readOnly && (!context || context.kind === 'reply') && !staged.length
+  );
+  const paused = $derived(interruptedSplits(draftKey(), core.session?.account_id ?? ''));
   let configuredRich = preferences.richTextComposer;
   let query = $state.raw<AutocompleteQuery | null>(null);
   let dismissedAt = $state<number | null>(null);
@@ -599,6 +623,10 @@
     onSubmit: () => {
       void send();
     },
+    onTextPaste: () => {
+      if (dismissedLong || preferences.longMessageMode !== 'ask') return;
+      checkLongPaste();
+    },
     onChange: (change) => {
       empty = change.empty;
       showPlaceholder = change.placeholder;
@@ -609,6 +637,11 @@
       activeIndex = 0;
       if (change.docChanged) {
         roomMentionConfirm = null;
+        confirmedChoice = undefined;
+        if (empty) {
+          article = null;
+          dismissedLong = false;
+        }
         typing.update(empty);
         scheduleDraftLinks();
         shorthandHinting();
@@ -701,6 +734,9 @@
       nextStagedId = files.nextStagedId;
     },
     onLeave: () => {
+      article = null;
+      dismissedLong = false;
+      confirmedChoice = undefined;
       roomMentionConfirm = null;
       prefilledFor = null;
       prefilledDoc = undefined;
@@ -953,22 +989,17 @@
     if (draftLinksTimeout) clearTimeout(draftLinksTimeout);
     draftLinksTimeout = setTimeout(() => {
       const doc = editor.doc();
-      const message = doc ? (richSend ? serializeComposer(doc) : serializePlain(doc)) : null;
+      if (article && !doc?.eq(article.doc)) checkLongPaste();
+      const message = article?.message ?? (doc ? serializeDraft(doc, richSend) : null);
       draftLinks = message ? outgoingPreviewableLinks(message.formatted, message.body) : [];
     }, 300);
   }
 
   function shorthandHinting(): void {
+    if (!preferences.personaProxying || !preferences.personaPicker) return;
     const doc = editor.doc();
     const message = doc ? (richSend ? serializeComposer(doc) : serializePlain(doc)) : null;
-    if (preferences.personaProxying && preferences.personaPicker) {
-      if (message?.body) {
-        const proxy = resolveProxy(personas.personas, message.body);
-        shorthandHint = proxy ?? null;
-      } else {
-        shorthandHint = null;
-      }
-    }
+    shorthandHint = message?.body ? (resolveProxy(personas.personas, message.body) ?? null) : null;
   }
 
   function failureText(cause: unknown, failure = sendFailure(cause)): string {
@@ -1054,7 +1085,104 @@
     return rich ? serializeComposer(doc) : serializePlain(doc);
   }
 
-  async function send(roomMentionConfirmed = false): Promise<void> {
+  function closeLongMessage(): void {
+    article = null;
+    dismissedLong = true;
+  }
+
+  function checkLongPaste(): void {
+    const doc = editor.doc();
+    if (!canSplitDraft || !doc || empty) return;
+    article = longMessage(
+      doc,
+      richSend,
+      serializeDraft(doc, richSend),
+      messageBudget(encrypted, context?.selectedQuote)
+    );
+    if (article) expanded = false;
+  }
+
+  async function confirmLongMessage(choice: LongMessageChoice): Promise<void> {
+    // A send can beat the debounced refresh after the last keystroke.
+    if (
+      article &&
+      (!editor.doc()?.eq(article.doc) ||
+        richSend !== article.rich ||
+        article.budget !== messageBudget(encrypted, context?.selectedQuote))
+    ) {
+      checkLongPaste();
+      if (!article) return send();
+      await tick();
+      longPanel?.select(choice.mode);
+      return;
+    }
+    await send(false, choice);
+  }
+
+  function defaultChoice(content: LongMessage): LongMessageChoice | undefined {
+    if (preferences.longMessageMode === 'file') {
+      return { mode: 'file', file: content.file, remember: false };
+    }
+    if (preferences.longMessageMode === 'split') {
+      const thread = canCreateThread && preferences.longMessageThread;
+      const parts = content.split(thread);
+      if (parts.length && (!thread || content.title)) {
+        return { mode: 'split', title: thread ? content.title : null, parts, remember: false };
+      }
+    }
+    article = content;
+    expanded = false;
+    return undefined;
+  }
+
+  async function deliverParts(
+    target: string,
+    key: string,
+    account: string,
+    batch: InterruptedSplit,
+    first?: [PendingSend?]
+  ): Promise<void> {
+    for (const [index, part] of batch.parts.entries()) {
+      try {
+        await onSend(
+          target,
+          part.body,
+          part.formatted,
+          part.mentions,
+          part.imageSourcePacks,
+          index === 0 ? first?.[0] : undefined,
+          { threadRoot: batch.threadRoot }
+        );
+      } catch (cause) {
+        if (first && index === 0) throw cause;
+        // The title or earlier parts are already on the timeline. Never restore those to the editor.
+        setInterruptedSplits(key, account, [
+          ...interruptedSplits(key, account),
+          { threadRoot: batch.threadRoot, parts: batch.parts.slice(index) },
+        ]);
+        return;
+      }
+    }
+  }
+
+  async function resumeSplit(batch: InterruptedSplit): Promise<void> {
+    const target = roomId;
+    const key = draftKey();
+    const account = core.session?.account_id ?? '';
+    setInterruptedSplits(
+      key,
+      account,
+      paused.filter((item) => item !== batch)
+    );
+    inFlight += 1;
+    try {
+      await queue.enqueue(() => deliverParts(target, key, account, batch), target);
+    } finally {
+      inFlight -= 1;
+    }
+  }
+
+  async function send(roomMentionConfirmed = false, selected?: LongMessageChoice): Promise<void> {
     if (readOnly) return;
     if (editingScheduled) {
       if (canSchedule) scheduleOpen = true;
@@ -1067,7 +1195,11 @@
       }
       return;
     }
-    const typedLine = commandLine();
+    if (article && longPanel && !selected && canSplitDraft) {
+      longPanel.select();
+      return;
+    }
+    const typedLine = selected ? null : commandLine();
     if (typedLine !== null && (await typedBotCommand(typedLine))) return;
 
     const typed = editor.doc();
@@ -1080,15 +1212,32 @@
       staged.every((item) => previewKind(item.file) !== null)
         ? onSendGallery
         : undefined;
-    const preview =
-      roomMentionAudience !== null && !roomMentionConfirmed && !attachmentsCancelEdit
-        ? serializeDraft(typed, rich)
+    const untouched =
+      context?.kind === 'edit' &&
+      prefilledDoc !== undefined &&
+      typed?.eq(prefilledDoc) === true &&
+      staged.length === 0
+        ? { body: context.body, formatted: context.html ?? null }
         : null;
-    if (preview?.mentions.room) {
+    const doc = untouched || selected ? typed : editor.linkStandingOffers();
+    const preview = selected && article ? article.message : serializeDraft(doc, rich);
+    const oversized =
+      !selected && canSplitDraft && doc
+        ? longMessage(doc, rich, preview, messageBudget(encrypted, context?.selectedQuote))
+        : null;
+    const choice = selected ?? (oversized ? defaultChoice(oversized) : undefined);
+    if (oversized && !choice) return;
+    if (
+      choice?.mode !== 'file' &&
+      roomMentionAudience !== null &&
+      !roomMentionConfirmed &&
+      !attachmentsCancelEdit &&
+      preview.mentions.room
+    ) {
       // Captions and edits bypass slash commands. Other sends retain mentions only
       // for plain messages and commands such as /me that keep the text verbatim.
       const slash =
-        asCaption || sendGallery || context?.kind === 'edit'
+        choice || asCaption || sendGallery || context?.kind === 'edit'
           ? null
           : parseSlash(preview.body, preview.formatted, matrixLinkHost());
       if (
@@ -1099,18 +1248,20 @@
           slash.invocation.command === 'message' &&
           slash.invocation.verbatim)
       ) {
+        confirmedChoice = choice;
         roomMentionConfirm = roomMentionAudience;
         return;
       }
     }
-    const untouched =
-      context?.kind === 'edit' &&
-      prefilledDoc !== undefined &&
-      typed?.eq(prefilledDoc) === true &&
-      staged.length === 0
-        ? { body: context.body, formatted: context.html ?? null }
-        : null;
-    const doc = untouched ? typed : editor.linkStandingOffers();
+    if (choice?.remember) {
+      setPreference('longMessageMode', choice.mode);
+      if (choice.mode === 'split' && canCreateThread) {
+        setPreference('longMessageThread', choice.title !== null);
+      }
+    }
+    const destination = threadRoot;
+    const createThread = onSendThreadRoot;
+    const eligible = canSplitDraft;
     const captionEdit = editingCaption && !attachmentsCancelEdit;
     let unsent = staged;
     const target = roomId;
@@ -1129,12 +1280,11 @@
     staged = [];
     typing.stop();
 
-    const serialized = preview && typed === doc ? preview : serializeDraft(doc, rich);
     const message = attachmentsCancelEdit
-      ? { ...serialized, body: '', formatted: null, mentions: { user_ids: [], room: false } }
+      ? { ...preview, body: '', formatted: null, mentions: { user_ids: [], room: false } }
       : untouched
-        ? { ...serialized, ...untouched }
-        : serialized;
+        ? { ...preview, ...untouched }
+        : preview;
     const captioned = asCaption && message.body !== '';
 
     const hasNewDraft = () => hasDraftTitle || !editor.isEmpty() || staged.length > 0;
@@ -1145,6 +1295,31 @@
       recovery = null;
       try {
         await queue.enqueue(async () => {
+          if (choice?.mode === 'file') {
+            await onSendAttachment(target, choice.file, {}, ...queued);
+            return;
+          }
+          if (choice?.mode === 'split') {
+            if (choice.title && createThread) {
+              const root = await createThread(target, choice.title);
+              await deliverParts(target, targetKey, accountId, {
+                threadRoot: root,
+                parts: choice.parts,
+              });
+              return;
+            }
+            await deliverParts(
+              target,
+              targetKey,
+              accountId,
+              {
+                threadRoot: destination,
+                parts: choice.parts,
+              },
+              queued
+            );
+            return;
+          }
           if (sendGallery) {
             await sendGallery(
               target,
@@ -1217,7 +1392,25 @@
         }
         await restoreContext(pending);
         if (restoreUnsent(targetKey, accountId, doc, unsent, pending)) {
-          showSendFailure(cause, () => void send());
+          if (
+            doc &&
+            eligible &&
+            choice?.mode !== 'file' &&
+            sendFailure(cause).key === 'composer.sendTooLarge'
+          ) {
+            article = longMessage(
+              doc,
+              rich,
+              message,
+              messageBudget(encrypted, pending?.context?.selectedQuote),
+              true
+            );
+            return;
+          }
+          showSendFailure(
+            cause,
+            () => void send(false, doc && editor.doc()?.eq(doc) ? choice : undefined)
+          );
         }
       } finally {
         inFlight -= 1;
@@ -1654,6 +1847,21 @@
   }
 
   function navigate(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Tab' | 'Escape'): boolean {
+    if (article && longPanel && canSplitDraft) {
+      if (key === 'Escape') {
+        closeLongMessage();
+        return true;
+      }
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        longPanel.toggle();
+        return true;
+      }
+      if (key === 'Enter' && desktop && !enterInsertsNewline()) {
+        longPanel.select();
+        return true;
+      }
+      return false;
+    }
     if (offerOpen) return navigateOffer(key);
     if (!panelOpen) {
       if (
@@ -1768,6 +1976,26 @@
         {#if onDismissPreview && context?.kind !== 'edit' && shownLinks.length > 0}
           <ComposerLinkPreviews urls={shownLinks} onDismiss={onDismissPreview} {loadLinkPreview} />
         {/if}
+        {#each paused as batch (batch)}
+          <ComposerError
+            message={i18n.t('composer.longPaused', { count: batch.parts.length })}
+            onRetry={() => void resumeSplit(batch)}
+            action={{
+              label: i18n.t('composer.copyUnsent'),
+              run: () => {
+                void copyText(batch.parts.map((part) => part.body).join('\n\n'))
+                  .then(() => toasts.info(i18n.t('common.copied')))
+                  .catch(() => toasts.error(i18n.t('errors.actionFailed')));
+              },
+            }}
+            onDismiss={() =>
+              setInterruptedSplits(
+                draftKey(),
+                core.session?.account_id ?? '',
+                paused.filter((item) => item !== batch)
+              )}
+          />
+        {/each}
         {#if error}
           <ComposerError
             message={error}
@@ -1986,7 +2214,16 @@
             </div>
           {/if}
         </form>
-        {#if panelOpen && query}
+        {#if article && canSplitDraft}
+          <LongMessagePanel
+            bind:this={longPanel}
+            {article}
+            {desktop}
+            {canCreateThread}
+            onClose={closeLongMessage}
+            onSend={(choice) => void confirmLongMessage(choice)}
+          />
+        {:else if panelOpen && query}
           <ComposerAutocomplete
             id={listboxId}
             {optionId}
@@ -2069,7 +2306,7 @@
   confirmVariant="primary"
   onConfirm={() => {
     roomMentionConfirm = null;
-    void send(true);
+    void send(true, confirmedChoice);
   }}
 />
 

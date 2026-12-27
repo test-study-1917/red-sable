@@ -490,6 +490,94 @@ async fn sent_message(server: &MatrixMockServer) -> Value {
 }
 
 #[tokio::test]
+async fn article_segments_share_the_new_title_thread_before_the_next_sync() {
+    use crate::api::messages::{SendParams, SendRawEventParams};
+    use matrix_sdk::test_utils::mocks::RoomRelationsResponseTemplate;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = room_id!("!news:example.org");
+    let headline = event_id!("$headline");
+    server.sync_joined_room(&client, room).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let title = EventFactory::new()
+        .room(room)
+        .sender(client.user_id().unwrap())
+        .text_msg("Daily news")
+        .event_id(headline);
+    server
+        .mock_room_event()
+        .match_event_id()
+        .ok(title.into_event())
+        .mount()
+        .await;
+    server
+        .mock_room_relations()
+        .ok(RoomRelationsResponseTemplate::default())
+        .mount()
+        .await;
+    for (text, id) in [
+        ("Daily news", headline),
+        ("First", event_id!("$first")),
+        ("Second", event_id!("$second")),
+    ] {
+        server
+            .mock_room_send()
+            .body_matches_partial_json(json!({"body": text}))
+            .ok(id)
+            .mock_once()
+            .mount()
+            .await;
+    }
+    let core = core(&server, client).await;
+    let title_id = core
+        .run(SendRawEventParams {
+            room_id: room.to_owned(),
+            event_type: "m.room.message".to_owned(),
+            content: json!({"msgtype": "m.text", "body": "Daily news"}),
+            persona: None,
+        })
+        .await
+        .unwrap();
+    for body in ["First", "Second"] {
+        core.run(
+            serde_json::from_value::<SendParams>(json!({
+                "room_id": room, "thread_root": title_id, "body": body
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let sent: Vec<Value> = server
+                .server()
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|request| request.url.path().contains("/send/m.room.message/"))
+                .map(|request| request.body_json().unwrap())
+                .collect();
+            if sent.len() >= 3 {
+                assert!(sent[0].get("m.relates_to").is_none());
+                for (part, text) in sent[1..].iter().zip(["First", "Second"]) {
+                    assert_eq!(part["body"], text);
+                    assert_eq!(part["m.relates_to"]["rel_type"], "m.thread");
+                    assert_eq!(part["m.relates_to"]["event_id"], headline.as_str());
+                }
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn editing_replies_preserves_mentions_without_repinging() {
     for media_caption in [false, true] {
         for threaded in [false, true] {

@@ -9,6 +9,7 @@
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
   import type { RoomMemberLoader } from '#lib/rooms/room-members.svelte.js';
   import RoomAttachmentsPanel from './RoomAttachmentsPanel.svelte';
+  import AttachmentReader from './media/AttachmentReader.svelte';
   import RoomMembersPanel from './RoomMembersPanel.svelte';
   import RoomNotificationsPanel from './RoomNotificationsPanel.svelte';
   import RoomSearchPanel from './RoomSearchPanel.svelte';
@@ -28,6 +29,7 @@
     historyReachesLatest: boolean;
     onReadHistoryPage: RoomHistoryExportContext['readPage'];
     onReadHistoryCache: RoomHistoryExportContext['readCache'];
+    onReadHistoryAttachments: RoomHistoryExportContext['readAttachments'];
     onClearHistoryCache: RoomHistoryExportContext['clearCache'];
     onJumpToHistoryMessage: (eventId: string) => void;
     autoOpenWidgetId?: string | null;
@@ -53,6 +55,7 @@
     historyReachesLatest,
     onReadHistoryPage,
     onReadHistoryCache,
+    onReadHistoryAttachments,
     onClearHistoryCache,
     onJumpToHistoryMessage,
     autoOpenWidgetId = null,
@@ -76,6 +79,7 @@
     members: () => memberLoader.members,
     readPage: (params) => onReadHistoryPage(params),
     readCache: (params) => onReadHistoryCache(params),
+    readAttachments: (params) => onReadHistoryAttachments(params),
     clearCache: (params) => onClearHistoryCache(params),
     jumpToMessage: (eventId: string) => onJumpToHistoryMessage(eventId),
   } satisfies RoomHistoryExportContext);
@@ -112,6 +116,18 @@
       modal={!desktop}
       {onJump}
       onClose={() => (panels.notificationsOpen = false)}
+    />
+  {/key}
+{/if}
+
+{#if panels.document}
+  {#key panels.document}
+    <AttachmentReader
+      {...panels.document}
+      {roomId}
+      {onJump}
+      modal={!desktop}
+      onClose={() => panels.closeDocument()}
     />
   {/key}
 {/if}

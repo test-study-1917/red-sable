@@ -942,6 +942,20 @@
           "type": "boolean",
           "default": false
         },
+        "longMessageMode": {
+          "title": "Long message delivery",
+          "enum": [
+            "ask",
+            "file",
+            "split"
+          ],
+          "default": "ask"
+        },
+        "longMessageThread": {
+          "title": "Send the body in a thread",
+          "type": "boolean",
+          "default": false
+        },
         "matrixLinkSelector": {
           "title": "External Matrix links",
           "enum": [
@@ -1990,6 +2004,20 @@
         },
         "sendAttachmentsAsGallery": {
           "title": "Combine attachments into a gallery",
+          "type": "boolean",
+          "default": false
+        },
+        "longMessageMode": {
+          "title": "Long message delivery",
+          "enum": [
+            "ask",
+            "file",
+            "split"
+          ],
+          "default": "ask"
+        },
+        "longMessageThread": {
+          "title": "Send the body in a thread",
           "type": "boolean",
           "default": false
         },

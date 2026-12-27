@@ -201,3 +201,20 @@ test('the desktop threads panel stays open across rooms and reloads until it is 
   expect(next.widgetsOpen).toBe(true);
   vi.unstubAllGlobals();
 });
+
+test('document previews replace the active side panel and close on room changes', () => {
+  const panels = new RoomPanels();
+  const document = {
+    eventId: '$file',
+    file: { source: 'mxc://server/1', filename: 'notes.md', mime: null, size: null },
+  };
+  panels.toggleAttachments();
+  panels.openDocument(document);
+  expect(panels.document).toBe(document);
+  expect(panels.attachmentsOpen).toBe(false);
+  panels.toggleSearch();
+  expect(panels.document).toBeNull();
+  panels.openDocument(document);
+  panels.reset();
+  expect(panels.document).toBeNull();
+});

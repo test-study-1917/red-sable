@@ -1,6 +1,7 @@
 import { createContext, untrack } from 'svelte';
 
 import { readText, writeText } from '#lib/platform/local-json.js';
+import type { OpenDocument } from './media/attachment-reader';
 
 const membersStorageKey = 'sable-members-open';
 let desktopMembersPreferred = readText(membersStorageKey) !== 'false';
@@ -21,6 +22,7 @@ function preferDesktopThreads(open: boolean): void {
 export type SidePanel =
   | 'threads'
   | 'attachments'
+  | 'reader'
   | 'search'
   | 'notifications'
   | 'members'
@@ -28,11 +30,14 @@ export type SidePanel =
   | 'widgets';
 
 export class RoomPanels {
+  document = $state.raw<OpenDocument | null>(null);
+  readonly findInDocument = new OpenRoomSearch();
   threadRootId = $state<string | null>(null);
   side = $state<SidePanel | null>(desktopMembersPreferred ? 'desktopMembers' : null);
   swapped = $state(false);
 
   #show(panel: SidePanel | null): void {
+    if (panel !== 'reader') this.document = null;
     this.swapped = this.side !== null && panel !== null && this.side !== panel;
     this.side = panel;
   }
@@ -60,6 +65,15 @@ export class RoomPanels {
   }
   set attachmentsOpen(open: boolean) {
     this.#set('attachments', open);
+  }
+
+  openDocument(document: OpenDocument): void {
+    this.#show('reader');
+    this.document = document;
+  }
+
+  closeDocument(): void {
+    this.#set('reader', false);
   }
 
   get searchOpen(): boolean {
@@ -116,6 +130,7 @@ export class RoomPanels {
   }
 
   openThread(rootEventId: string): void {
+    this.document = null;
     this.swapped = this.side !== null || this.threadRootId !== null;
     this.threadRootId = rootEventId;
     if (this.side !== 'desktopMembers') this.side = null;

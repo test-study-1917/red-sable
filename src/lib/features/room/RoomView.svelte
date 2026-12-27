@@ -99,6 +99,10 @@
   import { RoomUnreadMentions } from './room-unread-mentions.svelte.js';
   import { MemberProfile } from './members/member-profile.svelte.js';
   import { RoomPanels, useOpenRoomSearch } from './room-panels.svelte.js';
+  import { provideAttachmentReader } from './media/attachment-reader';
+  import { forwardToRooms } from './messages/message-selection.svelte.js';
+  import MessageForwardDialog from './messages/MessageForwardDialog.svelte';
+  import { toasts } from '#lib/ui/toasts.svelte.js';
   import { TombstoneJoin } from './room-tombstone-join.svelte.js';
   import RoomCallStage from './RoomCallStage.svelte';
   import RoomCallLayout from './RoomCallLayout.svelte';
@@ -120,6 +124,7 @@
   let { roomId, eventId = null, notifiedEventId = null, room }: Props = $props();
   const core = useCoreClient();
   const panels = new RoomPanels();
+  let forwardingFile = $state<string | null>(null);
   const openRoomSearch = useOpenRoomSearch();
   const memberProfile = new MemberProfile(core);
   onDestroy(() => memberProfile.close());
@@ -274,6 +279,7 @@
     untrack(() => conversation.followRoom());
     conversation.forgetRequestedDetails();
     receiptsOpen = false;
+    forwardingFile = null;
     panels.reset(untrack(() => desktop && !isVoiceRoom));
     threadEventId = null;
     openedLinkedThread = null;
@@ -886,6 +892,7 @@
 
   $effect(() =>
     openRoomSearch.register(() => {
+      if (panels.findInDocument.run()) return;
       if (!desktop) searchInRoom(resolvedRoomId);
       else if (!panels.searchOpen) panels.toggleSearch();
     })
@@ -944,9 +951,62 @@
     onVotePoll: conversation.votePoll,
     onEndPoll: conversation.endPoll,
   };
+
+  function composeFromDocument(action: () => void): void {
+    if (desktop || !panels.document) return action();
+    panels.closeDocument();
+    void afterOverlayPops().then(action);
+  }
+
+  provideAttachmentReader({
+    open: (document) => {
+      if (panels.threadRootId) closeThread();
+      panels.openDocument(document);
+    },
+    find: panels.findInDocument,
+    get canPost() {
+      return canPost;
+    },
+    reply: (eventId, quote) =>
+      composeFromDocument(() =>
+        timelineCallbacks.onReply?.(eventId, {
+          of: eventId,
+          body: quote.body,
+          html: null,
+          selectedQuote: quote,
+        })
+      ),
+    insertQuote: (text) => composeFromDocument(() => timelineCallbacks.onQuoteMarkdown?.(text)),
+    copyLink: copyEventLink,
+    canForward: (eventId) =>
+      timeline.items.find((item) => item.event_id === eventId)?.forwardable ?? true,
+    forward: (eventId) => {
+      forwardingFile = eventId;
+    },
+  });
 </script>
 
 <PageTitle title={pageTitle} />
+
+{#if forwardingFile}
+  {@const sourceId = forwardingFile}
+  <MessageForwardDialog
+    bind:open={
+      () => forwardingFile !== null,
+      (open) => {
+        if (!open) forwardingFile = null;
+      }
+    }
+    onForward={(toRoomIds, includeMetadata) => {
+      void forwardToRooms(core.rpc, personas, roomList, {
+        roomId: resolvedRoomId,
+        eventId: sourceId,
+        toRoomIds,
+        includeMetadata,
+      }).catch(() => toasts.error(i18n.t('errors.actionFailed')));
+    }}
+  />
+{/if}
 
 {#snippet inlineEditor()}
   <InlineEdit {conversation} roomId={resolvedRoomId} />
@@ -1211,6 +1271,7 @@
     historyReachesLatest={timeline.reachesLatest}
     onReadHistoryPage={core.rpc.timeline.historyPage}
     onReadHistoryCache={core.rpc.timeline.historyCache}
+    onReadHistoryAttachments={core.rpc.timeline.historyAttachments}
     onClearHistoryCache={core.rpc.timeline.historyClear}
     onJumpToHistoryMessage={jumpToEvent}
     {desktop}

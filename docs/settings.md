@@ -157,6 +157,8 @@ accepts the same settings except those marked deployment only.
 - `composerVoiceButton` (Voice message button): `true` or `false`. Default `true`.
 - `sendAttachmentAsCaption` (Use message text as attachment caption): `true` or `false`. Default `true`.
 - `sendAttachmentsAsGallery` (Combine attachments into a gallery): `true` or `false`. Default `false`.
+- `longMessageMode` (Long message delivery): One of `ask`, `file`, `split`. Default `ask`.
+- `longMessageThread` (Send the body in a thread): `true` or `false`. Default `false`.
 - `imageMetadata` (Image metadata): One of `location`, `all`, `keep`. Default `location`. Deployment only.
 - `matrixLinkSelector` (External Matrix links): One of `sable`, `matrix`, `custom`. Default `sable`.
 - `matrixLinkCustom` (Custom link host): Text. Default empty.

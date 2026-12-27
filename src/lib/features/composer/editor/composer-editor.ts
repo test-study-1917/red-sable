@@ -715,6 +715,7 @@ export interface ComposerEditorOptions {
   onOffer?: (offer: ComposerOffer | null) => void;
   onNavigate: (key: NavigationKey) => boolean;
   onFiles: (files: File[]) => void;
+  onTextPaste?: () => void;
   onLinkRequest: () => void;
   mentionName?: (userId: string) => string | null;
   onSpoilerRequest: () => void;
@@ -968,11 +969,12 @@ export class ComposerEditor {
           }),
           markViews: composerMarkViews,
           attributes: () => this.domAttributes(),
-          handlePaste: (pasteView, event, slice) =>
-            this.handleFiles(filesFrom(event.clipboardData)) ||
-            this.handlePastedImages(slice) ||
-            this.linkSelection(pasteView, slice) ||
-            this.pasteAsText(pasteView, event),
+          handlePaste: (pasteView, event, slice) => {
+            if (this.handleFiles(filesFrom(event.clipboardData)) || this.handlePastedImages(slice))
+              return true;
+            if (this.options.onTextPaste) queueMicrotask(this.options.onTextPaste);
+            return this.linkSelection(pasteView, slice) || this.pasteAsText(pasteView, event);
+          },
           transformPastedHTML: lineDivsAsBreaks,
           transformPasted: (slice, pasteView) =>
             this.pastedMentions(pasteView.state, openLoneParagraph(slice)),

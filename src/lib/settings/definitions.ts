@@ -461,6 +461,8 @@ const SETTINGS = {
   }),
   sendAttachmentAsCaption: toggle(true, { account: true }),
   sendAttachmentsAsGallery: toggle(false, { account: true }),
+  longMessageMode: choice(['ask', 'file', 'split'], 'ask', { account: true }),
+  longMessageThread: toggle(false, { account: true }),
   confirmExternalLinks: toggle(false),
   trustedLinkDomains: text(''),
   imageMetadata: choice<ImageMetadata>(['location', 'all', 'keep'], 'location'),

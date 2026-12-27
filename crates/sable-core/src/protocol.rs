@@ -2216,6 +2216,21 @@ pub struct SelectedQuote {
     pub text: String,
     pub start: u32,
     pub end: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    pub attachment: Option<AttachmentQuote>,
+}
+
+/// For a file the snapshot holds only a short excerpt. The offset identifies
+/// the selected passage in the original file or its rendered Markdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct AttachmentQuote {
+    pub offset: u32,
+    pub rendered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    pub gallery_index: Option<u32>,
 }
 
 /// The SDK loads the body lazily, so it is absent for an event we have never

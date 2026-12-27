@@ -28,6 +28,7 @@ function openRoomHistory(
     members: () => [],
     readPage,
     readCache: () => Promise.resolve({ items: [], cursor: null, has_undecryptable_events: false }),
+    readAttachments: () => Promise.resolve({ items: [] }),
     clearCache: () => Promise.resolve(null),
     jumpToMessage: () => {},
     ...overrides,
@@ -400,4 +401,79 @@ test('cancelled and stale results cannot complete or expand a partial export', a
   expect(dialog.getByText('查询完成 · 共 1 条')).toBeVisible();
   expect(dialog.queryByText('Stale result')).toBeNull();
   expect(dialog.queryByText(/无法解密/)).toBeNull();
+});
+
+test('queries local text files first and only downloads missing matches on demand', async () => {
+  const attachment = {
+    source: 'mxc://example.org/daily',
+    filename: 'daily.md',
+    mime: 'text/markdown',
+    size: 200,
+  };
+  const ids = ['cached', 'remote', 'remaining'];
+  const files = ids.map((id) => ({
+    ...timelineItem(id),
+    content: {
+      ...attachment,
+      kind: 'file' as const,
+      caption: null,
+      html: null,
+      external_url: null,
+    },
+  }));
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<RoomHistoryExportContext['readAttachments']>>>();
+  const readAttachments = vi.fn<RoomHistoryExportContext['readAttachments']>((params) => {
+    if (params.download) return pending.promise;
+    return Promise.resolve({
+      items: params.event_ids.map((event_id) => ({
+        event_id,
+        file: attachment,
+        cached: event_id === '$cached',
+        hit:
+          event_id === '$cached' && params.query === '预算'
+            ? { snippet: '今年预算已发布', start: 2 }
+            : null,
+      })),
+    });
+  });
+  const readPage = vi.fn<RoomHistoryExportContext['readPage']>();
+  const { panel, download } = openRoomHistory(readPage, {
+    timelineItems: () => files,
+    readAttachments,
+  });
+  await fireEvent.click(panel.getByRole('button', { name: '查看及导出聊天记录' }));
+  await fireEvent.input(panel.getByLabelText('搜索聊天记录'), { target: { value: '预算' } });
+  await panel.findByText('今年预算已发布');
+  expect(readAttachments.mock.calls.every(([params]) => !params.download)).toBe(true);
+  await fireEvent.click(panel.getByRole('button', { name: '补读文本附件（2）' }));
+  expect(readAttachments.mock.calls.at(-1)?.[0]).toMatchObject({
+    download: true,
+    room_id: '!room:example.org',
+    query: '预算',
+  });
+  await fireEvent.click(panel.getByRole('button', { name: '停止补读附件' }));
+  await act(() => {
+    pending.resolve({
+      items: [
+        {
+          event_id: '$remote',
+          file: attachment,
+          cached: true,
+          hit: { snippet: '过期预算', start: 2 },
+        },
+      ],
+    });
+  });
+  expect(panel.queryByText('过期预算')).toBeNull();
+  expect(readAttachments.mock.calls.filter(([params]) => params.download)).toHaveLength(1);
+  expect(readPage).not.toHaveBeenCalled();
+  await fireEvent.click(panel.getByRole('button', { name: /导出已载入记录/ }));
+  await fireEvent.click(panel.getByRole('button', { name: 'TXT (.txt)' }));
+  const exported = download.mock.lastCall?.[0];
+  assert(exported instanceof Blob);
+  const contents = await exported.text();
+  expect(contents).toContain('daily.md');
+  expect(contents).not.toContain('今年预算已发布');
+  expect(contents).not.toContain(attachment.source);
 });

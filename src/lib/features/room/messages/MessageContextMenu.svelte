@@ -13,7 +13,7 @@
   import MessageQuickReactions from './MessageQuickReactions.svelte';
   import { scrollHint } from '#lib/ui/scroll-hint.js';
 
-  let { menu }: { menu: OpenMessageMenu } = $props();
+  let { menu, portal }: { menu: OpenMessageMenu; portal?: HTMLElement } = $props();
 
   let open = $derived(menu.id !== null && menu.actions !== null);
   let anchor = $derived.by(() => {
@@ -34,7 +34,7 @@
   {#if open && menu.actions}
     {@const actions = menu.actions()}
     {@const rows = messageMenuRows(actions)}
-    <ContextMenu.Portal>
+    <ContextMenu.Portal to={portal}>
       <ContextMenu.Content
         dir={currentDirection()}
         class="menu-surface message-menu"

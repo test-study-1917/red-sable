@@ -24,6 +24,7 @@ use crate::protocol::{
 };
 use crate::{ResultExt, SignedIn};
 
+pub(crate) mod attachments;
 pub(crate) mod local;
 
 pub(crate) const HISTORY_BATCH: u8 = 100;

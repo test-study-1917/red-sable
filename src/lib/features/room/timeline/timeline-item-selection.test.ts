@@ -3,6 +3,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { copyText } from '#lib/platform/clipboard.js';
+import { quotePosition, quotedDocument } from '../messages/selected-quote.js';
 
 import { selectedText, withSelectedText } from './timeline-item-selection';
 
@@ -35,6 +36,39 @@ test('reads a selection made inside the row', () => {
   expect(selectedText(message)).toBe('hello');
 });
 
+test('a file reply carries only the passage and nearby context with its exact occurrence', async () => {
+  const { selectedQuote } = await import('./timeline-item-selection');
+  const body = '每日新闻 😀 '.repeat(1000);
+  const message = row(body);
+  const offset = body.lastIndexOf('新闻');
+  select(message.firstChild as Node, offset, offset + 2);
+  const quote = selectedQuote(message, { rendered: true, galleryIndex: 1 });
+  if (!quote) throw new Error('expected a file quote');
+  expect(quote.text).toBe('新闻');
+  expect(quote.body.length).toBeLessThanOrEqual(322);
+  expect(quote.attachment).toEqual({ offset, rendered: true, gallery_index: 1 });
+  expect(quotePosition(body, quote)).toBe(offset);
+  const file = {
+    kind: 'file',
+    filename: 'news.md',
+    caption: null,
+    mime: 'text/markdown',
+    size: null,
+    source: 'mxc://example.org/new',
+  } as const;
+  const doc = quotedDocument(
+    '$news',
+    {
+      kind: 'gallery',
+      body: '',
+      html: '',
+      items: [{ ...file, source: 'mxc://example.org/old' }, file],
+    },
+    quote
+  );
+  expect(doc).toEqual({ eventId: '$news', file, galleryIndex: 1, mode: 'rendered', quote });
+});
+
 test('ignores a collapsed selection, a missing row and a selection elsewhere', () => {
   const message = row('hello world');
   const other = row('elsewhere');
@@ -64,6 +98,7 @@ test('captures only message body text and keeps the exact repeated occurrence', 
   document.body.append(message);
   select(message.querySelector('b')?.firstChild as Node, 0, 5);
   expect(selectedQuote(message)).toEqual({
+    attachment: null,
     body: 'hello hello world',
     text: 'hello',
     start: 6,
@@ -83,6 +118,7 @@ test('captures selections across formatting and line breaks', async () => {
   range.setEnd(message.querySelectorAll('p')[1].firstChild as Node, 7);
   getSelection()?.addRange(range);
   expect(selectedQuote(message)).toEqual({
+    attachment: null,
     body: '你好 world\nnext 😀',
     text: 'world\nnext 😀',
     start: 3,
@@ -98,6 +134,7 @@ test('does not expose hidden spoilers in a reply snapshot', async () => {
   document.body.append(message);
   select(message.querySelector('.formatted-body')?.lastChild as Node, 1, 7);
   expect(selectedQuote(message)).toEqual({
+    attachment: null,
     body: '[Spoiler] public',
     text: 'public',
     start: 10,

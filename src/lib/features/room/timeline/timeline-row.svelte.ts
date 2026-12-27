@@ -26,11 +26,13 @@ import { matrixLinkDestination, parseMatrixLink, type MatrixLink } from '#lib/ro
 import { useRoomList } from '#lib/rooms/room-list.svelte.js';
 
 import { useSenderColors } from '../members/members.js';
+import { getAttachmentReader } from '../media/attachment-reader';
 import { hasSenderRoles, useSenderRoles } from '../members/sender-roles.js';
 import { MessageSwipe } from '../messages/message-swipe.svelte.js';
 import type { SwipeSide } from '../messages/message-swipe';
 import { messageGesture, type MessageGesture } from '../messages/message-gestures';
 import { useMessageMenu } from '../messages/message-menu-open.svelte.js';
+import { androidQuoteMenu } from '../messages/android-quote.js';
 import { hasMessageSelection, useMessageSelection } from '../messages/message-selection.svelte.js';
 import type { MessageActions } from '../messages/message-menu-items';
 import { useMessageDialogs } from '../messages/message-dialogs.svelte.js';
@@ -46,9 +48,10 @@ import {
   QUOTE_HIGHLIGHT_DURATION,
   quoteFocus,
   revealQuote,
+  setQuoteFocus,
 } from '../messages/quote-focus.svelte.js';
 import { sendStatus } from './send-status';
-import { markQuote } from '../messages/selected-quote.js';
+import { markQuote, quotedDocument } from '../messages/selected-quote.js';
 import { selectedQuote, selectedText, withSelectedText } from './timeline-item-selection';
 
 function canSelectText(target: EventTarget | null): boolean {
@@ -143,6 +146,7 @@ export class TimelineRow {
   readonly core = useCoreClient();
   readonly dialogs = useMessageDialogs();
   readonly menu = useMessageMenu();
+  readonly #reader = getAttachmentReader();
   readonly selection = hasMessageSelection() ? useMessageSelection() : null;
   readonly profiles = new TimelineItemProfiles(this.core);
   readonly engagement = new TimelineItemEngagement(() => this.element);
@@ -222,6 +226,12 @@ export class TimelineRow {
         Date.now() - target.startedAt >= QUOTE_HIGHLIGHT_DURATION
       )
         return;
+      if (target.quote.attachment) {
+        const document = quotedDocument(target.eventId, item.content, target.quote);
+        setQuoteFocus(null);
+        if (document) this.#reader?.open(document);
+        return;
+      }
       const body = node.querySelector<HTMLElement>('.message-main .formatted-body');
       if (!body) return;
       const clear = markQuote(body, target.quote);
@@ -377,6 +387,11 @@ export class TimelineRow {
     this.element = node;
     const detachSwipe = this.swipe.attach(node);
     const offClick = on(node, 'click', this.#onRowClick);
+    const detachNative = androidQuoteMenu(node, () => {
+      if (this.selecting || !this.actionable) return null;
+      const quote = selectedQuote(node);
+      return quote ? this.selectionActions(quote.text, quote) : null;
+    });
     let timer: ReturnType<typeof setTimeout>;
     const scheduleSelection = () => {
       clearTimeout(timer);
@@ -400,11 +415,11 @@ export class TimelineRow {
         );
       }, 450);
     };
-    const detachSelection = on(document, 'selectionchange', scheduleSelection);
+    const detachSelection = detachNative ?? on(document, 'selectionchange', scheduleSelection);
     const release = () => {
       if (this.#touchSelection !== 'holding') return;
       this.#touchSelection = 'released';
-      scheduleSelection();
+      if (!detachNative) scheduleSelection();
     };
     const detachRelease = on(window, 'pointerup', release);
     const detachCancel = on(window, 'pointercancel', release);

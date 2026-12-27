@@ -32,6 +32,16 @@ export type AttachmentInfoView = {
 	gif: boolean | null,
 };
 
+/**
+ *  For a file the snapshot holds only a short excerpt. The offset identifies
+ *  the selected passage in the original file or its rendered Markdown.
+ */
+export type AttachmentQuote = {
+	offset: number,
+	rendered: boolean,
+	gallery_index: number | null,
+};
+
 /**  MSC4549 track details from an `m.audio` event's `info`. */
 export type AudioMetadataView = {
 	title: string | null,
@@ -514,6 +524,18 @@ export type HierarchySection = {
 	space_action: LobbyAction | null,
 };
 
+export type HistoryAttachment = {
+	event_id: string,
+	file: HistoryTextFile,
+	hit: HistoryAttachmentHit | null,
+	cached: boolean,
+};
+
+export type HistoryAttachmentHit = {
+	snippet: string,
+	start: number,
+};
+
 export type HistoryCacheCursor = {
 	timestamp: number,
 	event_id: string,
@@ -523,6 +545,13 @@ export type HistoryPageCursor = {
 	from: string,
 	stop_at: string | null,
 	through: number | null,
+};
+
+export type HistoryTextFile = {
+	filename: string,
+	source: string,
+	mime: string | null,
+	size: number | null,
 };
 
 export type HistoryVisibilityView = "shared" | "invited" | "joined" | "world_readable";
@@ -751,6 +780,7 @@ export type LocalHistoryItem = {
 	kind: LocalHistoryKind,
 	body: string,
 	links: string[],
+	attachment: HistoryAttachment | null,
 };
 
 export type LocalHistoryKind = "message" | "image" | "video" | "file";
@@ -2067,6 +2097,7 @@ export type SelectedQuote = {
 	text: string,
 	start: number,
 	end: number,
+	attachment: AttachmentQuote | null,
 };
 
 export type SendAttachmentRequest = {
@@ -4181,6 +4212,14 @@ export type Rpc = {
 	cursor: LocalHistoryCursor | null,
 	session_only: boolean,
 }>;
+    historyAttachments: (params: {
+	room_id: string,
+	event_ids: string[],
+	query: string,
+	download: boolean,
+}) => Promise<{
+	items: HistoryAttachment[],
+}>;
     historyClear: (params: {
 	room_id: string,
 }) => Promise<null>;
@@ -4658,6 +4697,7 @@ export type RpcMethods = {
   'timeline.history_page': Rpc['timeline']['historyPage'];
   'timeline.history_cache': Rpc['timeline']['historyCache'];
   'timeline.history_local': Rpc['timeline']['historyLocal'];
+  'timeline.history_attachments': Rpc['timeline']['historyAttachments'];
   'timeline.history_clear': Rpc['timeline']['historyClear'];
   'timeline.list_threads': Rpc['timeline']['listThreads'];
   'timeline.thread_replies': Rpc['timeline']['threadReplies'];
@@ -5079,6 +5119,7 @@ export function createRpc(call: RpcCall): Rpc {
       historyPage: (params) => call('timeline.history_page', params) as ReturnType<Rpc['timeline']['historyPage']>,
       historyCache: (params) => call('timeline.history_cache', params) as ReturnType<Rpc['timeline']['historyCache']>,
       historyLocal: (params) => call('timeline.history_local', params) as ReturnType<Rpc['timeline']['historyLocal']>,
+      historyAttachments: (params) => call('timeline.history_attachments', params) as ReturnType<Rpc['timeline']['historyAttachments']>,
       historyClear: (params) => call('timeline.history_clear', params) as ReturnType<Rpc['timeline']['historyClear']>,
       listThreads: (params) => call('timeline.list_threads', params) as ReturnType<Rpc['timeline']['listThreads']>,
       threadReplies: (params) => call('timeline.thread_replies', params) as ReturnType<Rpc['timeline']['threadReplies']>,

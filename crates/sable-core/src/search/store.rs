@@ -540,6 +540,7 @@ impl Store {
     /// Deletes the oldest documents until the database fits `budget`, and
     /// returns the rooms that lost some.
     pub(super) async fn evict_to(&self, budget: u64) -> Result<Vec<OwnedRoomId>> {
+        self.discard_text_if_full(budget).await?;
         let mut evicted = HashSet::new();
         for _ in 0..EVICTION_ROUNDS {
             if self.used_bytes().await? <= budget {

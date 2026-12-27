@@ -602,6 +602,7 @@ jobs:
           for apk in "${apks[@]}"; do
             mise exec -- "$apksigner" verify --print-certs "$apk"
             expected_id=moe.sable.client
+            [[ "$apk" != *-foss.apk ]] || expected_id=app.redsable.android
             [ "$IS_NIGHTLY" != 'true' ] || expected_id=moe.sable.next.nightly
             [ "$(mise exec -- apkanalyzer manifest application-id "$apk")" = "$expected_id" ] || exit 1
             [ "$(mise exec -- apkanalyzer manifest version-name "$apk")" = "$VERSION" ] || exit 1

@@ -163,6 +163,7 @@ async function open(
     clearCache: () => Promise.resolve(null),
     jumpToMessage: vi.fn(),
     readCache,
+    readAttachments: () => Promise.resolve({ items: [] }),
     readPage,
   };
   render(RoomHistoryExportTools, { context: new Map([[HISTORY_EXPORT_CONTEXT, source]]) });
@@ -240,7 +241,9 @@ test('a non-advancing empty cross-room page stops the local search', async () =>
   const readPage = vi.fn(() =>
     Promise.resolve({ items: [], cursor: { timestamp: 12, id: 2 }, session_only: false })
   );
-  render(LocalHistoryResults, { props: { readPage, roomName: () => '', jump: vi.fn() } });
+  render(LocalHistoryResults, {
+    props: { readPage, roomName: () => '', jump: vi.fn(), preview: vi.fn() },
+  });
   expect(await screen.findByText('无法读取本机记录，请重试。')).toBeVisible();
   expect(readPage).toHaveBeenCalledTimes(2);
   expect(warn).toHaveBeenCalledOnce();

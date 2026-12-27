@@ -201,6 +201,9 @@ test('the worker upgrades the original SQLite index and keeps its crawl checkpoi
   try {
     await first.batch(database, [
       ['DROP TRIGGER doc_deleted', []],
+      ['DROP TRIGGER history_text_deleted', []],
+      ['DROP TRIGGER history_text_updated', []],
+      ['DROP TABLE history_text', []],
       ['DROP INDEX doc_by_attachment', []],
       ['ALTER TABLE doc DROP COLUMN attachment', []],
       ['DROP TABLE fts_vocab', []],

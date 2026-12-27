@@ -854,7 +854,7 @@ test('carries selected reply metadata through the attachment boundary', async ()
   const boundary = createCoreWorkerBoundary(Promise.resolve(core));
   const port = new FakePort();
   boundary.connect(port);
-  const selectedQuote = { body: 'Hello world', text: 'world', start: 6, end: 11 };
+  const selectedQuote = { body: 'Hello world', text: 'world', start: 6, end: 11, attachment: null };
   await port.send({
     id: 1,
     attachment: {

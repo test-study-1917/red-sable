@@ -28,14 +28,17 @@ export function withSelectedText(base: MessageActions, text: string): MessageAct
   };
 }
 
-export function selectedQuote(row: HTMLElement | null): SelectedQuote | null {
+export function selectedQuote(
+  row: HTMLElement | null,
+  attachment?: { rendered: boolean; galleryIndex?: number }
+): SelectedQuote | null {
   const selection = getSelection();
   if (!row || !selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
-  const body = (
+  const anchor =
     selection.anchorNode instanceof Element
       ? selection.anchorNode
-      : selection.anchorNode?.parentElement
-  )?.closest<HTMLElement>('.formatted-body');
+      : selection.anchorNode?.parentElement;
+  const body = attachment ? row : anchor?.closest<HTMLElement>('.formatted-body');
   if (!body || !row.contains(body) || !body.contains(selection.focusNode)) return null;
   if (body.closest('.reply-preview, .quoted-source')) return null;
   const range = selection.getRangeAt(0);
@@ -61,5 +64,20 @@ export function selectedQuote(row: HTMLElement | null): SelectedQuote | null {
   if (start === null) return null;
   const text = doc.body.slice(start, end);
   if (!text.trim()) return null;
-  return { body: doc.body, text, start, end };
+  if (attachment) {
+    const before = doc.body.slice(Math.max(0, start - 160), start).replace(/^[\uDC00-\uDFFF]/u, '');
+    const after = doc.body.slice(end, end + 160).replace(/[\uD800-\uDBFF]$/u, '');
+    return {
+      body: before + text + after,
+      text,
+      start: before.length,
+      end: before.length + text.length,
+      attachment: {
+        offset: start,
+        rendered: attachment.rendered,
+        gallery_index: attachment.galleryIndex ?? null,
+      },
+    };
+  }
+  return { body: doc.body, text, start, end, attachment: null };
 }

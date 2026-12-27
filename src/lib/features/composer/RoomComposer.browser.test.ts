@@ -611,6 +611,47 @@ test('code pasted from an editor keeps its lines and indentation in plain mode',
   await expect.poll(() => editor().innerText).toBe('```\nfn main() {\n    let x = 1;\n}');
 });
 
+test.each([true, false])(
+  'a phone thread checkbox never sends or consumes a long first line (rich=%s)',
+  async (rich) => {
+    await page.viewport(390, 844);
+    Object.assign(document.body.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'flex-end',
+      minHeight: '100vh',
+    });
+    const onSendThreadRoot = vi.fn(() => Promise.resolve('$thread'));
+    const { screen, composer, editor, sent } = await mount(
+      rich,
+      { longMessageMode: 'ask', longMessageThread: false },
+      { onSendThreadRoot }
+    );
+    const first = '首段'.repeat(11000);
+    const data = new DataTransfer();
+    data.setData('text/plain', first + '\n\n最后一段');
+    await userEvent.click(composer);
+    editor().dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+    );
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Send the body in a thread' }));
+    const input = screen.getByRole('textbox', { name: 'Title in the room' });
+    await expect.element(input).toHaveValue('');
+    await userEvent.fill(input, 'Custom title');
+    expect(onSendThreadRoot).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Split automatically', exact: true }));
+    await expect.poll(() => sent.length).toBe(2);
+    expect(onSendThreadRoot).toHaveBeenCalledOnce();
+    expect(
+      sent
+        .map((part) => part.body)
+        .join('')
+        .replaceAll('\n', '')
+    ).toBe(first + '最后一段');
+  }
+);
+
 test('a failed send keeps the draft and retries from inside the composer', async () => {
   let fail = true;
   const onSend = vi.fn((_roomId: string, _body: string, _formatted: string | null) =>
@@ -633,6 +674,46 @@ test('a failed send keeps the draft and retries from inside the composer', async
   await expect.poll(() => editor().textContent).toBe('');
   expect(onSend).toHaveBeenCalledTimes(2);
 });
+
+test.each([390, 1280])(
+  'a long paste previews the actual segments before sending at %i px',
+  async (width) => {
+    await page.viewport(width, 844);
+    Object.assign(document.body.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'flex-end',
+      minHeight: '100vh',
+    });
+    const { screen, composer, sent, editor } = await mount(false, { longMessageMode: 'ask' });
+    await userEvent.click(composer);
+    const data = new DataTransfer();
+    data.setData('text/plain', '闻'.repeat(21000) + '完');
+    editor().dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+    );
+    const split = screen.getByRole('button', { name: 'Split automatically', exact: true });
+    await expect.element(split).toBeVisible();
+    expect(sent).toHaveLength(0);
+    if (width === 390) {
+      await userEvent.click(screen.getByRole('button', { name: 'Preview Split automatically' }));
+      const dialog = screen.getByRole('dialog');
+      await expect.element(dialog).toBeVisible();
+      await expect.element(dialog.getByText('Message 2 of 2')).toBeInTheDocument();
+      await userEvent.click(dialog.getByRole('button', { name: 'Back' }));
+      await expect.element(split).toBeVisible();
+      await userEvent.click(split);
+    }
+    if (width === 1280) {
+      await userEvent.keyboard('{ArrowDown}');
+      await userEvent.click(screen.getByRole('button', { name: 'Next message' }));
+      await expect.element(screen.getByText('Message 2 of 2')).toBeVisible();
+      await userEvent.click(split);
+    }
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent.map((part) => part.body).join('')).toBe(data.getData('text/plain'));
+  }
+);
 
 const SCHEDULE_PRESS_MS = 800;
 

@@ -122,6 +122,34 @@ fn an_encrypted_database_holds_no_plaintext_and_needs_its_key() {
 }
 
 #[test]
+fn history_text_upgrade_preserves_v2_messages_and_removes_hits_on_redaction() {
+    let directory = tempfile::tempdir().unwrap();
+    let location = Location::File(directory.path().join(DATABASE));
+    let db = open_connection(&location, None).unwrap();
+    db.execute_batch(
+        "DROP TRIGGER history_text_updated;
+         DROP TRIGGER history_text_deleted;
+         DROP TABLE history_text;
+         INSERT INTO doc VALUES (42, '!test:localhost', '$old', 1, '@alice:localhost', 0, 1, x'01');
+         INSERT INTO fts(rowid, text) VALUES(42, 'legacy');
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(db);
+    let db = open_connection(&location, None).unwrap();
+    sable_sql::verify_index(&db).unwrap();
+    db.execute_batch(
+        "INSERT INTO history_text(rowid, folded) VALUES (42, '每日新闻');
+         DELETE FROM doc WHERE event_id = '$old';",
+    )
+    .unwrap();
+    let files: i64 = db
+        .query_row("SELECT count(*) FROM history_text", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(files, 0);
+}
+
+#[test]
 fn a_plaintext_database_is_encrypted_when_an_account_gets_a_key() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(DATABASE);
@@ -146,7 +174,10 @@ fn a_plaintext_database_is_encrypted_when_an_account_gets_a_key() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP INDEX doc_by_attachment;
+            "DROP TRIGGER history_text_deleted;
+             DROP TRIGGER history_text_updated;
+             DROP TABLE history_text;
+             DROP INDEX doc_by_attachment;
              ALTER TABLE doc DROP COLUMN attachment;
              PRAGMA user_version = 1;",
         )

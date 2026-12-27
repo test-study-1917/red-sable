@@ -30,7 +30,7 @@ import { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
 import type { ComposerContext } from '#lib/composer/composer-context.js';
 import { invalidatePacks } from '#lib/emoji/load-packs.js';
 import { pendingReport } from '#lib/features/feedback/report-problem.svelte.js';
-import { setPreference } from '#lib/settings/preferences.svelte.js';
+import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 import { REORDER_DRAG_TYPE } from '#lib/ui/drag-list.js';
 import {
   adoptDraftDocuments,
@@ -60,6 +60,8 @@ afterEach(() => {
   setPreference('richTextComposer', true);
   setPreference('sendAttachmentAsCaption', true);
   setPreference('sendAttachmentsAsGallery', true);
+  setPreference('longMessageMode', 'ask');
+  setPreference('longMessageThread', false);
   setPreference('enterForNewline', 'send');
   setPreference('botCommands', true);
 });
@@ -179,6 +181,7 @@ interface ComposerProps {
     mentions: { user_ids: string[]; room: boolean }
   ) => Promise<unknown>;
   onSendGif?: () => Promise<void>;
+  onSendThreadRoot?: (roomId: string, title: string) => Promise<string>;
   onSendBotCommand?: (
     roomId: string,
     bot: string,
@@ -1319,10 +1322,8 @@ test('a failed send offers a retry that sends the restored message', async () =>
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test.each([
-  ['denied', 'You do not have permission to send that here'],
-  ['message_too_large', 'This message is too large to send. Shorten it and try again.'],
-])('a %s send keeps the draft and can be dismissed but not retried', async (code, message) => {
+test('a denied send keeps the draft and can be dismissed but not retried', async () => {
+  const code = 'denied';
   const refused = Object.assign(new Error(code), { detail: { code } });
   writeDraft('!room:example.org', {
     doc: textDoc('hold on').toJSON(),
@@ -1334,12 +1335,190 @@ test.each([
 
   submit();
   const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(message);
+  expect(alert).toHaveTextContent('You do not have permission to send that here');
   expect(editorText()).toBe('hold on');
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
   await press(screen.getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('an oversize rejection restores the editor and offers a choice instead of an error', async () => {
+  const roomId = '!large:example.org';
+  writeDraft(roomId, { doc: textDoc('hold on').toJSON(), staged: [], nextStagedId: 0 });
+  const refused = Object.assign(new Error('too large'), { detail: { code: 'message_too_large' } });
+  const onSend = vi.fn(() => Promise.reject(refused));
+  const onSendAttachment = vi.fn(() => Promise.resolve());
+  setup({ roomId, onSend, onSendAttachment });
+  await flushed();
+  submit();
+  await screen.findByRole('button', { name: 'Send as a Markdown file' });
+  expect(editorText()).toBe('hold on');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await press(screen.getByRole('button', { name: 'Send as a Markdown file' }));
+  await vi.waitFor(() => {
+    expect(onSendAttachment).toHaveBeenCalledOnce();
+  });
+  expect(onSend).toHaveBeenCalledOnce();
+});
+
+test('a long paste can be dismissed and only remembers a choice on send', async () => {
+  const roomId = '!large:example.org';
+  const onSendAttachment = vi.fn((_room: string, _file: File) => Promise.resolve());
+  const text = '# News\n\n' + '闻'.repeat(22000);
+  setPreference('richTextComposer', false);
+  setup({ roomId, onSendAttachment });
+  await flushed();
+  await press(screen.getByRole('combobox'));
+  await user.paste(text);
+  await press(await screen.findByRole('checkbox', { name: 'Set as default' }));
+  await press(screen.getByRole('button', { name: 'Close' }));
+  expect(preferences.longMessageMode).toBe('ask');
+  expect(editorText()).toContain('闻'.repeat(22000));
+  expect(onSendAttachment).not.toHaveBeenCalled();
+  submit();
+  await press(await screen.findByRole('checkbox', { name: 'Set as default' }));
+  await press(screen.getByRole('button', { name: 'Send as a Markdown file' }));
+  expect(preferences.longMessageMode).toBe('file');
+  await vi.waitFor(() => {
+    expect(onSendAttachment).toHaveBeenCalledOnce();
+  });
+  expect(await onSendAttachment.mock.calls[0][1].text()).toBe(text);
+});
+
+test('retry after a thread title keeps the same destination and skips delivered parts', async () => {
+  const roomId = '!large:example.org';
+  const text = '文'.repeat(55000);
+  setPreference('richTextComposer', false);
+  const onSendThreadRoot = vi.fn(() => Promise.resolve('$news'));
+  const onSend = vi
+    .fn((..._args: unknown[]) => Promise.resolve())
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('offline'));
+  writeDraft(roomId, { doc: textDoc('# News\n\n' + text).toJSON(), staged: [], nextStagedId: 0 });
+  setup({ roomId, onSend, onSendThreadRoot });
+  await flushed();
+  submit();
+  await press(await screen.findByRole('checkbox', { name: 'Send the body in a thread' }));
+  const title = screen.getByRole('textbox', { name: 'Title in the room' });
+  expect(title).toHaveValue('News');
+  await fireEvent.input(title, { target: { value: 'New title' } });
+  await press(screen.getByRole('checkbox', { name: 'Set as default' }));
+  await press(screen.getByRole('button', { name: 'Split automatically' }));
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(preferences.longMessageMode).toBe('split');
+  expect(preferences.longMessageThread).toBe(true);
+  expect(onSend).toHaveBeenCalledTimes(2);
+  await press(screen.getByRole('combobox'));
+  await user.paste('next draft');
+  await press(retry);
+  await vi.waitFor(() => {
+    expect(onSend).toHaveBeenCalledTimes(4);
+  });
+  expect(editorText()).toBe('next draft');
+  expect(onSendThreadRoot).toHaveBeenCalledExactlyOnceWith(roomId, 'New title');
+  expect(
+    onSend.mock.calls.every((args) => (args[6] as { threadRoot: string }).threadRoot === '$news')
+  ).toBe(true);
+  expect(
+    onSend.mock.calls
+      .filter((_, index) => index !== 1)
+      .map((args) => args[1])
+      .join('')
+  ).toBe(text);
+});
+
+test('a saved thread default asks for a missing title and never nests threads', async () => {
+  const roomId = '!news:example.org';
+  const doc: unknown = textDoc('文'.repeat(22000)).toJSON();
+  setPreference('longMessageMode', 'split');
+  setPreference('longMessageThread', true);
+  const onSendThreadRoot = vi.fn(() => Promise.resolve('$news'));
+  const onSend = vi.fn((..._args: unknown[]) => Promise.resolve());
+  writeDraft(roomId, { doc, staged: [], nextStagedId: 0 });
+  const view = setup({ roomId, onSend, onSendThreadRoot });
+  await flushed();
+  submit();
+  expect(await screen.findByRole('textbox', { name: 'Title in the room' })).toHaveValue('');
+  expect(onSendThreadRoot).not.toHaveBeenCalled();
+  view.unmount();
+  writeDraft(roomId + '/$existing', { doc, staged: [], nextStagedId: 0 });
+  setup({ roomId, onSend, onSendThreadRoot, threadRoot: '$existing' });
+  await flushed();
+  submit();
+  await vi.waitFor(() => {
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+  expect(onSendThreadRoot).not.toHaveBeenCalled();
+  expect(onSend.mock.calls[0][6]).toEqual({ threadRoot: '$existing' });
+});
+
+test('the first body failure after posting a title survives room changes and two retries', async () => {
+  const roomId = '!large:example.org';
+  const text = '文'.repeat(22000);
+  const onSendThreadRoot = vi.fn(() => Promise.resolve('$original'));
+  const onSend = vi
+    .fn((..._args: unknown[]) => Promise.resolve())
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'));
+  setPreference('longMessageMode', 'split');
+  setPreference('longMessageThread', true);
+  writeDraft(roomId, {
+    doc: textDoc('Daily news\n\n' + text).toJSON(),
+    staged: [],
+    nextStagedId: 0,
+  });
+  let changeRoom!: (id: string) => void;
+  setup({
+    roomId,
+    onSend,
+    onSendThreadRoot,
+    registerRoom: (change) => {
+      changeRoom = change;
+    },
+  });
+  await flushed();
+  submit();
+  await screen.findByRole('button', { name: 'Retry' });
+  changeRoom('!other:example.org');
+  await flushed();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(editorText()).toBe('');
+  changeRoom(roomId);
+  await flushed();
+  await press(await screen.findByRole('button', { name: 'Retry' }));
+  await press(await screen.findByRole('button', { name: 'Retry' }));
+  await vi.waitFor(() => {
+    expect(onSend).toHaveBeenCalledTimes(4);
+  });
+  expect(onSendThreadRoot).toHaveBeenCalledExactlyOnceWith(roomId, 'Daily news');
+  for (const args of onSend.mock.calls) {
+    expect(args[0]).toBe(roomId);
+    expect(args[6]).toEqual({ threadRoot: '$original' });
+  }
+  expect(
+    onSend.mock.calls
+      .slice(2)
+      .map((args) => args[1])
+      .join('')
+  ).toBe(text);
+});
+
+test('sending after an edit includes the latest text even before the preview refreshes', async () => {
+  const onSendAttachment = vi.fn((_room: string, _file: File) => Promise.resolve());
+  setPreference('richTextComposer', false);
+  setup({ roomId: '!news:example.org', onSendAttachment });
+  await flushed();
+  await press(screen.getByRole('combobox'));
+  const text = '闻'.repeat(22000);
+  await user.paste(text);
+  await screen.findByRole('button', { name: 'Send as a Markdown file' });
+  await user.keyboard('!');
+  submit();
+  await vi.waitFor(() => {
+    expect(onSendAttachment).toHaveBeenCalledOnce();
+  });
+  expect(await onSendAttachment.mock.calls[0][1].text()).toBe(text + '!');
 });
 
 test('a partly sent batch only restages what did not go out', async () => {
@@ -3417,7 +3596,7 @@ test('a failed reply restores the draft and its exact quoted passage', async () 
   const client = core();
   const send = vi.fn(() => Promise.reject(new Error('offline')));
   Object.assign(client.rpc.messages, { send });
-  const selectedQuote = { body: 'hello', text: 'ell', start: 1, end: 4 };
+  const selectedQuote = { body: 'hello', text: 'ell', start: 1, end: 4, attachment: null };
   const conversation = await openThreadComposer(client, {
     kind: 'reply',
     eventId: '$first',

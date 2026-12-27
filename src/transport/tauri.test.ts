@@ -178,7 +178,13 @@ test.each(['attachment', 'gallery'] as const)(
   async (kind) => {
     invoke.mockResolvedValue(undefined);
     const transport = createTauriTransport();
-    const selectedQuote = { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12 };
+    const selectedQuote = {
+      body: 'Before 中文 😀 after',
+      text: '中文 😀',
+      start: 7,
+      end: 12,
+      attachment: null,
+    };
     const outgoing = { roomId: '!room:example.org', inReplyTo: '$original', selectedQuote };
     const attachment = { filename: 'a.pdf', mime: 'application/pdf', bytes: new Uint8Array([1]) };
     if (kind === 'attachment') await transport.sendAttachment({ ...outgoing, ...attachment });

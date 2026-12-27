@@ -1,4 +1,4 @@
-//! A bounded, read-only walk over this account's local history across joined rooms.
+//! A bounded walk over local history across joined rooms. Never fetch media from the network.
 use std::collections::BTreeMap;
 
 use matrix_sdk::RoomState;
@@ -72,6 +72,7 @@ pub(super) struct LocalHistoryItem {
     kind: LocalHistoryKind,
     body: String,
     links: Vec<String>,
+    pub(super) attachment: Option<super::attachments::HistoryAttachment>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -88,7 +89,12 @@ impl Store {
         after: u64,
         before: u64,
         cursor: Option<LocalHistoryCursor>,
-    ) -> store::Result<(Vec<(OwnedRoomId, Document)>, Option<LocalHistoryCursor>)> {
+        needle: &str,
+        exact_sender: &str,
+    ) -> store::Result<(
+        Vec<(u64, OwnedRoomId, Document)>,
+        Option<LocalHistoryCursor>,
+    )> {
         let limit = usize::from(HISTORY_BATCH);
         let (ts, id) = cursor.map_or((before, i64::MAX as u64), |c| {
             (c.timestamp.min(i64::MAX as u64), c.id.min(i64::MAX as u64))
@@ -96,17 +102,29 @@ impl Store {
         if after > before.min(ts) {
             return Ok((Vec::new(), None));
         }
-        // doc_by_ts also orders equal timestamps by rowid. Advance over raw rows even
-        // when an entire page is filtered out, so every call does bounded worker work.
+        // document_json writes uncased letters and digits verbatim.
+        // A hit can be in metadata, so the decoded body still decides the match.
+        let literal = needle
+            .split(|c: char| !c.is_alphanumeric() || c.is_lowercase() || c.is_uppercase())
+            .max_by_key(|part| part.len())
+            .unwrap_or_default();
+        // Keep every (ts, id) for the cursor, even on an entirely filtered page.
         let rows = self
             .rows(statement!(
-                "SELECT ts, id, room_id, json FROM doc WHERE state = 0 AND ts BETWEEN ?1 AND ?2
-             AND (ts, id) < (?3, ?4) ORDER BY ts DESC, id DESC LIMIT ?5",
+                "SELECT ts, id, room_id,
+                        CASE WHEN (?6 = '' OR sender = ?6)
+                             AND (?7 = x'' OR instr(json, ?7)
+                                  OR (attachment = 1 AND instr(json, '\"kind\":\"file\"')))
+                             THEN json END
+                 FROM doc WHERE state = 0 AND ts BETWEEN ?1 AND ?2
+                 AND (ts, id) < (?3, ?4) ORDER BY ts DESC, id DESC LIMIT ?5",
                 after,
                 before.min(ts),
                 ts,
                 id,
-                limit + 1
+                limit + 1,
+                exact_sender,
+                literal.as_bytes().to_vec()
             ))
             .await?;
         let cursor = rows
@@ -122,8 +140,12 @@ impl Store {
             .iter()
             .take(limit)
             .filter_map(|row| {
+                let doc = store::decode(row.get(3)?.as_blob()?)?;
+                if !doc.folded.contains(needle) && !doc.carries(SearchAttachment::File) {
+                    return None;
+                }
                 let room_id = OwnedRoomId::try_from(row.get(2)?.as_str()?).ok()?;
-                Some((room_id, store::decode(row.get(3)?.as_blob()?)?))
+                Some((row.get(1)?.as_u64()?, room_id, doc))
             })
             .collect();
         Ok((documents, cursor))
@@ -139,27 +161,31 @@ impl SignedIn {
         filter: &LocalHistoryFilter,
     ) -> Result<LocalHistoryOk, RpcError> {
         let (store, session_only) = self.history_store().await?;
+        let needle = filter.query.trim().to_lowercase();
+        let exact_sender = filter.sender.trim().parse::<OwnedUserId>().ok();
         let (documents, cursor) = store
             .local_history_page(
                 after.unwrap_or(0),
                 before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64),
                 cursor,
+                &needle,
+                exact_sender.as_ref().map_or("", |user| user.as_str()),
             )
             .await
             .or_failed(self.core(), "history_cache")?;
-        let needle = filter.query.trim().to_lowercase();
+        if documents.is_empty() {
+            return Ok(LocalHistoryOk {
+                items: Vec::new(),
+                cursor,
+                session_only,
+            });
+        }
         let sender = filter.sender.trim().to_lowercase();
-        let exact_sender = filter.sender.trim().parse::<OwnedUserId>().ok();
         let ignored = self.ignored_senders().await;
         let mut names = BTreeMap::new();
         let mut items = Vec::new();
-        for (room_id, doc) in documents {
-            if !doc.folded.contains(&needle)
-                || ignored.contains(&doc.sender)
-                || exact_sender
-                    .as_ref()
-                    .is_some_and(|wanted| *wanted != doc.sender)
-            {
+        for (id, room_id, doc) in documents {
+            if ignored.contains(&doc.sender) {
                 continue;
             }
             let kind = LocalHistoryKind::of(&doc);
@@ -203,6 +229,16 @@ impl SignedIn {
             {
                 continue;
             }
+            let attachment = if kind == LocalHistoryKind::File && !needle.is_empty() {
+                self.history_attachment(&store, id, &doc, &needle, false)
+                    .await?
+            } else {
+                None
+            };
+            if !doc.folded.contains(&needle) && attachment.as_ref().is_none_or(|a| a.hit.is_none())
+            {
+                continue;
+            }
             items.push(LocalHistoryItem {
                 room_id,
                 event_id: doc.event_id,
@@ -212,6 +248,7 @@ impl SignedIn {
                 kind,
                 body: doc.body,
                 links,
+                attachment,
             });
         }
         Ok(LocalHistoryOk {
