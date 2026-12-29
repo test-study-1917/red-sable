@@ -205,6 +205,27 @@ export const composerCategory: SettingsCategory = {
       type: 'boolean',
     },
     {
+      key: 'longMessageMode',
+      section: 'sending',
+      icon: TextAaIcon,
+      name: 'settings.longMessageMode',
+      type: 'select',
+      options: [
+        { value: 'ask', label: 'settings.longMessageAsk' },
+        { value: 'file', label: 'settings.longMessageFile' },
+        { value: 'split', label: 'settings.longMessageSplit' },
+      ],
+    },
+    {
+      key: 'longMessageThread',
+      section: 'sending',
+      icon: LinkSimpleIcon,
+      name: 'settings.longMessageThread',
+      description: 'settings.longMessageThreadHint',
+      type: 'boolean',
+      shownWhen: { key: 'longMessageMode', value: 'split' },
+    },
+    {
       key: 'imageMetadata',
       section: 'sending',
       icon: MapPinIcon,

@@ -438,6 +438,7 @@ async fn local_history_walks_equal_timestamps_across_joined_rooms_without_backfi
         query: "预算".into(),
         sender: "ALICE".into(),
         kind: Some(RoomAttachmentKind::Link),
+        search_text_attachments: false,
     };
     let page = session
         .local_history(Some(42), Some(42), None, &filter)
@@ -466,4 +467,275 @@ async fn local_history_walks_equal_timestamps_across_joined_rooms_without_backfi
         .await
         .unwrap();
     assert!(page.items.is_empty() && page.cursor.is_none());
+}
+
+#[tokio::test]
+async fn local_history_checks_the_body_and_exact_sender_after_prefiltering() {
+    use super::local::LocalHistoryFilter;
+    use crate::search::tests::document;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = room_id!("!local:example.org");
+    server.sync_joined_room(&client, room).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+    let store = open_search_store(&session, dir.path()).await;
+    let mut tx = store.room(room).await.unwrap();
+    for (id, body, sender) in [
+        ("hit", "项目预算 \"ÄBC\" 2026", "@alice:example.org"),
+        ("other", "项目预算 \"ÄBC\" 2026", "@bob:example.org"),
+        ("metadata-2026", "项目预算", "@alice:example.org"),
+    ] {
+        tx.upsert(&document(id, body, sender, 42, None, vec![]))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    for query in ["预算 \"äbc\" 2026", "äbc", "2026"] {
+        let filter = LocalHistoryFilter {
+            query: query.into(),
+            sender: "@alice:example.org".into(),
+            kind: None,
+            search_text_attachments: false,
+        };
+        let page = session
+            .local_history(None, None, None, &filter)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1, "{query}");
+        assert_eq!(page.items[0].event_id, event_id!("$hit"), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn history_documents_seek_without_skipping_timestamp_ties_or_widening_the_span() {
+    use super::HistoryCacheCursor;
+    use crate::search::tests::document;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_account(dir.path().to_str().unwrap()).await;
+    let room = room_id!("!seek:example.org");
+    let mut tx = store.room(room).await.unwrap();
+    for (id, ts) in [("new", 44), ("c", 42), ("b", 42), ("a", 42), ("old", 41)] {
+        tx.upsert(&document(id, "body", "@a:example.org", ts, None, vec![]))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    for (timestamp, before) in [(42, 50), (43, 42)] {
+        let cursor = HistoryCacheCursor {
+            timestamp,
+            event_id: event_id!("$c").to_owned(),
+        };
+        let docs = store
+            .history_documents(room, Span { after: 42, before }, Some(&cursor))
+            .await
+            .unwrap();
+        let ids: Vec<_> = docs.iter().map(|doc| doc.event_id.as_str()).collect();
+        if timestamp == 42 {
+            assert_eq!(ids, ["$b", "$a"]);
+        } else {
+            assert_eq!(ids, ["$c", "$b", "$a"]);
+        }
+    }
+}
+
+fn text_file_document(source: &str, filename: &str) -> crate::search::Document {
+    let mut document = crate::search::tests::document(
+        "file",
+        filename,
+        "@alice:example.org",
+        42,
+        Some(crate::protocol::SearchAttachment::File),
+        vec![],
+    );
+    document.media.push((
+        None,
+        crate::protocol::RoomAttachmentContentView::File {
+            filename: filename.to_owned(),
+            source: source.to_owned(),
+            mime: None,
+            size: None,
+        },
+    ));
+    document
+}
+
+#[tokio::test]
+async fn history_indexes_cached_files_locally_and_forgets_replaced_files() {
+    use super::local::LocalHistoryFilter;
+    use crate::protocol::RoomAttachmentKind;
+    use matrix_sdk::ruma::api::MatrixVersion;
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .server_versions(vec![MatrixVersion::V1_11])
+        .build()
+        .await;
+    let room = room_id!("!files:example.org").to_owned();
+    server.sync_joined_room(&client, &room).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+    let store = open_search_store(&session, dir.path()).await;
+    let source = "mxc://example.org/daily";
+    let mut tx = store.room(&room).await.unwrap();
+    let document = text_file_document(source, "Daily.MD");
+    tx.upsert(&document).await.unwrap();
+    tx.commit().await.unwrap();
+    let message = "\u{feff}# 🌏\r\n年度预算 BUDGET \"A\"";
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v1/media/download/example.org/daily"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(message))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    let ids = [document.event_id.clone()];
+    let unavailable = session
+        .history_attachments(&room, &ids, "预算", false)
+        .await
+        .unwrap();
+    assert!(!unavailable.items[0].cached);
+    let mut filter = LocalHistoryFilter {
+        query: "预算".into(),
+        sender: "alice".into(),
+        kind: Some(RoomAttachmentKind::File),
+        search_text_attachments: true,
+    };
+    let page = session
+        .local_history(None, None, None, &filter)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    session
+        .fetch_media(source.to_owned(), 0, 0, false)
+        .await
+        .unwrap();
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    let hit = page.items[0]
+        .attachment
+        .as_ref()
+        .unwrap()
+        .hit
+        .as_ref()
+        .unwrap();
+    assert_eq!(hit.start, 7);
+    assert_eq!(hit.snippet, "# 🌏\n年度预算 BUDGET \"A\"");
+    filter.search_text_attachments = false;
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    filter.query = "daily.md".into();
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].event_id, ids[0]);
+    assert!(page.items[0].attachment.is_none());
+    session.forget_media(source.to_owned()).await.unwrap();
+    filter.search_text_attachments = true;
+    for query in ["预", "年度预算", "Budget", "\"A\""] {
+        filter.query = query.into();
+        let page = session
+            .local_history(None, None, None, &filter)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1, "{query}");
+        assert_eq!(page.items[0].event_id, ids[0]);
+    }
+    let hits = session
+        .search_messages(
+            "预算",
+            &IndexFilter::default(),
+            SearchOrder::Oldest,
+            10,
+            0,
+            0,
+        )
+        .await;
+    assert!(hits.is_empty());
+    let mut tx = store.room(&room).await.unwrap();
+    tx.upsert(&text_file_document("mxc://example.org/other", "Daily.MD"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let changed = session
+        .history_attachments(&room, &ids, "预算", false)
+        .await
+        .unwrap();
+    assert!(!changed.items[0].cached);
+    assert!(changed.items[0].hit.is_none());
+}
+
+#[tokio::test]
+async fn history_only_downloads_encrypted_files_on_request_and_clears_their_index() {
+    use matrix_sdk::ruma::{self, api::MatrixVersion};
+    use std::io::Read;
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .server_versions(vec![MatrixVersion::V1_11])
+        .build()
+        .await;
+    let room = room_id!("!files:example.org").to_owned();
+    server.sync_joined_room(&client, &room).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+    let store = open_search_store(&session, dir.path()).await;
+    let mut plaintext = std::io::Cursor::new("👋新闻 check");
+    let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut plaintext);
+    let mut ciphertext = Vec::new();
+    encryptor.read_to_end(&mut ciphertext).unwrap();
+    let keys = encryptor.finish();
+    let file = ruma::events::room::EncryptedFile::new(
+        ruma::OwnedMxcUri::from("mxc://example.org/sealed"),
+        keys.encryption_info,
+        keys.hashes,
+    );
+    let source =
+        serde_json::to_string(&ruma::events::room::MediaSource::Encrypted(Box::new(file))).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v1/media/download/example.org/sealed"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ciphertext))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    let mut tx = store.room(&room).await.unwrap();
+    let document = text_file_document(&source, "daily.txt");
+    tx.upsert(&document).await.unwrap();
+    tx.commit().await.unwrap();
+    let ids = [document.event_id.clone()];
+    let local = session
+        .history_attachments(&room, &ids, "新闻", false)
+        .await
+        .unwrap();
+    assert!(!local.items[0].cached);
+    let downloaded = session
+        .history_attachments(&room, &ids, "新闻", true)
+        .await
+        .unwrap();
+    assert_eq!(downloaded.items[0].hit.as_ref().unwrap().start, 2);
+    session.forget_media(source).await.unwrap();
+    let indexed = session
+        .history_attachments(&room, &ids, "check", false)
+        .await
+        .unwrap();
+    assert!(indexed.items[0].hit.is_some());
+    session.clear_cached_history(&room).await.unwrap();
+    assert_eq!(
+        store
+            .rows(sable_sql::statement!("SELECT rowid FROM history_text"))
+            .await
+            .unwrap(),
+        sable_sql::Rows::new()
+    );
 }

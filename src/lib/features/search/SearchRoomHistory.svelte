@@ -41,6 +41,7 @@
     members: () => [],
     readPage: (params) => core.rpc.timeline.historyPage(params),
     readCache: (params) => core.rpc.timeline.historyCache(params),
+    readAttachments: (params) => core.rpc.timeline.historyAttachments(params),
     clearCache: (params) => core.rpc.timeline.historyClear(params),
     jumpToMessage: (eventId) => jump(roomId, eventId),
   } satisfies RoomHistoryExportContext);

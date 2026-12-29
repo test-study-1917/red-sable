@@ -66,6 +66,64 @@ test('room history filters and downloads TXT, Markdown and HTML', async ({
   await expect(dialog).not.toBeVisible();
 });
 
+test('a text attachment hit opens at the matching passage and preserves history filters', async ({
+  page,
+  app,
+  core,
+  installRoomCore,
+}) => {
+  await installRoomCore('ready');
+  await app.openRoom('!room:example.test');
+  const file = {
+    filename: 'daily.md',
+    source: 'mxc://example.test/daily',
+    mime: 'text/markdown',
+    size: 88,
+  };
+  await page.evaluate((file) => {
+    window.__e2eFetchMedia = () => Promise.resolve(new TextEncoder().encode('# 新闻\r\n年度预算'));
+    window.__e2eHistoryAttachments = [
+      {
+        event_id: '$daily:example.test',
+        file,
+        cached: true,
+        hit: { snippet: '年度预算', start: 7 },
+      },
+    ];
+  }, file);
+  await core.emitTimelineDiff(await core.subscription(), [
+    {
+      op: 'reset',
+      values: [
+        {
+          ...timelineItem('daily', file.filename),
+          content: { ...file, kind: 'file', caption: null, html: null, external_url: null },
+        },
+      ],
+    },
+  ]);
+  await page.getByRole('button', { name: en.common.searchMessages, exact: true }).click();
+  await page.getByRole('button', { name: '查看及导出聊天记录', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '聊天记录', exact: true });
+  const search = dialog.getByRole('searchbox', { name: '搜索聊天记录' });
+  const searchTextAttachments = dialog.getByRole('checkbox', { name: /搜索文本附件内容/ });
+  await expect(searchTextAttachments).not.toBeChecked();
+  await dialog.getByRole('button', { name: /查看文件消息.*daily\.md/ }).click();
+  await expect(dialog.getByRole('region', { name: 'daily.md' })).toContainText('年度预算');
+  await dialog.getByRole('button', { name: en.timeline.closeFile }).click();
+  await search.fill('预算');
+  const hit = dialog.getByRole('button', { name: /daily\.md.*年度预算/ });
+  await expect(hit).toHaveCount(0);
+  await searchTextAttachments.check();
+  await hit.click();
+  await expect(dialog.getByRole('region', { name: 'daily.md' })).toContainText('# 新闻');
+  await expect(dialog.getByText('1/1', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => CSS.highlights.get('reader-current')?.size)).toBe(1);
+  await dialog.getByRole('button', { name: en.timeline.closeFile }).click();
+  await expect(search).toHaveValue('预算');
+  await expect(hit).toBeVisible();
+});
+
 test('export from an older permalink labels the missing newer history in the download', async ({
   page,
   timeline,
@@ -550,6 +608,7 @@ test('touch and desktop: global search opens all-room local history and exports 
           room_id: '!room:example.test',
           event_id: '$local-latest:example.test',
           body: 'Budget latest',
+          attachment: null,
           timestamp: 1700000100000,
           kind: 'message',
           sender: '@alice:example.test',
@@ -566,6 +625,7 @@ test('touch and desktop: global search opens all-room local history and exports 
           room_id: '!second:example.test',
           event_id: targetEvent,
           body: 'Budget older',
+          attachment: null,
           timestamp: 1700000000000,
           kind: 'message',
           sender: '@alice:example.test',
@@ -576,6 +636,7 @@ test('touch and desktop: global search opens all-room local history and exports 
           room_id: '!second:example.test',
           event_id: '$local-other:example.test',
           body: 'Unrelated message',
+          attachment: null,
           timestamp: 1699000000000,
           kind: 'message',
           sender: '@alice:example.test',

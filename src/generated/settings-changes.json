@@ -1,6 +1,8 @@
 {
   "upcoming": {
     "added": [
+      "longMessageMode",
+      "longMessageThread",
       "inboxRoomEvents",
       "streamerMode",
       "streamerModeAuto",

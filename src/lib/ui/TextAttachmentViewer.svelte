@@ -24,9 +24,10 @@
     name: string;
     language: string | null;
     onDownload?: (event: MouseEvent) => void;
+    onOpen?: () => void;
   }
 
-  let { src, name, language, onDownload }: Props = $props();
+  let { src, name, language, onDownload, onOpen }: Props = $props();
 
   let text = $state<string | null>(null);
   let open = $state(false);
@@ -123,9 +124,10 @@
     class="text-preview"
     type="button"
     aria-label={i18n.t('timeline.openFileNamed', { name })}
-    onclick={() => {
-      open = true;
-    }}
+    onclick={onOpen ??
+      (() => {
+        open = true;
+      })}
   >
     <pre class="text-preview-body"><code {@attach paint(preview, previewHtml)}></code></pre>
     {#if truncated}

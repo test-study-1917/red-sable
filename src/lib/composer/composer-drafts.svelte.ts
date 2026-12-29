@@ -1,4 +1,8 @@
-import type { BotCommand } from '#src/generated/protocol';
+import type {
+  BotCommand,
+  ComposerContent,
+  ImageSourcePackReferenceView,
+} from '#src/generated/protocol';
 
 import type { ArgumentDrafts } from '#lib/model/model.js';
 import { fingerprint } from '#lib/settings/fingerprint.js';
@@ -38,7 +42,18 @@ function docFingerprint(doc: unknown): string {
   return cached;
 }
 
+export type ComposerMessage = Omit<ComposerContent, 'formatted_body'> & {
+  formatted: string | null;
+  imageSourcePacks?: ImageSourcePackReferenceView[];
+};
+
+export interface InterruptedSplit {
+  threadRoot: string | null;
+  parts: ComposerMessage[];
+}
+
 interface ComposerRoom {
+  interrupted?: InterruptedSplit[];
   draft?: ComposerDraft;
   reply?: ComposerContext;
   edit?: EditDraft;
@@ -155,6 +170,20 @@ export function writeBotCommand(
 
 export function clearDrafts(): void {
   accounts.clear();
+  revision.value += 1;
+}
+
+export function interruptedSplits(key: string, accountId: string): InterruptedSplit[] {
+  void revision.value;
+  return stateFor(accountId).rooms.get(key)?.interrupted ?? [];
+}
+
+export function setInterruptedSplits(
+  key: string,
+  accountId: string,
+  splits: InterruptedSplit[]
+): void {
+  update(stateFor(accountId).rooms, key, 'interrupted', splits.length ? splits : undefined);
   revision.value += 1;
 }
 

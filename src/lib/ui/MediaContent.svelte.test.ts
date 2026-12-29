@@ -119,6 +119,23 @@ test('offers a PDF as a file plus a preview that opens the viewer', async () => 
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
+test('large Markdown stays deferred until the document reader opens it', async () => {
+  const onOpenDocument = vi.fn();
+  render(MediaContent, {
+    props: {
+      kind: 'file',
+      source: 'mxc://example.org/long',
+      mime: 'text/markdown',
+      filename: 'newsletter.md',
+      size: 3_000_000,
+      onOpenDocument,
+    },
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'newsletter.md' }));
+  expect(onOpenDocument).toHaveBeenCalledOnce();
+  expect(core.fetchMedia).not.toHaveBeenCalled();
+});
+
 test('previews a readable text attachment and leaves an opaque one alone', async () => {
   core.fetchMedia.mockResolvedValue(new Uint8Array(new ArrayBuffer()));
   vi.stubGlobal(

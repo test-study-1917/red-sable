@@ -46,6 +46,7 @@
     audioMetadata?: AudioMetadataView | null;
     playback?: VideoPlaybackView | null;
     onOpen?: () => void;
+    onOpenDocument?: () => void;
     class?: string;
   }
 
@@ -55,6 +56,7 @@
     filename,
     kind: declaredKind,
     onOpen,
+    onOpenDocument,
     width = null,
     height = null,
     size = null,
@@ -197,6 +199,20 @@
   }
 </script>
 
+{#snippet fileLabel()}
+  <span class="media-file">
+    <FileIcon size={24} />
+    {#if onOpenDocument}
+      <button type="button" class="media-file-name" onclick={onOpenDocument}>
+        {mediaLabel}
+      </button>
+    {:else}
+      <span class="media-file-name">{mediaLabel}</span>
+    {/if}
+    {#if sizeLabel}<span class="media-file-size">{sizeLabel}</span>{/if}
+  </span>
+{/snippet}
+
 {#if kind === 'video'}
   <VideoPlayer
     {source}
@@ -232,26 +248,25 @@
         <AudioPlayer src={url} {filename} label={mediaLabel} attachedTop={audioMetadata !== null}
         ></AudioPlayer>
       {:else}
-        <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an object URL for the media bytes, not a route -->
-        <span class="media-file">
-          <FileIcon size={24} />
-          <span class="media-file-name">{mediaLabel}</span>
-          {#if sizeLabel}<span class="media-file-size">{sizeLabel}</span>{/if}
-        </span>
+        {@render fileLabel()}
         {#if isThemeFile}
           <ThemeFileCard src={url} name={filename} />
         {/if}
         {#if isPdf}
-          <PdfThumbnail src={url} name={mediaLabel} {onOpen} />
+          <PdfThumbnail src={url} name={mediaLabel} onOpen={onOpenDocument ?? onOpen} />
         {:else if isText}
           <TextAttachmentViewer
             src={url}
             name={mediaLabel}
             language={textLanguage}
+            onOpen={onOpenDocument}
             onDownload={download}
           />
         {/if}
         <div class="media-actions">
+          {#if onOpenDocument && !isPdf && !isText}
+            <Button size="small" onclick={onOpenDocument}>{i18n.t('reader.open')}</Button>
+          {/if}
           <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an object URL for the media bytes, not a route -->
           <LinkButton
             class="media-download"
@@ -266,13 +281,12 @@
         </div>
       {/if}
     {:else if kind === 'file'}
-      <span class="media-file">
-        <FileIcon size={24} />
-        <span class="media-file-name">{mediaLabel}</span>
-        {#if sizeLabel}<span class="media-file-size">{sizeLabel}</span>{/if}
-      </span>
+      {@render fileLabel()}
       {#if deferred && !started}
         <div class="media-actions">
+          {#if onOpenDocument}
+            <Button size="small" onclick={onOpenDocument}>{i18n.t('reader.open')}</Button>
+          {/if}
           <Button class="media-download" size="small" onclick={fetchFile}>
             <DownloadSimpleIcon aria-hidden="true" />
             {i18n.t('common.download')}
@@ -399,6 +413,19 @@
     font-size: var(--font-size-small);
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  button.media-file-name {
+    background: transparent;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    padding: 0;
+    text-align: start;
+  }
+
+  button.media-file-name:hover {
+    text-decoration: underline;
   }
 
   .media-file-size {

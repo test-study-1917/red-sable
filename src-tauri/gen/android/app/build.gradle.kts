@@ -50,9 +50,10 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
 
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        // Stable installs over Sable v1, which owns moe.sable.client.
+        // Keep the Firebase IDs for Google builds and the JNI namespace for all builds.
         applicationId =
             if (buildFlavor == "nightly") "moe.sable.next.nightly" else "moe.sable.client"
+        if (fossBuild && buildFlavor == "stable") applicationId = "app.redsable.android"
 
         val appName = when (buildFlavor) {
             "stable" -> "Sable"

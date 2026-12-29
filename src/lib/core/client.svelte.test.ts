@@ -819,7 +819,10 @@ test('sending a voice recording forwards its MIME type, duration, waveform and v
   });
 });
 
-test.each([undefined, { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12 }])(
+test.each([
+  undefined,
+  { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12, attachment: null },
+])(
   'sending an attachment forwards its rich caption, mentions, reply, and thread (selection: %s)',
   async (selectedQuote) => {
     const fake = fakeTransport();
@@ -1018,7 +1021,13 @@ test('scheduling a quoted file keeps its silent thread reply after upload', asyn
   });
   fake.transport.uploadMedia = () => Promise.resolve('mxc://example.org/later');
   const core = createCoreClient(() => fake.transport);
-  const selectedQuote = { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12 };
+  const selectedQuote = {
+    body: 'Before 中文 😀 after',
+    text: '中文 😀',
+    start: 7,
+    end: 12,
+    attachment: null,
+  };
   const file = new File(['image'], 'later.png', { type: 'image/png' });
   await core.media.scheduleAttachment(
     '!room:example.org',
@@ -1108,7 +1117,10 @@ test('an attachment is not uploaded when the homeserver cannot schedule it', asy
   expect(fake.called.map((call) => call.method)).not.toContain('messages.schedule_attachment');
 });
 
-test.each([undefined, { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12 }])(
+test.each([
+  undefined,
+  { body: 'Before 中文 😀 after', text: '中文 😀', start: 7, end: 12, attachment: null },
+])(
   'sending a gallery forwards shared metadata and every attachment (selection: %s)',
   async (selectedQuote) => {
     const persona = {

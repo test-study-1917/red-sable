@@ -213,6 +213,12 @@ impl SignedIn {
             .await
     }
 
+    pub(crate) async fn cached_attachment(&self, key: &str) -> Option<Vec<u8>> {
+        let source = serde_json::from_str(key)
+            .unwrap_or_else(|_| MediaSource::Plain(OwnedMxcUri::from(key)));
+        cached_media(self.client(), &source, 0, 0).await
+    }
+
     async fn fetch_matrix_media(
         &self,
         source: String,

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { redact } from '#lib/privacy/redact.js';
   import { flushSync } from 'svelte';
-  import { validQuote } from '../messages/selected-quote.js';
+  import { quotedDocument, validQuote } from '../messages/selected-quote.js';
+  import { getAttachmentReader } from '../media/attachment-reader';
   import { setQuoteFocus } from '../messages/quote-focus.svelte.js';
   import ReplyIcon from 'phosphor-svelte/lib/ArrowBendUpRightIcon';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
@@ -54,10 +55,18 @@
   }: Props = $props();
 
   const sourceId = $props.id();
+  const reader = getAttachmentReader();
   let expanded = $state(false);
   let headerHeight = $state(0);
   let quote = $derived(validQuote(reply.selected_quote) ? reply.selected_quote : null);
   function jumpToQuote(): void {
+    if (reader && target && quote?.attachment) {
+      const document = quotedDocument(reply.event_id, target.content, quote);
+      if (document) {
+        reader.open(document);
+        return;
+      }
+    }
     if (quote) {
       setQuoteFocus({ roomId, eventId: reply.event_id, quote });
       // Same-event and thread jumps measure an already mounted row synchronously.

@@ -10,7 +10,7 @@ use std::{
 use crate::tasks::JoinHandleExt;
 use futures_util::future::{self, Either};
 use futures_util::{Stream, StreamExt, pin_mut};
-use matrix_sdk::event_cache::{PaginationStatus, RoomEventCacheUpdate};
+use matrix_sdk::event_cache::{EventCacheConfig, PaginationStatus, RoomEventCacheUpdate};
 use matrix_sdk::executor::spawn;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::push::Ruleset;
@@ -27,7 +27,10 @@ use matrix_sdk_ui::timeline::{
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio_stream::{StreamMap, wrappers::BroadcastStream};
+use tokio_stream::{
+    StreamMap,
+    wrappers::{BroadcastStream, UnboundedReceiverStream},
+};
 use web_time::Instant;
 
 use crate::ResultExt;
@@ -68,6 +71,7 @@ async fn next_queue_update(
 /// A lagged room list resends a `Reset` cut to the page size, so a smaller page drops rooms.
 const ROOM_LIST_PAGE_SIZE: usize = usize::MAX;
 const ROOM_LIST_BATCH_INTERVAL: Duration = Duration::from_millis(100);
+const UNREAD_PAGE_SIZE: u16 = 100;
 pub(crate) const MAX_WARM_ROOMS: usize = 32;
 
 pub(crate) fn abort_rejected_redaction(timeline: &Arc<Timeline>, item: &TimelineItem) {
@@ -92,6 +96,26 @@ pub(crate) fn abort_rejected_redaction(timeline: &Arc<Timeline>, item: &Timeline
     }));
 }
 
+async fn fill_unread_gap(room: &matrix_sdk::Room) -> matrix_sdk::event_cache::Result<()> {
+    let client = room.client();
+    let Some(event_cache) = client.event_cache() else {
+        return Ok(());
+    };
+    let (cache, _handles) = event_cache.room(room.room_id()).await?;
+    // Keep the pages together until the SDK can count back to the read receipt.
+    let (_, _subscription) = cache.subscribe().await?;
+    let pagination = cache.pagination();
+    while room.state() == matrix_sdk::RoomState::Joined
+        && room.read_receipts().has_incomplete_unread_count
+    {
+        let page = pagination.run_backwards_once(UNREAD_PAGE_SIZE).await?;
+        if page.reached_start || page.events.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 struct RoomListWorker {
     client: matrix_sdk::Client,
     push_rules: Arc<PushRules>,
@@ -99,6 +123,8 @@ struct RoomListWorker {
     /// Refreshed from each diff before constructing synchronous summaries.
     room_cache: HashMap<OwnedRoomId, view::RoomInfo>,
     voice_updates: StreamMap<OwnedRoomId, BroadcastStream<StickyEventsUpdate>>,
+    pending_unreads: HashSet<OwnedRoomId>,
+    queue_unread: mpsc::UnboundedSender<matrix_sdk::Room>,
     rows: RoomListRows,
     sections: RoomSections,
     options: watch::Receiver<RoomListOptionsView>,
@@ -211,6 +237,7 @@ impl RoomListWorker {
         mut stores_open: watch::Receiver<bool>,
         mut rule_changes: broadcast::Receiver<()>,
         mut parent_results: mpsc::UnboundedReceiver<ParentResult>,
+        mut backfills: impl Stream<Item = matrix_sdk::Room> + Unpin,
     ) {
         let mut batch = DiffBatch::new(ROOM_LIST_BATCH_INTERVAL);
         self.dm_spaces = self.load_dm_spaces().await;
@@ -220,10 +247,8 @@ impl RoomListWorker {
             let held = batch.wait(Instant::now());
             let diffs = tokio::select! {
                 _ = stores_open.changed() => {
-                    if !*stores_open.borrow_and_update() {
-                        continue;
-                    }
-                    let Some(diffs) = self.on_stores_reopened().await else {
+                    let open = *stores_open.borrow_and_update();
+                    let Some(diffs) = self.on_store_state_changed(open).await else {
                         continue;
                     };
                     diffs
@@ -271,6 +296,10 @@ impl RoomListWorker {
                     let Some(result) = result else { break; };
                     if !self.parents.apply(&self.client, result) { continue; }
                     self.rows.relink(&self.room_cache, &self.dm_spaces, &self.parents.links)
+                }
+                Some(room) = backfills.next(), if *stores_open.borrow() => {
+                    self.pending_unreads.remove(room.room_id());
+                    continue;
                 }
                 diffs = stream.next() => {
                     let Some(diffs) = diffs else { break };
@@ -407,9 +436,13 @@ impl RoomListWorker {
             .await;
     }
 
-    async fn on_stores_reopened(
+    async fn on_store_state_changed(
         &mut self,
+        open: bool,
     ) -> Option<Vec<crate::protocol::VectorDiff<RoomListItemView>>> {
+        if !open {
+            return None;
+        }
         let rooms: Vec<_> = self
             .room_cache
             .iter()
@@ -460,12 +493,20 @@ impl RoomListWorker {
             .into_iter()
             .map(|diff| {
                 view::map_diff(diff, |item| {
-                    view::room_list_item(
+                    let row = view::room_list_item(
                         item,
                         &self.room_cache,
                         &self.rules,
                         &self.nicknames.borrow(),
-                    )
+                    );
+                    if row.counts.partial
+                        && row.counts.unread > 0
+                        && !item.is_space()
+                        && self.pending_unreads.insert(row.room_id.clone())
+                    {
+                        let _ = self.queue_unread.send(matrix_sdk::Room::clone(item));
+                    }
+                    row
                 })
             })
             .collect();
@@ -736,12 +777,23 @@ impl SignedIn {
             let rules = push_rules.snapshot();
             let nicknames = core.core().nickname_changes();
             let (parent_results_tx, parent_results_rx) = mpsc::unbounded_channel();
+            let (queue_unread, requests) = mpsc::unbounded_channel();
+            let backfills = UnboundedReceiverStream::new(requests)
+                .map(|room: matrix_sdk::Room| async move {
+                    if let Err(error) = fill_unread_gap(&room).await {
+                        tracing::debug!(%error, room_id = %room.room_id(), "could not fill unread gap");
+                    }
+                    room
+                })
+                .buffer_unordered(EventCacheConfig::DEFAULT_MAX_CONCURRENT_BACK_PAGINATIONS.get());
             let worker = RoomListWorker {
                 client,
                 push_rules,
                 rules,
                 room_cache: HashMap::new(),
                 voice_updates: StreamMap::new(),
+                pending_unreads: HashSet::new(),
+                queue_unread,
                 rows: RoomListRows::default(),
                 sections: RoomSections::default(),
                 options: core.core().room_list_options.subscribe(),
@@ -758,6 +810,7 @@ impl SignedIn {
                     stores_open,
                     rule_changes,
                     parent_results_rx,
+                    backfills,
                 )
                 .await;
         })

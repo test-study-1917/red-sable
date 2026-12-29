@@ -1,6 +1,7 @@
 import { createContext, untrack } from 'svelte';
 
 import { readText, writeText } from '#lib/platform/local-json.js';
+import type { OpenDocument } from './media/attachment-reader';
 
 const membersStorageKey = 'sable-members-open';
 let desktopMembersPreferred = readText(membersStorageKey) !== 'false';
@@ -21,16 +22,32 @@ function preferDesktopThreads(open: boolean): void {
 export type SidePanel =
   | 'threads'
   | 'attachments'
+  | 'reader'
   | 'search'
   | 'notifications'
   | 'members'
   | 'desktopMembers'
   | 'widgets';
 
+type RoomDocument = OpenDocument & { roomId: string };
+
+export class RoomDocuments {
+  current = $state.raw<RoomDocument | null>(null);
+}
+
+export const [useRoomDocuments, provideRoomDocuments] = createContext<RoomDocuments>();
+
 export class RoomPanels {
+  readonly findInDocument = new OpenRoomSearch();
   threadRootId = $state<string | null>(null);
   side = $state<SidePanel | null>(desktopMembersPreferred ? 'desktopMembers' : null);
   swapped = $state(false);
+
+  constructor(readonly documents = new RoomDocuments()) {}
+
+  get document(): RoomDocument | null {
+    return this.side === 'reader' ? this.documents.current : null;
+  }
 
   #show(panel: SidePanel | null): void {
     this.swapped = this.side !== null && panel !== null && this.side !== panel;
@@ -60,6 +77,22 @@ export class RoomPanels {
   }
   set attachmentsOpen(open: boolean) {
     this.#set('attachments', open);
+  }
+
+  openDocument(document: RoomDocument): void {
+    this.documents.current = document;
+    this.#show('reader');
+  }
+
+  resumeDocument(): void {
+    const document = this.documents.current;
+    if (document?.quote) this.documents.current = { ...document, quote: undefined };
+    this.#show('reader');
+  }
+
+  closeDocument(): void {
+    this.documents.current = null;
+    this.#set('reader', false);
   }
 
   get searchOpen(): boolean {
@@ -98,21 +131,21 @@ export class RoomPanels {
   }
 
   /** Called from a room-change effect, which must not come to depend on the open panel. */
-  reset(desktop = false): void {
+  reset(desktop = false, readerRoomId?: string): void {
     this.threadRootId = null;
-    const side = untrack(() => this.side);
-    if (side === 'widgets') return;
-    if (desktop && desktopThreadsPreferred) {
-      untrack(() => {
+    untrack(() => {
+      if (readerRoomId === undefined) this.documents.current = null;
+      if (this.documents.current && this.documents.current.roomId === readerRoomId) {
+        if (this.side !== 'reader') this.resumeDocument();
+        return;
+      }
+      if (this.side === 'widgets') return;
+      if (desktop && desktopThreadsPreferred) {
         this.#show('threads');
-      });
-      return;
-    }
-    if (side !== 'members' && side !== 'desktopMembers') {
-      untrack(() => {
-        this.#show(null);
-      });
-    }
+        return;
+      }
+      if (this.side !== 'members' && this.side !== 'desktopMembers') this.#show(null);
+    });
   }
 
   openThread(rootEventId: string): void {

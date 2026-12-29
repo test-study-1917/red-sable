@@ -469,7 +469,8 @@
     formatted,
     mentions,
     imageSourcePacks,
-    queued
+    queued,
+    segment
   ) => {
     const sentAfter = Date.now();
     const result = await conversation.sendMessage(
@@ -478,7 +479,8 @@
       formatted,
       mentions,
       imageSourcePacks,
-      queued
+      queued,
+      segment
     );
     if (result !== undefined || queued?.context?.kind === 'edit') return result;
     const eventId = await findJustSent(body, sentAfter);
@@ -544,6 +546,7 @@
           <ConversationComposer
             {conversation}
             roomId={resolvedRoomId}
+            encrypted={resolvedRoom?.encrypted ?? null}
             onSend={sendMessage}
             onEditSubmit={holdEdit}
             hasDraftTitle={conversation.forumTitle !== ''}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import type { LocalHistoryCursor, Rpc } from '#src/generated/protocol';
+  import type { HistoryAttachment, LocalHistoryCursor, Rpc } from '#src/generated/protocol';
+  import { historyYield } from './history-paging.js';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
     dateTime,
@@ -15,15 +16,21 @@
     readPage,
     roomName,
     jump,
+    preview,
   }: {
     readPage: Rpc['timeline']['historyLocal'];
     roomName: (id: string) => string;
     jump: (roomId: string, eventId: string) => void;
+    preview: (roomId: string, attachment: HistoryAttachment, query: string) => void;
   } = $props();
 
-  type Entry = ExportedMessage & { room: { id: string; name: string } };
+  type Entry = ExportedMessage & {
+    room: { id: string; name: string };
+    attachment: HistoryAttachment | null;
+  };
   type Filters = {
     query: string;
+    searchTextAttachments: boolean;
     sender: string;
     after: string;
     before: string;
@@ -39,6 +46,7 @@
   ] as const;
   const filters = $state<Filters>({
     query: '',
+    searchTextAttachments: false,
     sender: '',
     after: '',
     before: '',
@@ -53,6 +61,7 @@
   const dirty = $derived(
     active !== null &&
       (active.filters.query !== filters.query ||
+        active.filters.searchTextAttachments !== filters.searchTextAttachments ||
         active.filters.sender !== filters.sender ||
         active.filters.after !== filters.after ||
         active.filters.before !== filters.before ||
@@ -80,6 +89,16 @@
   async function read(query: Query, cursor: LocalHistoryCursor | null, serial: number) {
     const page = await readPage({ ...query.params, cursor });
     if (serial !== generation) return null;
+    // historyLocal walks raw rows in descending (ts, id) order, even on empty pages.
+    const nextCursor = page.cursor;
+    if (
+      cursor &&
+      nextCursor &&
+      (nextCursor.timestamp > cursor.timestamp ||
+        (nextCursor.timestamp === cursor.timestamp && nextCursor.id >= cursor.id))
+    ) {
+      throw new Error('Local history pagination did not advance');
+    }
     sessionOnly = page.session_only;
     return {
       cursor: page.cursor,
@@ -88,6 +107,7 @@
         eventId: item.event_id,
         timestamp: item.timestamp,
         body: item.body,
+        attachment: item.attachment,
         senderId: item.sender,
         // eslint-disable-next-line no-restricted-properties -- local history projects a cached name, not a timeline profile
         senderName: item.sender_name ?? item.sender,
@@ -105,6 +125,7 @@
     busy = 'query';
     status = '正在查找本机记录…';
     let cursor = starts.at(-1) ?? null;
+    let slice = performance.now();
     try {
       for (;;) {
         if (serial !== generation) return;
@@ -128,8 +149,10 @@
           results?.scrollTo(0, 0);
           return;
         }
-        // Yield between cache pages so a long search remains interruptible.
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (performance.now() - slice >= 8) {
+          await historyYield();
+          slice = performance.now();
+        }
       }
     } catch (error) {
       if (serial === generation) {
@@ -160,6 +183,7 @@
         before: before ?? Date.now(),
         filter: {
           query: filters.query,
+          search_text_attachments: filters.searchTextAttachments,
           sender: filters.sender,
           kind: filters.category === 'all' ? null : filters.category,
         },
@@ -179,6 +203,7 @@
     busy = 'export';
     status = '正在读取符合条件的本机记录…';
     let cursor: LocalHistoryCursor | null = null;
+    let slice = performance.now();
     try {
       do {
         if (serial !== generation) return;
@@ -186,8 +211,11 @@
         if (!page) return;
         output.addNewestFirstPage(page.entries);
         cursor = page.cursor;
-        status = `正在导出 · 已整理 ${output.count} 条`;
-        if (cursor) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (cursor && performance.now() - slice >= 8) {
+          status = `正在导出 · 已整理 ${output.count} 条`;
+          await historyYield();
+          slice = performance.now();
+        }
       } while (cursor);
       if (serial !== generation) return;
       if (output.count) {
@@ -278,8 +306,14 @@
         <button class="action primary" type="submit" disabled={invalidRange}>查找</button>
       {/if}
     </div>
+    <label class="attachment-search">
+      <input type="checkbox" bind:checked={filters.searchTextAttachments} />
+      搜索文本附件内容（.md、.txt）
+    </label>
     <p class="scope">
-      仅查本机记录。要补读旧消息，请先选房间。{sessionOnly ? ' 当前记录仅在本次会话内保留。' : ''}
+      仅搜索本机缓存。要补读旧消息或附件，请先选房间。{sessionOnly
+        ? ' 当前记录仅在本次会话内保留。'
+        : ''}
     </p>
     <p class="status" aria-live="polite">
       {invalidRange
@@ -306,6 +340,15 @@
             </button>
           </header>
           <p>{entry.body}</p>
+          {#if entry.attachment?.hit}
+            {@const file = entry.attachment}
+            <button
+              class="file-hit"
+              type="button"
+              onclick={() => preview(entry.room.id, file, filters.query.trim())}
+              >{entry.attachment.hit.snippet}</button
+            >
+          {/if}
         </article>
       {/each}
     {/if}
@@ -382,7 +425,12 @@
     min-width: 0;
   }
 
-  input,
+  .attachment-search {
+    align-items: center;
+    display: flex;
+  }
+
+  input[type='search'],
   select,
   .action {
     background: var(--surface-container);
@@ -430,6 +478,25 @@
     margin: var(--space-100) 0 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+
+  .file-hit {
+    background: var(--surface-var-container);
+    border: var(--border-width) solid var(--surface-container-line);
+    border-radius: var(--radius);
+    color: inherit;
+    cursor: pointer;
+    display: block;
+    font: inherit;
+    margin-block-start: var(--space-200);
+    overflow-wrap: anywhere;
+    padding: var(--space-200);
+    text-align: start;
+    white-space: pre-wrap;
+  }
+
+  .file-hit:hover {
+    border-color: var(--primary-main);
   }
 
   .room-name {

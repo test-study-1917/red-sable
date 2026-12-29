@@ -10,6 +10,7 @@
   type Props = Omit<
     ComposerProps,
     | 'onBeginSend'
+    | 'onSendThreadRoot'
     | 'onSend'
     | 'onSendBotCommand'
     | 'onSendAttachment'
@@ -50,6 +51,7 @@
   bind:this={composer}
   {...rest}
   {onSend}
+  onSendThreadRoot={onSend === conversation.sendMessage ? conversation.sendThreadRoot : undefined}
   onBeginSend={conversation.beginSend}
   onSendBotCommand={conversation.sendBotCommand}
   onSendAttachment={conversation.sendAttachment}
