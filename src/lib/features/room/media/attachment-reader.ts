@@ -20,8 +20,8 @@ interface AttachmentReaderContext {
   readonly canPost: boolean;
   insertQuote: (text: string) => void;
   reply: (eventId: string, quote: SelectedQuote) => void;
-  copyLink: (eventId: string) => void;
-  forward: (eventId: string) => void;
+  copyLink: (eventId: string, roomId: string) => void;
+  forward: (eventId: string, roomId: string) => void;
   canForward: (eventId: string) => boolean;
 }
 
@@ -35,9 +35,19 @@ export function getAttachmentReader(): AttachmentReaderContext | undefined {
   return getContext<AttachmentReaderContext | undefined>(readerKey);
 }
 
+export function isDocxAttachment(file: ReaderFile): boolean {
+  return (
+    file.filename.toLowerCase().endsWith('.docx') ||
+    /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document(?:\s*;|$)/i.test(
+      file.mime ?? ''
+    )
+  );
+}
+
 export function readableFile(file: ReaderFile): boolean {
   return (
     isPdfAttachment(file.mime, file.filename) ||
+    isDocxAttachment(file) ||
     /\.(?:txt|md|markdown)$/i.test(file.filename) ||
     /^text\/(?:plain|markdown|x-markdown)(?:\s*;|$)/i.test(file.mime ?? '')
   );

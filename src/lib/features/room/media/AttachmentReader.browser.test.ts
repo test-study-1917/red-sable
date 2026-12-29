@@ -64,6 +64,12 @@ async function openFile(
 
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 
+test.each(['', '# Reading notes\n\n'])('links a bare web address after %j', async (prefix) => {
+  const url = 'https://example.org/guide';
+  await openFile('address.md', prefix + url);
+  await expect.element(page.getByRole('link', { name: url })).toHaveAttribute('href', url);
+});
+
 test('rendered Markdown, source mode, reading settings and jumping to the original event', async () => {
   await page.viewport(1200, 800);
   const { onJump, reader } = await openFile('news.md', '# Daily News\n\n**Hello** world');
@@ -78,7 +84,7 @@ test('rendered Markdown, source mode, reading settings and jumping to the origin
   expect(document.querySelector<HTMLElement>('.document')?.style.fontSize).toBe('17px');
   await userEvent.keyboard('{Escape}');
   await button('Copy message link').click();
-  expect(reader.copyLink).toHaveBeenCalledWith('$news.md');
+  expect(reader.copyLink).toHaveBeenCalledWith('$news.md', '!news:example.org');
   await button('More actions').click();
   await button('Jump to message').click();
   expect(onJump).toHaveBeenCalledWith('$news.md');

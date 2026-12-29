@@ -56,7 +56,7 @@ test('skips empty filtered pages without losing the result’s room or querying 
   await view.findByText('二期预算');
   expect(read.mock.calls[2]?.[0]).toMatchObject({
     cursor: first.cursor,
-    filter: { query: '二期', sender: '', kind: null },
+    filter: { query: '二期', sender: '', kind: null, search_text_attachments: false },
   });
   expect(view.getByText('!two:example.org')).toBeInTheDocument();
   await fireEvent.click(view.getByRole('button', { name: '跳转到消息' }));
@@ -104,9 +104,13 @@ test('opens a cross-room text hit with the matching room, original file and sear
     });
   const { view, openFile, jump } = preview(read);
   await view.findByText('预算');
+  const searchTextAttachments = view.getByRole('checkbox', { name: /搜索文本附件内容/ });
+  expect(searchTextAttachments).not.toBeChecked();
   await fireEvent.input(view.getByLabelText('关键词'), { target: { value: ' 预算 ' } });
+  await fireEvent.click(searchTextAttachments);
   await fireEvent.click(view.getByRole('button', { name: '查找' }));
   await fireEvent.click(await view.findByRole('button', { name: '年度预算' }));
+  expect(read.mock.lastCall?.[0].filter.search_text_attachments).toBe(true);
   expect(openFile).toHaveBeenCalledWith('!one:example.org', attachment, '预算');
   expect(jump).not.toHaveBeenCalled();
 });

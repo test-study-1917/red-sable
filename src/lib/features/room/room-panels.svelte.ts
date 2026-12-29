@@ -29,15 +29,27 @@ export type SidePanel =
   | 'desktopMembers'
   | 'widgets';
 
+type RoomDocument = OpenDocument & { roomId: string };
+
+export class RoomDocuments {
+  current = $state.raw<RoomDocument | null>(null);
+}
+
+export const [useRoomDocuments, provideRoomDocuments] = createContext<RoomDocuments>();
+
 export class RoomPanels {
-  document = $state.raw<OpenDocument | null>(null);
   readonly findInDocument = new OpenRoomSearch();
   threadRootId = $state<string | null>(null);
   side = $state<SidePanel | null>(desktopMembersPreferred ? 'desktopMembers' : null);
   swapped = $state(false);
 
+  constructor(readonly documents = new RoomDocuments()) {}
+
+  get document(): RoomDocument | null {
+    return this.side === 'reader' ? this.documents.current : null;
+  }
+
   #show(panel: SidePanel | null): void {
-    if (panel !== 'reader') this.document = null;
     this.swapped = this.side !== null && panel !== null && this.side !== panel;
     this.side = panel;
   }
@@ -67,12 +79,19 @@ export class RoomPanels {
     this.#set('attachments', open);
   }
 
-  openDocument(document: OpenDocument): void {
+  openDocument(document: RoomDocument): void {
+    this.documents.current = document;
     this.#show('reader');
-    this.document = document;
+  }
+
+  resumeDocument(): void {
+    const document = this.documents.current;
+    if (document?.quote) this.documents.current = { ...document, quote: undefined };
+    this.#show('reader');
   }
 
   closeDocument(): void {
+    this.documents.current = null;
     this.#set('reader', false);
   }
 
@@ -112,25 +131,24 @@ export class RoomPanels {
   }
 
   /** Called from a room-change effect, which must not come to depend on the open panel. */
-  reset(desktop = false): void {
+  reset(desktop = false, readerRoomId?: string): void {
     this.threadRootId = null;
-    const side = untrack(() => this.side);
-    if (side === 'widgets') return;
-    if (desktop && desktopThreadsPreferred) {
-      untrack(() => {
+    untrack(() => {
+      if (readerRoomId === undefined) this.documents.current = null;
+      if (this.documents.current && this.documents.current.roomId === readerRoomId) {
+        if (this.side !== 'reader') this.resumeDocument();
+        return;
+      }
+      if (this.side === 'widgets') return;
+      if (desktop && desktopThreadsPreferred) {
         this.#show('threads');
-      });
-      return;
-    }
-    if (side !== 'members' && side !== 'desktopMembers') {
-      untrack(() => {
-        this.#show(null);
-      });
-    }
+        return;
+      }
+      if (this.side !== 'members' && this.side !== 'desktopMembers') this.#show(null);
+    });
   }
 
   openThread(rootEventId: string): void {
-    this.document = null;
     this.swapped = this.side !== null || this.threadRootId !== null;
     this.threadRootId = rootEventId;
     if (this.side !== 'desktopMembers') this.side = null;

@@ -30,6 +30,7 @@
   };
   type Filters = {
     query: string;
+    searchTextAttachments: boolean;
     sender: string;
     after: string;
     before: string;
@@ -45,6 +46,7 @@
   ] as const;
   const filters = $state<Filters>({
     query: '',
+    searchTextAttachments: false,
     sender: '',
     after: '',
     before: '',
@@ -59,6 +61,7 @@
   const dirty = $derived(
     active !== null &&
       (active.filters.query !== filters.query ||
+        active.filters.searchTextAttachments !== filters.searchTextAttachments ||
         active.filters.sender !== filters.sender ||
         active.filters.after !== filters.after ||
         active.filters.before !== filters.before ||
@@ -180,6 +183,7 @@
         before: before ?? Date.now(),
         filter: {
           query: filters.query,
+          search_text_attachments: filters.searchTextAttachments,
           sender: filters.sender,
           kind: filters.category === 'all' ? null : filters.category,
         },
@@ -302,8 +306,12 @@
         <button class="action primary" type="submit" disabled={invalidRange}>查找</button>
       {/if}
     </div>
+    <label class="attachment-search">
+      <input type="checkbox" bind:checked={filters.searchTextAttachments} />
+      搜索文本附件内容（.md、.txt）
+    </label>
     <p class="scope">
-      仅查本机消息和已缓存的文本附件。要补读旧消息或附件，请先选房间。{sessionOnly
+      仅搜索本机缓存。要补读旧消息或附件，请先选房间。{sessionOnly
         ? ' 当前记录仅在本次会话内保留。'
         : ''}
     </p>
@@ -417,7 +425,12 @@
     min-width: 0;
   }
 
-  input,
+  .attachment-search {
+    align-items: center;
+    display: flex;
+  }
+
+  input[type='search'],
   select,
   .action {
     background: var(--surface-container);

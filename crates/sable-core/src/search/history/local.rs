@@ -30,6 +30,8 @@ pub(crate) struct LocalHistoryFilter {
     pub(super) query: String,
     pub(super) sender: String,
     pub(super) kind: Option<RoomAttachmentKind>,
+    #[serde(default)]
+    pub(super) search_text_attachments: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize)]
@@ -91,6 +93,7 @@ impl Store {
         cursor: Option<LocalHistoryCursor>,
         needle: &str,
         exact_sender: &str,
+        search_text_attachments: bool,
     ) -> store::Result<(
         Vec<(u64, OwnedRoomId, Document)>,
         Option<LocalHistoryCursor>,
@@ -114,7 +117,7 @@ impl Store {
                 "SELECT ts, id, room_id,
                         CASE WHEN (?6 = '' OR sender = ?6)
                              AND (?7 = x'' OR instr(json, ?7)
-                                  OR (attachment = 1 AND instr(json, '\"kind\":\"file\"')))
+                                  OR (?8 AND attachment = 1 AND instr(json, '\"kind\":\"file\"')))
                              THEN json END
                  FROM doc WHERE state = 0 AND ts BETWEEN ?1 AND ?2
                  AND (ts, id) < (?3, ?4) ORDER BY ts DESC, id DESC LIMIT ?5",
@@ -124,7 +127,8 @@ impl Store {
                 id,
                 limit + 1,
                 exact_sender,
-                literal.as_bytes().to_vec()
+                literal.as_bytes().to_vec(),
+                search_text_attachments
             ))
             .await?;
         let cursor = rows
@@ -141,7 +145,9 @@ impl Store {
             .take(limit)
             .filter_map(|row| {
                 let doc = store::decode(row.get(3)?.as_blob()?)?;
-                if !doc.folded.contains(needle) && !doc.carries(SearchAttachment::File) {
+                if !(doc.folded.contains(needle)
+                    || search_text_attachments && doc.carries(SearchAttachment::File))
+                {
                     return None;
                 }
                 let room_id = OwnedRoomId::try_from(row.get(2)?.as_str()?).ok()?;
@@ -162,6 +168,7 @@ impl SignedIn {
     ) -> Result<LocalHistoryOk, RpcError> {
         let (store, session_only) = self.history_store().await?;
         let needle = filter.query.trim().to_lowercase();
+        let search_text_attachments = filter.search_text_attachments && !needle.is_empty();
         let exact_sender = filter.sender.trim().parse::<OwnedUserId>().ok();
         let (documents, cursor) = store
             .local_history_page(
@@ -170,6 +177,7 @@ impl SignedIn {
                 cursor,
                 &needle,
                 exact_sender.as_ref().map_or("", |user| user.as_str()),
+                search_text_attachments,
             )
             .await
             .or_failed(self.core(), "history_cache")?;
@@ -229,7 +237,7 @@ impl SignedIn {
             {
                 continue;
             }
-            let attachment = if kind == LocalHistoryKind::File && !needle.is_empty() {
+            let attachment = if search_text_attachments && kind == LocalHistoryKind::File {
                 self.history_attachment(&store, id, &doc, &needle, false)
                     .await?
             } else {

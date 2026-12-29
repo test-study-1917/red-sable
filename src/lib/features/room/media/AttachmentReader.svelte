@@ -18,7 +18,7 @@
 
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
-  import { markdownToContent } from '#lib/model/model.js';
+  import { markdownToContent, topicToHtml } from '#lib/model/model.js';
   import { readJson, readText, writeJson, writeText } from '#lib/platform/local-json.js';
   import { matrixLinkHost } from '#lib/rooms/matrix-link.js';
   import { splitCodeLines } from '#lib/ui/code-lines.js';
@@ -36,6 +36,7 @@
   import RoomSidePanel from '../RoomSidePanel.svelte';
   import {
     getAttachmentReader,
+    isDocxAttachment,
     provideAttachmentReader,
     type OpenDocument,
   } from './attachment-reader';
@@ -49,6 +50,7 @@
     start?: number;
     modal?: boolean;
     embedded?: boolean;
+    canCompose?: boolean;
     onJump: (eventId: string) => void;
     onClose: () => void;
     onCompose?: () => void;
@@ -65,6 +67,7 @@
     start,
     modal = false,
     embedded = false,
+    canCompose = true,
     onJump,
     onClose,
     onCompose,
@@ -118,19 +121,18 @@
   );
   $effect(() => writeJson(settingsKey, settings));
   let pdf = $derived(isPdfAttachment(file.mime, file.filename));
+  let docx = $derived(!pdf && isDocxAttachment(file));
   let markdown = $derived(
-    textAttachmentLanguage(file.mime, file.filename) === 'markdown' ||
-      /\.markdown$/i.test(file.filename) ||
-      /^text\/x-markdown\b/i.test(file.mime ?? '')
+    !docx &&
+      (textAttachmentLanguage(file.mime, file.filename) === 'markdown' ||
+        /\.markdown$/i.test(file.filename) ||
+        /^text\/x-markdown\b/i.test(file.mime ?? ''))
   );
-  let mode = $derived(markdown ? (initialMode ?? 'rendered') : 'source');
+  let mode = $derived(docx || markdown ? (initialMode ?? 'rendered') : 'source');
   let text = $state<string | null>(null);
+  let docxHtml = $state<string | null>(null);
   let failed = $state(false);
-  let html = $derived(
-    mode === 'rendered' && text
-      ? markdownToContent(text, [], matrixLinkHost()).formatted_body
-      : null
-  );
+  let html = $derived(mode === 'rendered' && text ? renderMarkdown(text) : null);
   let numbered = $derived(mode === 'source' && settings.lines);
   let body = $state<HTMLElement>();
   let viewport = $state<HTMLElement>();
@@ -146,17 +148,60 @@
     `sable-document:${core.session?.account_id ?? ''}:${roomId}:${eventId}:${galleryIndex ?? ''}:${mode}`
   );
 
+  function renderMarkdown(source: string): string | null {
+    const formatted = markdownToContent(source, [], matrixLinkHost()).formatted_body;
+    const webAddress = /https?:\/\/|www\./i;
+    if (!webAddress.test(source)) return formatted;
+    if (formatted === null) {
+      const withLinks = topicToHtml(source);
+      return withLinks.includes('<a ') ? withLinks : null;
+    }
+    const template = document.createElement('template');
+    template.innerHTML = formatted;
+    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (
+        node instanceof Text &&
+        webAddress.test(node.data) &&
+        !node.parentElement?.closest('a, code, pre, [data-mx-maths]')
+      ) {
+        textNodes.push(node);
+      }
+    }
+    const links = document.createElement('template');
+    for (const node of textNodes) {
+      links.innerHTML = topicToHtml(node.data);
+      if (links.content.querySelector('a')) node.replaceWith(links.content);
+    }
+    return template.innerHTML;
+  }
+
   $effect(() => resource.load(file.source, file.mime));
   $effect(() => {
     const url = resource.url;
+    const renderWordDocument = docx;
     text = null;
+    docxHtml = null;
     failed = false;
     if (pdf || !url) return;
     let active = true;
     void fetch(url)
-      .then((response) => response.text())
+      .then(async (response) => {
+        if (!renderWordDocument) return response.text();
+        const [{ renderDocx }, bytes] = await Promise.all([
+          import('./docx-preview.js'),
+          response.arrayBuffer(),
+        ]);
+        return renderDocx(bytes);
+      })
       .then((source) => {
-        if (active) text = source.replaceAll('\r\n', '\n');
+        if (!active) return;
+        if (renderWordDocument) {
+          docxHtml = source;
+          return;
+        }
+        text = source.replaceAll('\r\n', '\n');
       })
       .catch(() => {
         if (active) failed = true;
@@ -351,10 +396,11 @@
             <button
               class="menu-item"
               type="button"
-              disabled={text === null}
+              disabled={docx ? !body : text === null}
               onclick={() => {
                 menu = null;
-                if (text !== null) void copied.copy(text);
+                const content = docx ? body?.innerText : text;
+                if (content != null) void copied.copy(content);
               }}
             >
               <CopyIcon />{i18n.t(copied.value ? 'common.copied' : 'timeline.copyAll')}
@@ -366,7 +412,7 @@
               type="button"
               onclick={() => {
                 menu = null;
-                reader.copyLink(eventId);
+                reader.copyLink(eventId, roomId);
               }}
             >
               <LinkIcon />{i18n.t('reader.copyLink')}
@@ -378,7 +424,7 @@
                 onclick={() => {
                   menu = null;
                   onCompose?.();
-                  reader.forward(eventId);
+                  reader.forward(eventId, roomId);
                 }}
               >
                 <ShareFatIcon />{i18n.t('timeline.forwardMessage')}
@@ -444,7 +490,7 @@
       <div class="pdf-frame">
         <PdfViewer src={resource.url} name={file.filename} {page} {zoom} onPages={showPage} />
       </div>
-    {:else if text !== null}
+    {:else if text !== null || docxHtml !== null}
       <div
         class="viewport"
         role="region"
@@ -455,6 +501,7 @@
         {#key mode + String(numbered)}
           <div
             class="document"
+            class:docx
             bind:this={body}
             dir="auto"
             data-wrapped={settings.wrap ? '' : undefined}
@@ -464,7 +511,10 @@
             style:--line-height-body={String(settings.spacing)}
             style:--code-line-height={settings.spacing + 'em'}
           >
-            {#if html}
+            {#if docxHtml !== null}
+              <!-- eslint-disable-next-line svelte/no-at-html-tags -- renderDocx sanitizes the converted HTML -->
+              {@html docxHtml}
+            {:else if html}
               <FormattedBody {html} keepMentionText />
             {:else}
               <pre class="code-body"><code {@attach numbered ? splitCodeLines : undefined}
@@ -472,7 +522,15 @@
                 ></pre>
             {/if}
           </div>
-          <AttachmentSelection {body} {roomId} {eventId} {mode} {quote} {galleryIndex} />
+          <AttachmentSelection
+            {body}
+            {roomId}
+            {eventId}
+            {mode}
+            {quote}
+            {galleryIndex}
+            {canCompose}
+          />
         {/key}
       </div>
       <div class="progress" style:transform={`scaleX(${progress})`}></div>
@@ -537,6 +595,25 @@
 
   .document:not([data-wrapped]) {
     min-width: max-content;
+  }
+
+  .docx[data-wrapped] {
+    overflow-wrap: anywhere;
+  }
+
+  .docx :global(img) {
+    height: auto;
+    max-width: 100%;
+  }
+
+  .docx :global(table) {
+    border-collapse: collapse;
+  }
+
+  .docx :global(td),
+  .docx :global(th) {
+    border: var(--border-width) solid var(--surface-container-line);
+    padding: var(--space-100) var(--space-200);
   }
 
   .document pre,

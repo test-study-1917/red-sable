@@ -106,8 +106,15 @@ test('a text attachment hit opens at the matching passage and preserves history 
   await page.getByRole('button', { name: '查看及导出聊天记录', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '聊天记录', exact: true });
   const search = dialog.getByRole('searchbox', { name: '搜索聊天记录' });
+  const searchTextAttachments = dialog.getByRole('checkbox', { name: /搜索文本附件内容/ });
+  await expect(searchTextAttachments).not.toBeChecked();
+  await dialog.getByRole('button', { name: /查看文件消息.*daily\.md/ }).click();
+  await expect(dialog.getByRole('region', { name: 'daily.md' })).toContainText('年度预算');
+  await dialog.getByRole('button', { name: en.timeline.closeFile }).click();
   await search.fill('预算');
   const hit = dialog.getByRole('button', { name: /daily\.md.*年度预算/ });
+  await expect(hit).toHaveCount(0);
+  await searchTextAttachments.check();
   await hit.click();
   await expect(dialog.getByRole('region', { name: 'daily.md' })).toContainText('# 新闻');
   await expect(dialog.getByText('1/1', { exact: true })).toBeVisible();

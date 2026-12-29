@@ -18,21 +18,23 @@
     mode: 'rendered' | 'source';
     galleryIndex?: number;
     quote?: SelectedQuote;
+    canCompose: boolean;
   }
 
-  let { body, roomId, eventId, mode, galleryIndex, quote }: Props = $props();
+  let { body, roomId, eventId, mode, galleryIndex, quote, canCompose }: Props = $props();
   const reader = getAttachmentReader();
   const menu = new OpenMessageMenu();
 
   function actions() {
     const selected = selectedQuote(body ?? null, { rendered: mode === 'rendered', galleryIndex });
     if (!selected) return null;
-    const available = reader?.canPost
-      ? {
-          onQuoteReply: () => reader.reply(eventId, selected),
-          onQuoteMarkdown: () => reader.insertQuote(selected.text),
-        }
-      : {};
+    const available =
+      canCompose && reader?.canPost
+        ? {
+            onQuoteReply: () => reader.reply(eventId, selected),
+            onQuoteMarkdown: () => reader.insertQuote(selected.text),
+          }
+        : {};
     return withSelectedText(available, selected.text);
   }
 

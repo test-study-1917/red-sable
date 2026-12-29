@@ -4505,6 +4505,7 @@
   },
   "reader": {
     "open": "Preview",
+    "resume": "Resume reading {{file}}",
     "resize": "Resize document",
     "find": "Find in document",
     "previous": "Previous match",

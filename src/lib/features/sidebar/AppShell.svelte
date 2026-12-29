@@ -5,6 +5,7 @@
   import DeviceVerificationDialog from '#lib/features/settings/DeviceVerificationDialog.svelte';
   import SearchBackupApproval from '#lib/features/settings/SearchBackupApproval.svelte';
   import { AppLayout } from '#lib/ui/app-layout.svelte.js';
+  import { provideRoomDocuments, RoomDocuments } from '#lib/features/room/room-panels.svelte.js';
   import { ALERT_MODULES, provideAlertProviders } from './alerts';
 
   interface Props {
@@ -14,6 +15,7 @@
   let { children }: Props = $props();
   let roomNavWidth = $state(288);
   const appLayout = new AppLayout();
+  provideRoomDocuments(new RoomDocuments());
 
   const alertProviders = ALERT_MODULES.map((component) => component.priorityProvider());
   provideAlertProviders(alertProviders);

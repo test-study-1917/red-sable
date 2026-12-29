@@ -3676,6 +3676,7 @@
   },
   "reader": {
     "open": "预览",
+    "resume": "继续阅读 {{file}}",
     "resize": "调整文档宽度",
     "find": "在文档中查找",
     "previous": "上一处",

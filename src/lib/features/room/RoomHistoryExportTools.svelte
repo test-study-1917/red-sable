@@ -23,6 +23,7 @@
   import { HistoryPacer, historyRates, historyYield, type HistoryRate } from './history-paging.js';
   import LocalHistoryResults from './LocalHistoryResults.svelte';
   import AttachmentReader from './media/AttachmentReader.svelte';
+  import { readableFile } from './media/attachment-reader.js';
   import RoomHistoryDateTimePicker from './RoomHistoryDateTimePicker.svelte';
   import {
     historyFileParts,
@@ -103,9 +104,12 @@
   let messageArea = $state<HTMLElement | undefined>(undefined);
   let senderOptionsOpen = $state(false);
   let typeOptionsOpen = $state(false);
-  let reader = $state.raw<{ roomId: string; attachment: HistoryAttachment; query: string } | null>(
-    null
-  );
+  let reader = $state.raw<{
+    roomId: string;
+    attachment: Pick<HistoryAttachment, 'event_id' | 'file' | 'hit'>;
+    query: string;
+  } | null>(null);
+  let searchTextAttachments = $state(false);
   const files = new SvelteMap<string, HistoryAttachment>();
   let fileStatus = $state('');
   let fileRequest = $state.raw<AbortController | null>(null);
@@ -227,6 +231,7 @@
   let records = $derived(result === 'loaded' ? loadedRecords : queryRecords);
   const messageMatches = $derived(filterHistory(records, filters));
   const matching = $derived.by(() => {
+    if (!searchTextAttachments) return messageMatches;
     const hits = fileEvents.filter((item) => files.get(item.eventId)?.hit);
     if (!hits.length) return messageMatches;
     return mergeHistory(
@@ -295,6 +300,7 @@
       !historyOpen ||
       allRooms ||
       !source ||
+      !searchTextAttachments ||
       result === 'reading' ||
       clearing ||
       !fileEvents.length
@@ -599,7 +605,7 @@
     if (result === 'loaded') {
       collectPreviews(byId, currentHistoryItems());
     }
-    return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+    return [...byId.values()].filter(previewId).sort((a, b) => a.timestamp - b.timestamp);
   }
 
   function currentHistoryItems(): readonly TimelineItemView[] {
@@ -615,7 +621,7 @@
   ): void {
     for (const item of items) {
       if (!item.event_id) continue;
-      if (previewId(item)) {
+      if (previewId(item) || (item.content.kind === 'file' && readableFile(item.content))) {
         media.set(item.event_id, item);
       }
       if (item.content.kind === 'redacted') media.delete(item.event_id);
@@ -642,22 +648,35 @@
     return null;
   }
 
-  function previewOriginal(eventId: string, media: boolean): void {
+  function jumpToOriginal(eventId: string): void {
+    if (!source) return;
+    closeHistory();
+    source.jumpToMessage(eventId);
+  }
+
+  function previewOriginal(eventId: string, kind: 'file' | 'media'): void {
     if (!source) return;
     const preview =
-      media &&
-      (result === 'loaded'
+      result === 'loaded'
         ? (currentHistoryItems().find((item) => item.event_id === eventId) ??
           loadedPreviews.get(eventId))
-        : queryPreviews.get(eventId));
-    const target = preview && previewId(preview);
+        : queryPreviews.get(eventId);
+    const target = kind === 'media' && preview && previewId(preview);
     if (target) {
       formatMenuOpen = false;
       openSableMediaAndRestoreExportDialog(target);
       return;
     }
-    closeHistory();
-    source.jumpToMessage(eventId);
+    const file = preview?.content;
+    if (kind === 'file' && file?.kind === 'file' && readableFile(file)) {
+      reader = {
+        roomId: source.roomId(),
+        attachment: { event_id: eventId, file, hit: null },
+        query: '',
+      };
+      return;
+    }
+    jumpToOriginal(eventId);
   }
 
   async function revealEarlierMessages(trigger: 'scroll' | 'preview' | 'cache'): Promise<void> {
@@ -1063,6 +1082,10 @@
                     </select>
                   </label>
                 </div>
+                <label class="attachment-search">
+                  <input type="checkbox" bind:checked={searchTextAttachments} />
+                  搜索文本附件内容（.md、.txt）
+                </label>
               {/if}
             </div>
             <div
@@ -1149,7 +1172,7 @@
                     <button
                       type="button"
                       class="jump-message"
-                      onclick={() => previewOriginal(item.eventId, false)}
+                      onclick={() => jumpToOriginal(item.eventId)}
                     >
                       跳转到消息
                     </button>
@@ -1159,7 +1182,7 @@
                   <button
                     type="button"
                     class="media-preview"
-                    onclick={() => previewOriginal(item.eventId, true)}
+                    onclick={() => previewOriginal(item.eventId, 'media')}
                     aria-label={item.category === 'image' ? L.previewImage : L.previewVideo}
                   >
                     <span class="preview-icon" aria-hidden="true"
@@ -1177,7 +1200,7 @@
                     type="button"
                     class="media-preview file-preview"
                     onclick={() => {
-                      if (!attachment) return previewOriginal(item.eventId, false);
+                      if (!attachment) return previewOriginal(item.eventId, 'file');
                       reader = { roomId: source.roomId(), attachment, query: filters.query.trim() };
                     }}
                   >
@@ -1553,7 +1576,15 @@
     min-width: 0;
   }
 
-  input,
+  .attachment-search {
+    align-items: center;
+    display: flex;
+    font-size: var(--font-size-small);
+    gap: var(--space-100);
+    margin-block-start: var(--space-200);
+  }
+
+  input[type='search'],
   select {
     background: var(--surface-var-container);
     border: var(--border-width) solid var(--surface-container-line);

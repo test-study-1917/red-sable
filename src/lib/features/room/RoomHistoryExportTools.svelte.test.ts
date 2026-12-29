@@ -443,7 +443,12 @@ test('queries local text files first and only downloads missing matches on deman
     readAttachments,
   });
   await fireEvent.click(panel.getByRole('button', { name: '查看及导出聊天记录' }));
+  const searchTextAttachments = panel.getByRole('checkbox', { name: /搜索文本附件内容/ });
+  expect(searchTextAttachments).not.toBeChecked();
   await fireEvent.input(panel.getByLabelText('搜索聊天记录'), { target: { value: '预算' } });
+  expect(panel.queryByText('今年预算已发布')).toBeNull();
+  expect(readAttachments).not.toHaveBeenCalled();
+  await fireEvent.click(searchTextAttachments);
   await panel.findByText('今年预算已发布');
   expect(readAttachments.mock.calls.every(([params]) => !params.download)).toBe(true);
   await fireEvent.click(panel.getByRole('button', { name: '补读文本附件（2）' }));
@@ -452,7 +457,7 @@ test('queries local text files first and only downloads missing matches on deman
     room_id: '!room:example.org',
     query: '预算',
   });
-  await fireEvent.click(panel.getByRole('button', { name: '停止补读附件' }));
+  await fireEvent.click(searchTextAttachments);
   await act(() => {
     pending.resolve({
       items: [
@@ -465,9 +470,13 @@ test('queries local text files first and only downloads missing matches on deman
       ],
     });
   });
+  expect(panel.queryByText('今年预算已发布')).toBeNull();
   expect(panel.queryByText('过期预算')).toBeNull();
+  expect(panel.queryByRole('button', { name: /补读文本附件/ })).toBeNull();
   expect(readAttachments.mock.calls.filter(([params]) => params.download)).toHaveLength(1);
   expect(readPage).not.toHaveBeenCalled();
+  await fireEvent.click(searchTextAttachments);
+  await panel.findByText('今年预算已发布');
   await fireEvent.click(panel.getByRole('button', { name: /导出已载入记录/ }));
   await fireEvent.click(panel.getByRole('button', { name: 'TXT (.txt)' }));
   const exported = download.mock.lastCall?.[0];

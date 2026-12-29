@@ -438,6 +438,7 @@ async fn local_history_walks_equal_timestamps_across_joined_rooms_without_backfi
         query: "预算".into(),
         sender: "ALICE".into(),
         kind: Some(RoomAttachmentKind::Link),
+        search_text_attachments: false,
     };
     let page = session
         .local_history(Some(42), Some(42), None, &filter)
@@ -497,6 +498,7 @@ async fn local_history_checks_the_body_and_exact_sender_after_prefiltering() {
             query: query.into(),
             sender: "@alice:example.org".into(),
             kind: None,
+            search_text_attachments: false,
         };
         let page = session
             .local_history(None, None, None, &filter)
@@ -601,6 +603,7 @@ async fn history_indexes_cached_files_locally_and_forgets_replaced_files() {
         query: "预算".into(),
         sender: "alice".into(),
         kind: Some(RoomAttachmentKind::File),
+        search_text_attachments: true,
     };
     let page = session
         .local_history(None, None, None, &filter)
@@ -624,7 +627,21 @@ async fn history_indexes_cached_files_locally_and_forgets_replaced_files() {
         .unwrap();
     assert_eq!(hit.start, 7);
     assert_eq!(hit.snippet, "# 🌏\n年度预算 BUDGET \"A\"");
+    filter.search_text_attachments = false;
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    filter.query = "daily.md".into();
+    let page = session
+        .local_history(Some(42), Some(42), None, &filter)
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].event_id, ids[0]);
+    assert!(page.items[0].attachment.is_none());
     session.forget_media(source.to_owned()).await.unwrap();
+    filter.search_text_attachments = true;
     for query in ["预", "年度预算", "Budget", "\"A\""] {
         filter.query = query.into();
         let page = session

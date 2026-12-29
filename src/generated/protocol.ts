@@ -768,6 +768,7 @@ export type LocalHistoryFilter = {
 	query: string,
 	sender: string,
 	kind: RoomAttachmentKind | null,
+	search_text_attachments: boolean,
 };
 
 /**  No attachment payloads or timeline decorations cross from the worker into the preview. */

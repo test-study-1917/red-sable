@@ -98,7 +98,7 @@
   import { RoomReadActions } from './room-read-actions.svelte.js';
   import { RoomUnreadMentions } from './room-unread-mentions.svelte.js';
   import { MemberProfile } from './members/member-profile.svelte.js';
-  import { RoomPanels, useOpenRoomSearch } from './room-panels.svelte.js';
+  import { RoomPanels, useOpenRoomSearch, useRoomDocuments } from './room-panels.svelte.js';
   import { provideAttachmentReader } from './media/attachment-reader';
   import { forwardToRooms } from './messages/message-selection.svelte.js';
   import MessageForwardDialog from './messages/MessageForwardDialog.svelte';
@@ -123,8 +123,8 @@
 
   let { roomId, eventId = null, notifiedEventId = null, room }: Props = $props();
   const core = useCoreClient();
-  const panels = new RoomPanels();
-  let forwardingFile = $state<string | null>(null);
+  const panels = new RoomPanels(useRoomDocuments());
+  let forwardingFile = $state<{ roomId: string; eventId: string } | null>(null);
   const openRoomSearch = useOpenRoomSearch();
   const memberProfile = new MemberProfile(core);
   onDestroy(() => memberProfile.close());
@@ -274,13 +274,13 @@
   holdOverlayBack(() => panels.threadRootId !== null, closeThread);
 
   $effect(() => {
-    void resolvedRoomId;
+    const room = resolvedRoomId;
     memberLoader.reset();
     untrack(() => conversation.followRoom());
     conversation.forgetRequestedDetails();
     receiptsOpen = false;
     forwardingFile = null;
-    panels.reset(untrack(() => desktop && !isVoiceRoom));
+    untrack(() => panels.reset(desktop && !isVoiceRoom, phone ? undefined : room));
     threadEventId = null;
     openedLinkedThread = null;
     handledLinkedThread = null;
@@ -958,10 +958,19 @@
     void afterOverlayPops().then(action);
   }
 
+  function jumpToDocumentMessage(roomId: string, eventId: string): void {
+    if (roomId === resolvedRoomId) {
+      jumpToEvent(eventId);
+      return;
+    }
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath resolves the route
+    void goto(roomSectionPath(roomList.rooms, roomId, eventId));
+  }
+
   provideAttachmentReader({
     open: (document) => {
       if (panels.threadRootId) closeThread();
-      panels.openDocument(document);
+      panels.openDocument({ ...document, roomId: resolvedRoomId });
     },
     find: panels.findInDocument,
     get canPost() {
@@ -977,11 +986,12 @@
         })
       ),
     insertQuote: (text) => composeFromDocument(() => timelineCallbacks.onQuoteMarkdown?.(text)),
-    copyLink: copyEventLink,
+    copyLink: (eventId, roomId) =>
+      void copyRoomLink(core, { room_id: roomId, canonical_alias: null }, eventId),
     canForward: (eventId) =>
       timeline.items.find((item) => item.event_id === eventId)?.forwardable ?? true,
-    forward: (eventId) => {
-      forwardingFile = eventId;
+    forward: (eventId, roomId) => {
+      forwardingFile = { roomId, eventId };
     },
   });
 </script>
@@ -989,7 +999,7 @@
 <PageTitle title={pageTitle} />
 
 {#if forwardingFile}
-  {@const sourceId = forwardingFile}
+  {@const source = forwardingFile}
   <MessageForwardDialog
     bind:open={
       () => forwardingFile !== null,
@@ -999,8 +1009,7 @@
     }
     onForward={(toRoomIds, includeMetadata) => {
       void forwardToRooms(core.rpc, personas, roomList, {
-        roomId: resolvedRoomId,
-        eventId: sourceId,
+        ...source,
         toRoomIds,
         includeMetadata,
       }).catch(() => toasts.error(i18n.t('errors.actionFailed')));
@@ -1275,12 +1284,18 @@
     onClearHistoryCache={core.rpc.timeline.historyClear}
     onJumpToHistoryMessage={jumpToEvent}
     {desktop}
+    keepReader={!phone}
     {threads}
     {memberLoader}
     {roomSession}
     {canManageWidgets}
     onOpenThread={openThread}
     onJump={jumpToEvent}
+    onJumpToDocumentMessage={jumpToDocumentMessage}
+    onResumeDocument={() => {
+      if (panels.threadRootId) closeThread();
+      panels.resumeDocument();
+    }}
     onMatrixLink={handleMatrixLink}
     onMemberProfile={openProfile}
   />

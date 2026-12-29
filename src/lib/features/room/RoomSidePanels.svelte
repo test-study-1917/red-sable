@@ -1,5 +1,7 @@
 <script lang="ts">
   import { setContext } from 'svelte';
+  import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
+  import { i18n } from '#lib/i18n.js';
   import type { ThreadRoots } from '#lib/rooms/thread-roots.svelte.js';
   import {
     HISTORY_EXPORT_CONTEXT,
@@ -35,12 +37,15 @@
     autoOpenWidgetId?: string | null;
     onActiveWidgetChange?: (widgetId: string | null) => void;
     desktop: boolean;
+    keepReader: boolean;
     threads: ThreadRoots;
     memberLoader: RoomMemberLoader;
     roomSession: RoomSession;
     canManageWidgets: boolean;
     onOpenThread: (rootEventId: string) => void;
     onJump: (eventId: string) => void;
+    onJumpToDocumentMessage: (roomId: string, eventId: string) => void;
+    onResumeDocument: () => void;
     onMatrixLink: (link: MatrixLink, anchor: HTMLAnchorElement) => void;
     onMemberProfile: (userId: string, anchor: HTMLElement) => void;
   }
@@ -61,12 +66,15 @@
     autoOpenWidgetId = null,
     onActiveWidgetChange,
     desktop,
+    keepReader,
     threads,
     memberLoader,
     roomSession,
     canManageWidgets,
     onOpenThread,
     onJump,
+    onJumpToDocumentMessage,
+    onResumeDocument,
     onMatrixLink,
     onMemberProfile,
   }: Props = $props();
@@ -121,12 +129,13 @@
 {/if}
 
 {#if panels.document}
-  {#key panels.document}
+  {@const document = panels.document}
+  {#key document}
     <AttachmentReader
-      {...panels.document}
-      {roomId}
-      {onJump}
+      {...document}
+      onJump={(eventId) => onJumpToDocumentMessage(document.roomId, eventId)}
       modal={!desktop}
+      canCompose={document.roomId === roomId}
       onClose={() => panels.closeDocument()}
     />
   {/key}
@@ -155,3 +164,30 @@
   {roomSession}
   canManage={canManageWidgets}
 />
+
+{#if keepReader && panels.documents.current && !panels.document}
+  {@const label = i18n.t('reader.resume', { file: panels.documents.current.file.filename })}
+  <button
+    class="resume-reader"
+    type="button"
+    aria-label={label}
+    title={label}
+    onclick={onResumeDocument}
+  >
+    <CaretLeftIcon aria-hidden="true" />
+  </button>
+{/if}
+
+<style>
+  .resume-reader {
+    background: var(--bg-container);
+    border-inline-start: var(--border-width) solid var(--bg-container-line);
+    color: var(--bg-on-container);
+    flex: 0 0 1.75rem;
+    inline-size: 1.75rem;
+  }
+
+  .resume-reader:hover {
+    background: var(--bg-container-hover);
+  }
+</style>
