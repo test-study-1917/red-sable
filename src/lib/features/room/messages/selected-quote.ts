@@ -1,6 +1,29 @@
-import type { SelectedQuote } from '#src/generated/protocol';
+import type { SelectedQuote, TimelineItemContentView } from '#src/generated/protocol';
+import type { OpenDocument } from '../media/attachment-reader';
 
 type TextPart = { node: Text; start: number; end: number };
+
+export function quotedDocument(
+  eventId: string,
+  content: TimelineItemContentView,
+  quote: SelectedQuote
+): OpenDocument | null {
+  const attachment = quote.attachment;
+  if (!attachment) return null;
+  const galleryIndex = attachment.gallery_index ?? undefined;
+  const file =
+    content.kind === 'gallery' && galleryIndex !== undefined
+      ? content.items.at(galleryIndex)
+      : content;
+  if (file?.kind !== 'file') return null;
+  return {
+    eventId,
+    file,
+    galleryIndex,
+    mode: attachment.rendered ? 'rendered' : 'source',
+    quote,
+  };
+}
 
 /** The same rendered-text projection is used for capture and highlighting. */
 export function quoteDocument(root: Node): { body: string; parts: TextPart[] } {
@@ -73,6 +96,9 @@ export function validQuote(quote: SelectedQuote | null | undefined): quote is Se
 
 export function quotePosition(body: string, quote: SelectedQuote): number | null {
   if (!validQuote(quote)) return null;
+  if (quote.attachment && body.startsWith(quote.text, quote.attachment.offset)) {
+    return quote.attachment.offset;
+  }
   if (body === quote.body) return quote.start;
   // An edited message may move the passage. Context must distinguish repeated text.
   const prefix = quote.body.slice(Math.max(0, quote.start - 32), quote.start);

@@ -31,6 +31,7 @@
     type RoomAttachmentOf,
   } from './room-attachments';
   import { RoomAttachmentsPager } from './room-attachments-pager.svelte';
+  import { getAttachmentReader, readableFile } from './attachment-reader';
 
   interface Props {
     roomId: string;
@@ -45,6 +46,7 @@
   type FileAttachment = RoomAttachmentOf<'file'>;
 
   const core = useCoreClient();
+  const reader = getAttachmentReader();
   const pager = new RoomAttachmentsPager(core, 'file');
   const downloads = new SvelteSet<string>();
 
@@ -76,6 +78,14 @@
   }
 
   function open(item: FileAttachment): void {
+    if (reader && readableFile(item.content)) {
+      reader.open({
+        eventId: item.event_id,
+        file: item.content,
+        galleryIndex: item.gallery_index ?? undefined,
+      });
+      return;
+    }
     mediaViewerState.openPanel(viewerItems, attachmentKey(item), jump);
   }
 

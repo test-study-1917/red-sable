@@ -254,6 +254,7 @@
           text: found[0],
           start: found.index,
           end: found.index + found[0].length,
+          attachment: null,
         });
         const mark = body.querySelector('mark.quoted-passage-highlight');
         if (mark) center(mark);

@@ -20,6 +20,7 @@ import android.provider.OpenableColumns
 import android.text.format.DateFormat
 import android.util.Log
 import android.util.Base64
+import android.view.ActionMode
 import android.webkit.WebView
 import android.webkit.JavascriptInterface
 import androidx.activity.OnBackPressedCallback
@@ -63,6 +64,7 @@ class MainActivity : TauriActivity() {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var fullscreenClient: FullscreenChromeClient? = null
   private var mainWebView: WebView? = null
+  private val selectionMenu = QuoteSelectionMenu()
   private val authBrowser = AuthBrowser(this)
   private var mediaAccessAsked: CompletableFuture<Unit>? = null
   private val mediaAccessRequest =
@@ -172,6 +174,16 @@ class MainActivity : TauriActivity() {
     }.onFailure { error ->
       Log.w("SableNetwork", "Could not monitor network cost", error)
     }
+  }
+
+  override fun onActionModeStarted(mode: ActionMode) {
+    super.onActionModeStarted(mode)
+    mainWebView?.let { selectionMenu.open(it, mode) }
+  }
+
+  override fun onActionModeFinished(mode: ActionMode) {
+    selectionMenu.close(mode)
+    super.onActionModeFinished(mode)
   }
 
   override fun onWebViewCreate(webView: WebView) {

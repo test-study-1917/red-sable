@@ -12,7 +12,7 @@ use rusqlite::types::{Value as SqliteValue, ValueRef};
 use rusqlite::{Connection, params_from_iter};
 
 #[cfg(feature = "engine")]
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 #[cfg(feature = "engine")]
 /// The page cache the index may use, as the memory budget it reports.
 const CACHE_KIB: i64 = 64 * 1024;
@@ -274,7 +274,7 @@ fn prepare_schema(connection: &Connection) -> Result<(), OpenError> {
     if version == SCHEMA {
         return Ok(());
     }
-    if !matches!(version, 0 | 1) {
+    if !matches!(version, 0..=2) {
         return Err(OpenError::Schema(version));
     }
     if version == 0 {
@@ -296,9 +296,11 @@ fn prepare_schema(connection: &Connection) -> Result<(), OpenError> {
             transaction.execute_batch(ATTACHMENT_INDEX_SQL)?;
         }
         1 => migrate_v1(&transaction)?,
+        2 => {}
         SCHEMA => return Ok(()),
         version => return Err(OpenError::Schema(version)),
     }
+    transaction.execute_batch(HISTORY_TEXT_SQL)?;
     transaction.pragma_update(None, "user_version", SCHEMA)?;
     transaction.commit()?;
     Ok(())
@@ -437,6 +439,16 @@ const FTS_SQL: &str = "
 #[cfg(feature = "engine")]
 const ATTACHMENT_INDEX_SQL: &str =
     "CREATE INDEX doc_by_attachment ON doc (room_id, ts, event_id) WHERE attachment = 1;";
+
+#[cfg(feature = "engine")]
+const HISTORY_TEXT_SQL: &str = "
+    CREATE VIRTUAL TABLE history_text USING fts5(
+        folded, body UNINDEXED, tokenize='trigram case_sensitive 1', detail=none
+    );
+    CREATE TRIGGER history_text_deleted AFTER DELETE ON doc WHEN old.attachment = 1
+        BEGIN DELETE FROM history_text WHERE rowid = old.id; END;
+    CREATE TRIGGER history_text_updated AFTER UPDATE OF json ON doc WHEN old.attachment = 1
+        BEGIN DELETE FROM history_text WHERE rowid = old.id; END;";
 
 #[cfg(all(test, feature = "engine"))]
 mod tests {

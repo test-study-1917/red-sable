@@ -60,6 +60,7 @@ function setup(
   const sendSticker = vi.fn(() => Promise.resolve());
   const schedule = vi.fn(() => Promise.resolve('delay'));
   const sendGesture = vi.fn(() => Promise.resolve());
+  const sendRawEvent = vi.fn(() => Promise.resolve('$news'));
   const toggleReaction = vi.fn(() => Promise.resolve());
   const urlPreview = vi.fn((): Promise<UrlPreviewView | null> => Promise.resolve(null));
   const preparePreviewImages = vi.fn(() => Promise.resolve(null));
@@ -81,6 +82,7 @@ function setup(
         sendSticker,
         schedule,
         sendGesture,
+        sendRawEvent,
         react: toggleReaction,
         urlPreview,
         preparePreviewImages,
@@ -119,6 +121,7 @@ function setup(
     sendSticker,
     schedule,
     sendGesture,
+    sendRawEvent,
     toggleReaction,
     urlPreview,
     preparePreviewImages,
@@ -137,6 +140,27 @@ function setup(
     }),
   };
 }
+
+test('a long article posts a literal thread title and keeps command-like text in that thread', async () => {
+  const h = setup([], '@kris:example.org');
+  const root = await h.conversation.sendThreadRoot(ROOM, '/news');
+  expect(h.sendRawEvent).toHaveBeenCalledWith({
+    room_id: ROOM,
+    event_type: 'm.room.message',
+    content: { msgtype: 'm.text', body: '/news' },
+    persona: null,
+  });
+  for (const body of ['/join #news:example.org', 's/previous/replaced/']) {
+    await h.conversation.sendMessage(ROOM, body, null, undefined, [], undefined, {
+      threadRoot: root,
+    });
+    expect(h.sendMessage).toHaveBeenLastCalledWith(
+      ROOM,
+      body,
+      expect.objectContaining({ thread_root: '$news' })
+    );
+  }
+});
 
 test('quick reactions resume live before choosing the latest message', async () => {
   const live = Promise.withResolvers<undefined>();
@@ -1305,7 +1329,7 @@ test.each([false, true])(
 
 test('partial replies retain the selected passage across draft restore and sending', async () => {
   const items = [item('$one:example.org', '@ana:example.org')];
-  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4 };
+  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4, attachment: null };
   const first = setup(items, '@kris:example.org');
   first.conversation.reply('$one:example.org', {
     of: '$one:example.org',
@@ -1327,12 +1351,31 @@ test('partial replies retain the selected passage across draft restore and sendi
   );
 });
 
+test('a quote from a file in history can reply outside the loaded timeline', async () => {
+  const h = setup([], '@kris:example.org');
+  const selectedQuote = {
+    body: 'the old article',
+    text: 'old',
+    start: 4,
+    end: 7,
+    attachment: { offset: 8000, rendered: false, gallery_index: null },
+  };
+  h.conversation.reply('$old', { of: '$old', body: selectedQuote.body, html: null, selectedQuote });
+  expect(h.conversation.context?.body).toBe('old');
+  await h.conversation.sendMessage(ROOM, 'check this');
+  expect(h.sendMessage).toHaveBeenCalledWith(
+    ROOM,
+    'check this',
+    expect.objectContaining({ in_reply_to: '$old', selected_quote: selectedQuote })
+  );
+});
+
 test('media replies retain the same selected passage as text replies', async () => {
   vi.spyOn(runtime, 'runtimeConfig').mockResolvedValue(
     runtime.parseRuntimeConfig({ gifs: { proxyUrl: 'gifs.example' } })
   );
   const h = setup([item('$one:example.org', '@ana:example.org')], '@kris:example.org');
-  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4 };
+  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4, attachment: null };
   const select = () => {
     h.conversation.reply('$one:example.org', {
       of: '$one:example.org',
@@ -1453,7 +1496,7 @@ test('an inline edit stays open until it is saved', async () => {
 test('a queued thread reply keeps its selection while the next reply is composed', async () => {
   const items = [item('$first', '@ana:example.org'), item('$next', '@bea:example.org')];
   const h = setup(items, '@me:example.org', {}, undefined, '$root');
-  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4 };
+  const selectedQuote = { body: 'Hello', text: 'ell', start: 1, end: 4, attachment: null };
   h.conversation.reply('$first', { of: '$first', body: 'Hello', html: null, selectedQuote });
   h.conversation.toggleSilentReply();
   const queued = h.conversation.beginSend();

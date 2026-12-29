@@ -187,7 +187,7 @@ test.each([0, 120])(
       body,
       fallback: null,
       emotes: [],
-      selected_quote: { body, text, start, end: start + text.length },
+      selected_quote: { body, text, start, end: start + text.length, attachment: null },
     };
     timeline.hasSnapshot = true;
     timeline.items = [

@@ -90,6 +90,7 @@ declare global {
     __e2eEditVersions?: RpcResult<Rpc['timeline']['editHistory']>;
     __e2eRoomAttachments?: RpcResult<Rpc['rooms']['attachments']>['items'];
     __e2eLocalHistoryPages?: RpcResult<Rpc['timeline']['historyLocal']>[];
+    __e2eHistoryAttachments?: RpcResult<Rpc['timeline']['historyAttachments']>['items'];
     __e2eHistoryPages?: RpcResult<Rpc['timeline']['historyPage']>[];
     __e2eHistoryPageDelayMs?: number;
     __e2ePaginationDirections: string[];
@@ -1866,6 +1867,14 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           ),
         };
       },
+      'timeline.history_attachments': ({ event_ids, query }) => ({
+        items: (window.__e2eHistoryAttachments ?? [])
+          .filter((item) => event_ids.includes(item.event_id))
+          .map((item) => ({
+            ...item,
+            hit: query && item.hit?.snippet.includes(query) ? item.hit : null,
+          })),
+      }),
       'timeline.history_clear': () => null,
       'timeline.history_page': () =>
         window.__e2eHistoryPages?.shift() ?? {

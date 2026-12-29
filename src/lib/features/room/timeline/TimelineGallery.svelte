@@ -15,6 +15,7 @@
   } from '#lib/ui/media/spoiler-visibility.svelte.js';
 
   import FormattedBody from '../messages/FormattedBody.svelte';
+  import { getAttachmentReader, readableFile } from '../media/attachment-reader';
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
 
   import { partitionGallery, type GalleryEntry } from './gallery-layout.js';
@@ -31,6 +32,7 @@
 
   let { items, eventId, body, html, senderTimezone = null, onMatrixLink, onOpen }: Props = $props();
   const revealed = new SvelteSet<string>();
+  const reader = getAttachmentReader();
   let layout = $derived(partitionGallery(items));
 
   function imageKey(item: GalleryItemView, index: number): string {
@@ -86,7 +88,11 @@
           onclick={() => onOpen?.(index)}
         />
       {:else}
+        {@const messageId = eventId}
         <MediaContent
+          onOpenDocument={reader && messageId && item.kind === 'file' && readableFile(item)
+            ? () => reader.open({ eventId: messageId, file: item, galleryIndex: index })
+            : undefined}
           class="tile privacy-media"
           source={item.source}
           mime={item.mime}

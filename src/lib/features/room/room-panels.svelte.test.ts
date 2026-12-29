@@ -201,3 +201,30 @@ test('the desktop threads panel stays open across rooms and reloads until it is 
   expect(next.widgetsOpen).toBe(true);
   vi.unstubAllGlobals();
 });
+
+test('desktop readers collapse on room switches and reopen in the source room', () => {
+  const panels = new RoomPanels();
+  const document = {
+    roomId: '!source',
+    eventId: '$file',
+    file: { source: 'mxc://server/1', filename: 'notes.md', mime: null, size: null },
+  };
+  panels.toggleAttachments();
+  panels.openDocument(document);
+  expect(panels.document).toBe(document);
+  expect(panels.attachmentsOpen).toBe(false);
+  panels.reset(true, '!other');
+  expect(panels.document).toBeNull();
+  expect(panels.documents.current).toBe(document);
+  const nextView = new RoomPanels(panels.documents);
+  nextView.reset(true, '!other');
+  nextView.resumeDocument();
+  expect(nextView.document).toBe(document);
+  nextView.reset(true, '!third');
+  nextView.reset(true, document.roomId);
+  expect(nextView.document).toBe(document);
+  nextView.closeDocument();
+  expect(nextView.documents.current).toBeNull();
+  panels.reset();
+  expect(panels.document).toBeNull();
+});

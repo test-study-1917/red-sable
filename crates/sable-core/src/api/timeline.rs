@@ -42,6 +42,7 @@ domain! {
     history_page,
     history_cache,
     history_local,
+    history_attachments,
     history_clear,
     list_threads,
     thread_replies,
@@ -455,6 +456,28 @@ impl SessionHandler for HistoryLocalParams {
     async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
         session
             .local_history(self.after, self.before, self.cursor, &self.filter)
+            .await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct HistoryAttachmentsParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    room_id: OwnedRoomId,
+    #[cfg_attr(feature = "typegen", specta(type = Vec<String>))]
+    event_ids: Vec<OwnedEventId>,
+    query: String,
+    download: bool,
+}
+
+impl SessionHandler for HistoryAttachmentsParams {
+    type Ok = crate::search::history::attachments::HistoryAttachmentsOk;
+    const ENDS_WITH_SESSION: bool = true;
+
+    async fn run(self, session: &SignedIn) -> Result<Self::Ok, RpcError> {
+        session
+            .history_attachments(&self.room_id, &self.event_ids, &self.query, self.download)
             .await
     }
 }

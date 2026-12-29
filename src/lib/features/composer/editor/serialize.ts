@@ -12,24 +12,17 @@ import {
 } from 'prosemirror-model';
 
 import type { OutgoingMentions } from '#lib/core/client.svelte.js';
+import type { ComposerMessage } from '#lib/composer/composer-drafts.svelte.js';
 import { markdownToContent, markdownToDoc, receiverFormats } from '#lib/model/model.js';
 import { matrixLinkHost } from '#lib/rooms/matrix-link.js';
-import type {
-  ComposerContent,
-  ComposerPill,
-  ImageSourcePackReferenceView,
-} from '#src/generated/protocol';
+import type { ComposerPill, ImageSourcePackReferenceView } from '#src/generated/protocol';
 
 import { mfmUnixtime, parseMfmColor, parseMfmUnixtime, utcFallbackLabel } from '../time-markup';
 import { isOfferLink } from './offer-rules';
 import { composerSchema, parseMatrixHtml, ROOM_PING } from './schema';
 import { docToMarkdown } from './to-markdown';
 
-export type ComposerMessage = Omit<ComposerContent, 'formatted_body' | 'mentions'> & {
-  formatted: string | null;
-  mentions: OutgoingMentions;
-  imageSourcePacks?: ImageSourcePackReferenceView[];
-};
+export type { ComposerMessage };
 
 type AutolinkState = MarkdownSerializerState & { inAutolink?: boolean };
 const SPOILER_FALLBACK = '\uE000';

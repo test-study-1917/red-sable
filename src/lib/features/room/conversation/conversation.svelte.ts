@@ -308,14 +308,49 @@ export class Conversation {
     }
   }
 
+  readonly sendThreadRoot = async (targetRoomId: string, title: string): Promise<string> => {
+    await this.#beforeSend(targetRoomId);
+    await this.#personas.ready();
+    const eventId = await this.#core.rpc.messages.sendRawEvent({
+      room_id: targetRoomId,
+      event_type: 'm.room.message',
+      content: { msgtype: 'm.text', body: title },
+      persona: $state.snapshot(this.#personaFor(targetRoomId, '', null).persona),
+    });
+    this.#afterSend(targetRoomId);
+    return eventId;
+  };
+
   readonly sendMessage = async (
     targetRoomId: string,
     body: string,
     formatted: string | null = null,
     mentions: OutgoingMentions = NO_MENTIONS,
     imageSourcePacks: ImageSourcePackReferenceView[] = [],
-    queued?: SendDraft
+    queued?: SendDraft,
+    segment?: { threadRoot: string | null }
   ): Promise<ConversationSendResult | undefined> => {
+    // A paragraph beginning with / or s/ is article text, never a command.
+    if (segment) {
+      const pending = queued?.context ?? null;
+      await this.#beforeSend(targetRoomId);
+      await this.#personas.ready();
+      await sendMessage(this.#core.rpc, targetRoomId, body, {
+        in_reply_to: pending?.eventId ?? null,
+        selected_quote: pending?.selectedQuote ?? null,
+        thread_root: segment.threadRoot,
+        formatted,
+        mentions: withReplyAuthor(mentions.user_ids, pending),
+        mentions_room: mentions.room,
+        silent_reply: pending?.silentReply ?? false,
+        persona: this.#personaFor(targetRoomId, '', null).persona,
+        no_link_previews: true,
+        image_source_packs: imageSourcePacks,
+        forum_title: queued?.forumTitle || null,
+      });
+      this.#afterSend(targetRoomId);
+      return;
+    }
     if (body === '' && !(queued ? queued.context : this.context)?.mediaCaption) return;
     return this.#sending(
       queued,
@@ -802,7 +837,18 @@ export class Conversation {
     const item =
       this.#timeline.items.find((entry) => entry.event_id === target) ??
       this.#timeline.aggregations.find((entry) => entry.event_id === target);
-    if (!item) return;
+    if (!item) {
+      // A document opened from history can predate the loaded timeline window.
+      if (!version?.selectedQuote?.attachment) return;
+      this.context = {
+        kind: 'reply',
+        eventId,
+        body: version.selectedQuote.text,
+        selectedQuote: version.selectedQuote,
+        silentReply: !preferences.mentionInReplies,
+      };
+      return;
+    }
 
     this.context = {
       kind: 'reply',

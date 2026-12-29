@@ -7,7 +7,7 @@ const body = 'First passage. Second passage.';
 const first = {
   roomId: '!room:example.org',
   eventId: '$source',
-  quote: { body, text: 'First', start: 0, end: 5 },
+  quote: { body, text: 'First', start: 0, end: 5, attachment: null },
 };
 
 beforeEach(() => vi.useFakeTimers());
@@ -28,7 +28,10 @@ test('expires the quote target after exactly one minute', () => {
 test('moving to a new passage restarts the minute and cancels the old expiry', () => {
   setQuoteFocus(first);
   vi.advanceTimersByTime(58_000);
-  setQuoteFocus({ ...first, quote: { body, text: 'Second', start: 15, end: 21 } });
+  setQuoteFocus({
+    ...first,
+    quote: { body, text: 'Second', start: 15, end: 21, attachment: null },
+  });
   vi.advanceTimersByTime(2_000);
   expect(quoteFocus.target?.quote.text).toBe('Second');
   vi.advanceTimersByTime(57_999);

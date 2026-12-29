@@ -417,7 +417,7 @@ test('a gallery of files gives each file its own row on desktop', async ({
   expect(boxes[1]?.top ?? 0).toBeGreaterThanOrEqual(boxes[0]?.bottom ?? Infinity);
 });
 
-test('a pdf in a gallery opens in the viewer', async ({
+test('a PDF in a gallery opens in the document reader', async ({
   page,
   app,
   timeline,
@@ -462,9 +462,9 @@ test('a pdf in a gallery opens in the viewer', async ({
 
   await page.getByRole('button', { name: 'Open report.pdf' }).click();
 
-  const viewer = page.getByRole('dialog');
-  await expect(viewer.getByRole('img', { name: 'report.pdf, page 1 of 1' })).toBeVisible();
-  await expect(viewer.locator('.pdf-error')).toHaveCount(0);
+  const reader = page.getByRole('complementary', { name: 'report.pdf', exact: true });
+  await expect(reader.getByRole('img', { name: 'report.pdf, page 1 of 1' })).toBeVisible();
+  await expect(reader.locator('.pdf-error')).toHaveCount(0);
 });
 
 test('a video in a bubble fills its bubble on mobile', async ({

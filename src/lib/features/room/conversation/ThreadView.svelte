@@ -372,6 +372,7 @@
       {roomId}
       threadRoot={rootEventId}
       {roomMentionAudience}
+      {encrypted}
       {roomName}
       {readOnly}
       {canReact}
