@@ -217,7 +217,7 @@ struct Stored {
     seen_through: u64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct UnreadScan {
     receipt_ts: u64,
     notified: u64,
@@ -225,6 +225,15 @@ struct UnreadScan {
     from: Option<String>,
     found: u64,
     complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gap: Option<UnreadGap>,
+}
+
+/// A limited sync can leave a hole above an unfinished backwards scan.
+#[derive(Clone, Serialize, Deserialize)]
+struct UnreadGap {
+    until: OwnedEventId,
+    from: Option<String>,
 }
 
 impl UnreadScan {
@@ -232,21 +241,49 @@ impl UnreadScan {
         previous: Option<&Self>,
         receipt_ts: u64,
         notified: u64,
-        head: Option<OwnedEventId>,
+        head: Option<&EventId>,
+        contiguous: bool,
     ) -> Self {
-        previous
-            .filter(|scan| {
-                scan.receipt_ts == receipt_ts && scan.notified == notified && scan.head == head
-            })
-            .cloned()
-            .unwrap_or(Self {
-                receipt_ts,
-                notified,
-                head,
-                from: None,
-                found: 0,
-                complete: false,
-            })
+        if let Some(previous) = previous.filter(|scan| scan.receipt_ts == receipt_ts) {
+            if previous.head.as_deref() == head && previous.notified == notified
+                || !contiguous && previous.gap.as_ref().is_some_and(|gap| gap.from.is_some())
+            {
+                return previous.clone();
+            }
+            if let Some(until) = &previous.head
+                && head.is_some()
+            {
+                let mut scan = previous.clone();
+                scan.head = head.map(ToOwned::to_owned);
+                if !contiguous && scan.gap.is_none() {
+                    scan.gap = Some(UnreadGap {
+                        until: until.clone(),
+                        from: None,
+                    });
+                }
+                return scan;
+            }
+        }
+        Self {
+            receipt_ts,
+            notified,
+            head: head.map(ToOwned::to_owned),
+            ..Self::default()
+        }
+    }
+
+    fn record_newer(&mut self, notified: u64, found: u64) {
+        // New events can account for a count increase, never for notifications
+        // still missing below the old head.
+        let increase = found.min(notified.saturating_sub(self.notified));
+        self.found = self.found.saturating_add(increase);
+        self.notified += increase;
+        if self.gap.is_none() {
+            if notified > self.notified && self.found < notified && self.from.is_some() {
+                self.complete = false;
+            }
+            self.notified = notified;
+        }
     }
 }
 
@@ -782,13 +819,21 @@ async fn inbox_receipt_ts(
     Ok(receipt.timestamp)
 }
 
+struct BackfillCandidate {
+    room: Room,
+    scan: UnreadScan,
+    notified: u64,
+    newer: Vec<TimelineEvent>,
+    pending_head: Option<OwnedEventId>,
+}
+
 async fn backfill_candidates(
     core: &Core,
     client: &matrix_sdk::Client,
     stored: &Stored,
     include_read: bool,
     room_id: Option<&RoomId>,
-) -> Result<Vec<(Room, UnreadScan)>, RpcError> {
+) -> Result<Vec<BackfillCandidate>, RpcError> {
     let mut candidates = Vec::new();
     for room in client.joined_rooms() {
         if room.is_space() || room_id.is_some_and(|room_id| room.room_id() != room_id) {
@@ -799,49 +844,79 @@ async fn backfill_candidates(
             if matches!(cursor, Some(None)) {
                 continue;
             }
-            candidates.push((
+            candidates.push(BackfillCandidate {
                 room,
-                UnreadScan {
-                    receipt_ts: 0,
+                scan: UnreadScan {
                     notified: u64::MAX,
-                    head: None,
                     from: cursor.flatten(),
-                    found: 0,
-                    complete: false,
+                    ..UnreadScan::default()
                 },
-            ));
+                notified: u64::MAX,
+                newer: Vec::new(),
+                pending_head: None,
+            });
             continue;
         }
         let remaining = core.with_open_stores(async || notified(&room).await).await;
         if remaining == 0 {
             continue;
         }
-        // The room preview can change when back-pagination uncovers an edit's
-        // original message. Only a change at the actual sync head starts a new scan.
-        let head = core
+        let receipt_ts = inbox_receipt_ts(core, &room, None).await?;
+        let previous = stored.unread_scans.get(room.room_id());
+        let anchor = previous
+            .filter(|scan| scan.receipt_ts == receipt_ts)
+            .and_then(|scan| scan.head.as_deref());
+        // A limited sync unloads events before the gap. Only trust the suffix
+        // when we can walk back to the previous sync head in the same snapshot.
+        let mut newer = Vec::new();
+        let mut head = None;
+        let connected = core
             .with_open_stores(async || {
                 let (cache, _handles) = client.event_cache()?.room(room.room_id()).await.ok()?;
                 cache
-                    .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+                    .rfind_map_event_in_memory_by(|event| {
+                        if event.waiting_on_remote_echo {
+                            return None;
+                        }
+                        let id = event.event_id()?;
+                        head.get_or_insert_with(|| id.to_owned());
+                        if anchor.is_none() || anchor == Some(id) {
+                            return Some(());
+                        }
+                        newer.push(event.clone());
+                        None
+                    })
                     .await
                     .ok()
                     .flatten()
             })
-            .await;
+            .await
+            .is_some();
+        if !connected {
+            newer.clear();
+        }
+        let head = head.or_else(|| room.latest_event().event_id());
         let scan = UnreadScan::for_room(
-            stored.unread_scans.get(room.room_id()),
-            inbox_receipt_ts(core, &room, None).await?,
+            previous,
+            receipt_ts,
             remaining,
-            head.or_else(|| room.latest_event().event_id()),
+            head.as_deref(),
+            !newer.is_empty(),
         );
-        if !scan.complete {
-            candidates.push((room, scan));
+        if !scan.complete || scan.gap.is_some() || !newer.is_empty() {
+            candidates.push(BackfillCandidate {
+                room,
+                pending_head: head.filter(|id| Some(id) != scan.head.as_ref()),
+                scan,
+                notified: remaining,
+                newer,
+            });
         }
     }
-    candidates.sort_by_key(|(room, _)| {
+    candidates.sort_by_key(|candidate| {
         (
-            std::cmp::Reverse(room.unread_notification_counts().highlight_count),
-            std::cmp::Reverse(room.recency_stamp()),
+            std::cmp::Reverse(candidate.room.unread_notification_counts().highlight_count),
+            std::cmp::Reverse(candidate.room.recency_stamp()),
         )
     });
     Ok(candidates)
@@ -1799,6 +1874,31 @@ impl SignedIn {
             .await
     }
 
+    async fn backfill_update(
+        &self,
+        room: &Room,
+        event: &TimelineEvent,
+        every_encrypted: bool,
+        updates: &mut Vec<InboxUpdate>,
+    ) -> u64 {
+        if every_encrypted && notifications::raw_is_encrypted(event.raw()) {
+            return 0;
+        }
+        let actions = push_rules::related_actions(
+            room,
+            event.raw(),
+            event.push_actions().unwrap_or_default().to_vec(),
+        )
+        .await;
+        if let Some(update) = self.inbox_update(room, event.raw(), &actions).await {
+            let counts =
+                matches!(&update, InboxUpdate::Notifies(entry) if !entry.is_silent_reaction());
+            updates.push(update);
+            return u64::from(counts);
+        }
+        0
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "commits notification updates and the corresponding pagination cursors together"
@@ -1826,21 +1926,42 @@ impl SignedIn {
         let mut has_more = false;
         let mut failure = None;
 
-        'rooms: for (room, mut scan) in candidates {
+        'rooms: for BackfillCandidate {
+            room,
+            mut scan,
+            notified,
+            newer,
+            mut pending_head,
+        } in candidates
+        {
             if let Err(error) = crate::rooms::fill_own_member(&room).await {
                 warn!(room_id = %room.room_id(), "inbox memberships failed: {error}");
                 failure = Some(self.core().failed_with("inbox_memberships", &error));
                 continue;
             }
-            loop {
+            if !newer.is_empty() {
+                let mut found = 0;
+                for event in &newer {
+                    if event_ts(event).is_some_and(|ts| ts <= scan.receipt_ts) {
+                        continue;
+                    }
+                    found += self
+                        .backfill_update(&room, event, every_encrypted, &mut updates)
+                        .await;
+                }
+                scan.record_newer(notified, found);
+                unread_scans.insert(room.room_id().to_owned(), scan.clone());
+            }
+            while !scan.complete || scan.gap.is_some() {
                 if pages == MAX_PAGES {
                     has_more = true;
                     break 'rooms;
                 }
                 pages += 1;
-                let mut options = MessagesOptions::backward().from(scan.from.as_deref());
+                let from = scan.gap.as_ref().map_or(&scan.from, |gap| &gap.from);
+                let mut options = MessagesOptions::backward().from(from.as_deref());
                 options.limit = UInt::from(PAGE_SIZE);
-                if !include_read && scan.from.is_some() && scan.found == 0 {
+                if !include_read && from.is_some() && scan.found == 0 {
                     options.limit = UInt::from(SPARSE_UNREAD_PAGE_SIZE);
                 }
                 let messages = match room.messages(options).await {
@@ -1851,47 +1972,74 @@ impl SignedIn {
                         continue 'rooms;
                     }
                 };
+                // A /messages request can overtake sync. Keep those newer
+                // notifications, but don't spend the snapshot's quota on them.
+                let start = scan
+                    .head
+                    .as_deref()
+                    .filter(|_| from.is_none() && scan.gap.is_none())
+                    .and_then(|head| {
+                        messages
+                            .chunk
+                            .iter()
+                            .position(|event| event.event_id() == Some(head))
+                    })
+                    .unwrap_or_default();
+                let mut found = 0;
                 let mut reached_read = false;
-                for event in &messages.chunk {
+                let mut reached_anchor = false;
+                for (index, event) in messages.chunk.iter().enumerate() {
+                    if scan
+                        .gap
+                        .as_ref()
+                        .is_some_and(|gap| event.event_id() == Some(&gap.until))
+                    {
+                        reached_anchor = true;
+                        break;
+                    }
                     if event_ts(event).is_some_and(|ts| ts <= scan.receipt_ts) && !include_read {
                         reached_read = true;
                         break;
                     }
-                    if every_encrypted && notifications::raw_is_encrypted(event.raw()) {
-                        continue;
-                    }
-                    let actions = push_rules::related_actions(
-                        &room,
-                        event.raw(),
-                        event.push_actions().unwrap_or_default().to_vec(),
-                    )
-                    .await;
-                    if let Some(update) = self.inbox_update(&room, event.raw(), &actions).await {
-                        if matches!(&update, InboxUpdate::Notifies(entry) if !entry.is_silent_reaction())
-                        {
-                            scan.found = scan.found.saturating_add(1);
-                        }
-                        updates.push(update);
+                    let count = self
+                        .backfill_update(&room, event, every_encrypted, &mut updates)
+                        .await;
+                    if index >= start {
+                        found += count;
                     }
                 }
                 let exhausted = messages.end.is_none() || messages.chunk.is_empty();
-                if !exhausted && messages.end == scan.from {
+                if !exhausted && messages.end == *from {
                     failure = Some(RpcCode::Unavailable.into());
                     continue 'rooms;
                 }
-                scan.from = messages.end.clone();
+                if let Some(gap) = &mut scan.gap {
+                    gap.from = messages.end;
+                    if reached_anchor || reached_read || exhausted {
+                        // Finish the in-flight gap before starting another limited sync.
+                        scan.gap = pending_head
+                            .take()
+                            .and_then(|head| scan.head.replace(head))
+                            .map(|until| UnreadGap { until, from: None });
+                    }
+                    scan.record_newer(notified, found);
+                    if !reached_anchor && (reached_read || exhausted) {
+                        scan.complete = true;
+                    }
+                    unread_scans.insert(room.room_id().to_owned(), scan.clone());
+                    continue;
+                }
+                scan.from = messages.end;
+                scan.found = scan.found.saturating_add(found);
                 scan.complete = exhausted || reached_read || scan.found >= scan.notified;
                 if include_read {
                     cursors.insert(
                         room.room_id().to_owned(),
-                        (!exhausted).then(|| messages.end.clone()).flatten(),
+                        scan.from.clone().filter(|_| !exhausted),
                     );
-                } else {
-                    unread_scans.insert(room.room_id().to_owned(), scan.clone());
+                    continue;
                 }
-                if scan.complete {
-                    break;
-                }
+                unread_scans.insert(room.room_id().to_owned(), scan.clone());
             }
         }
 
