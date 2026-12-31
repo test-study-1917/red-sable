@@ -987,10 +987,194 @@ async fn focused_inbox_corrects_a_receipt_estimate_when_the_same_target_becomes_
     assert_eq!(page.counts.unwrap().mentions, 2);
 }
 
+fn unread_sync(room: &Room, event: &serde_json::Value, notified: u64) -> JoinedRoomBuilder {
+    JoinedRoomBuilder::new(room.room_id())
+        .add_timeline_event(
+            Raw::new(event)
+                .unwrap()
+                .cast_unchecked::<AnySyncTimelineEvent>(),
+        )
+        .set_unread_notifications_count(json!({"notification_count": notified}))
+}
+
+#[tokio::test]
+async fn sync_extends_an_unread_scan_without_downloading_covered_pages() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let old = message("$old", 100, client.user_id());
+    let head = message("$head", 200, None);
+    server
+        .sync_room(&client, unread_sync(&room, &head, 1))
+        .await;
+    let first = Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "older", "chunk": [head, old], "state": []
+        })))
+        .expect(1)
+        .mount_as_scoped(server.server())
+        .await;
+    session.backfill_inbox(false, None).await.unwrap();
+
+    let replacement = message("$replacement", 500, client.user_id());
+    for (event, count) in [
+        (message("$plain", 300, None), 1),
+        (message("$new", 400, client.user_id()), 2),
+        (replacement.clone(), 2),
+    ] {
+        server
+            .sync_room(&client, unread_sync(&room, &event, count))
+            .await;
+        session.backfill_inbox(false, None).await.unwrap();
+    }
+    drop(first);
+
+    let missed = message("$missed", 600, client.user_id());
+    let latest = message("$latest", 700, None);
+    server
+        .sync_room(
+            &client,
+            unread_sync(&room, &latest, 3)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap"),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param_is_missing("from"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "covered", "chunk": [latest, missed, replacement], "state": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    session.backfill_inbox(false, None).await.unwrap();
+    let stored = session.stored_inbox().await.unwrap();
+    assert_eq!(
+        stored.unread_scans[room.room_id()].from.as_deref(),
+        Some("older")
+    );
+    assert_eq!(
+        stored
+            .entries
+            .iter()
+            .filter(|entry| entry.is_mention())
+            .map(|entry| entry.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$missed", "$replacement", "$new", "$old"]
+    );
+}
+
+#[tokio::test]
+async fn another_limited_sync_finishes_the_pending_gap_before_fetching_the_new_one() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let scan = UnreadScan {
+        notified: 1,
+        found: 1,
+        complete: true,
+        head: Some(event_id!("$middle").to_owned()),
+        gap: Some(super::UnreadGap {
+            until: event_id!("$initial").to_owned(),
+            from: Some("resume".to_owned()),
+        }),
+        ..Default::default()
+    };
+    session
+        .record_inbox(
+            notifying(vec![entry("initial", 100)]),
+            BTreeMap::new(),
+            BTreeMap::from([(room.room_id().to_owned(), scan)]),
+        )
+        .await
+        .unwrap();
+    let latest = message("$latest", 400, client.user_id());
+    server
+        .sync_room(
+            &client,
+            unread_sync(&room, &latest, 3)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("another-gap"),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param("from", "resume"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "resume", "end": "older", "state": [],
+            "chunk": [message("$missed", 200, client.user_id()), message("$initial", 100, None)]
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param_is_missing("from"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "covered", "state": [],
+            "chunk": [latest, message("$middle", 300, None)]
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (2, false)
+    );
+    let stored = session.stored_inbox().await.unwrap();
+    let scan = &stored.unread_scans[room.room_id()];
+    assert_eq!(scan.head.as_deref(), Some(event_id!("$latest")));
+    assert!(scan.gap.is_none());
+}
+
+#[tokio::test]
+async fn a_notification_ahead_of_sync_cannot_fill_the_quota_for_an_older_mention() {
+    let server = MatrixMockServer::new().await;
+    let (core, client, room) = setup(&server, 1).await;
+    let session = core.signed_in().unwrap();
+    let mut head = message("$head", 200, None);
+    head["sender"] = json!(client.user_id().unwrap());
+    server
+        .sync_room(&client, unread_sync(&room, &head, 1))
+        .await;
+    let newer = message("$newer", 300, client.user_id());
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param_is_missing("from"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "latest", "end": "older", "chunk": [newer, head], "state": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .and(query_param("from", "older"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "older", "chunk": [message("$old", 100, client.user_id())], "state": []
+        })))
+        .expect(1)
+        .mount(server.server())
+        .await;
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (2, false)
+    );
+    server
+        .sync_room(&client, unread_sync(&room, &newer, 2))
+        .await;
+    assert_eq!(
+        session.backfill_inbox(false, None).await.unwrap(),
+        (0, false)
+    );
+}
+
 #[tokio::test]
 async fn unread_backfill_resumes_after_five_empty_pages() {
     let server = MatrixMockServer::new().await;
-    let (core, client, _) = setup(&server, 1).await;
+    let (core, client, room) = setup(&server, 1).await;
     let session = core.signed_in().unwrap();
     for page in 0..6 {
         let mock = Mock::given(method("GET")).and(path_regex("/messages$"));
@@ -1009,6 +1193,11 @@ async fn unread_backfill_resumes_after_five_empty_pages() {
         if page < 5 {
             event["sender"] = json!(client.user_id().unwrap());
         }
+        if page == 0 {
+            server
+                .sync_room(&client, unread_sync(&room, &event, 1))
+                .await;
+        }
         mock.respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "start": format!("p{page}"), "end": format!("p{}", page + 1), "chunk": [event], "state": []
             }))).expect(1).mount(server.server()).await;
@@ -1018,6 +1207,11 @@ async fn unread_backfill_resumes_after_five_empty_pages() {
         session.backfill_inbox(false, None).await.unwrap(),
         (0, true)
     );
+    let mut newer = message("$newer", 1100, None);
+    newer["sender"] = json!(client.user_id().unwrap());
+    server
+        .sync_room(&client, unread_sync(&room, &newer, 1))
+        .await;
     assert_eq!(
         session.backfill_inbox(false, None).await.unwrap(),
         (1, false)
@@ -1305,16 +1499,17 @@ async fn revealing_an_edits_original_does_not_repeat_unread_backfill() {
 }
 
 #[test]
-fn a_new_head_or_read_boundary_restarts_a_completed_scan() {
-    let mut scan = UnreadScan::for_room(None, 100, 1, Some(event_id!("$old").to_owned()));
+fn a_gap_preserves_the_cursor_but_a_new_read_boundary_restarts_the_scan() {
+    let mut scan = UnreadScan::for_room(None, 100, 1, Some(event_id!("$old")), false);
     scan.complete = true;
     scan.from = Some("old-page".to_owned());
-    let fresh = UnreadScan::for_room(Some(&scan), 100, 1, Some(event_id!("$new").to_owned()));
+    let fresh = UnreadScan::for_room(Some(&scan), 100, 1, Some(event_id!("$new")), false);
+    assert_eq!(fresh.gap.unwrap().until, event_id!("$old"));
+    assert_eq!(fresh.from, scan.from);
+    let fresh = UnreadScan::for_room(Some(&scan), 200, 1, scan.head.as_deref(), false);
     assert!(!fresh.complete);
     assert!(fresh.from.is_none());
-    let fresh = UnreadScan::for_room(Some(&scan), 200, 1, scan.head.clone());
-    assert!(!fresh.complete);
-    assert!(fresh.from.is_none());
+    assert!(fresh.gap.is_none());
 }
 
 fn entry(event: &str, ts: u64) -> Entry {
