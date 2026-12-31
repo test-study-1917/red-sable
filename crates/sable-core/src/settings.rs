@@ -30,7 +30,7 @@ impl Default for Settings {
             in_app_banners: AtomicBool::new(false),
             private_receipts: AtomicBool::new(true),
             widget_feed: AtomicBool::new(false),
-            search_crawler_enabled: AtomicBool::new(true),
+            search_crawler_enabled: AtomicBool::new(false),
             server_search_enabled: AtomicBool::new(true),
             search_sharing: AtomicBool::new(false),
             search_tuning: parking_lot::Mutex::new(SearchTuning::default()),

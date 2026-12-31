@@ -8,9 +8,11 @@ vi.mock('#lib/core/context.js', async () => {
 });
 
 import { core } from '#lib/core/__mocks__/context.js';
+import { preferences } from '#lib/settings/preferences.svelte.js';
 import SearchSharingStatus from './SearchSharingStatus.svelte';
 
 test('sharing status fits desktop and narrow settings panels', async () => {
+  preferences.searchSharing = true;
   Object.assign(core, {
     session: { account_id: 'account' },
     rpc: {

@@ -81,6 +81,7 @@ function withSharing(overrides: Partial<SearchSharingView>): SearchMetricsView {
 
 beforeEach(() => {
   core.session = { account_id: 'account' };
+  preferences.searchSharing = true;
   vi.stubGlobal('RTCPeerConnection', vi.fn());
 });
 
@@ -93,7 +94,7 @@ afterEach(() => {
   listener = undefined;
   preferences.developerTools = false;
   core.session = null;
-  preferences.searchSharing = true;
+  preferences.searchSharing = false;
   platform.nativeMobile = false;
   vi.unstubAllGlobals();
   document.body.innerHTML = '';

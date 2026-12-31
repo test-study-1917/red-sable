@@ -626,7 +626,7 @@
         "searchCrawler": {
           "title": "Index message history",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "searchUnmeteredOnly": {
           "title": "Only transfer search history on unmetered networks",
@@ -636,7 +636,7 @@
         "searchSharing": {
           "title": "Share the search index between devices",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "serverSearch": {
           "title": "Search on the server",
@@ -2428,7 +2428,7 @@
         "searchCrawler": {
           "title": "Index message history",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "searchUnmeteredOnly": {
           "title": "Only transfer search history on unmetered networks",
@@ -2438,7 +2438,7 @@
         "searchSharing": {
           "title": "Share the search index between devices",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "serverSearch": {
           "title": "Search on the server",

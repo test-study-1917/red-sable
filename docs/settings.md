@@ -114,9 +114,9 @@ accepts the same settings except those marked deployment only.
 - `searchBatchSize` (Events per crawl request): One of `25`, `50`, `100`. Default `50`. Deployment only.
 - `searchBaseEvents` (Events before slow indexing): One of `5000`, `10000`, `20000`, `50000`. Default `20000`. Deployment only.
 - `searchMaxEvents` (Session crawl cap): One of `50000`, `100000`, `200000`, `500000`. Default `50000`. Deployment only.
-- `searchCrawler` (Index message history): `true` or `false`. Default `true`. Deployment only.
+- `searchCrawler` (Index message history): `true` or `false`. Default `false`. Deployment only.
 - `searchUnmeteredOnly` (Only transfer search history on unmetered networks): `true` or `false`. Default `true`. Deployment only.
-- `searchSharing` (Share the search index between devices): `true` or `false`. Default `true`. Deployment only.
+- `searchSharing` (Share the search index between devices): `true` or `false`. Default `false`. Deployment only.
 - `serverSearch` (Search on the server): `true` or `false`. Default `true`. Deployment only.
 - `showSearch` (Show search in the sidebar): `true` or `false`. Default `false`.
 

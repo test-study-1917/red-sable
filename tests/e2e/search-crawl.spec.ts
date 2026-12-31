@@ -16,6 +16,11 @@ test('the background crawl makes history searchable without opening the room', a
   await signIn();
   await expect(app.roomLink(TIMELINE_ROOM_NAME)).toBeVisible({ timeout: 15_000 });
 
+  await page.goto('/settings/search');
+  const crawler = page.getByRole('switch', { name: en.settings.searchCrawler, exact: true });
+  await expect(crawler).not.toBeChecked();
+  await crawler.click();
+
   await page.goto('/search');
   const field = page.getByRole('combobox', { name: en.common.searchMessages });
   const hit = page.locator('.hit-message').getByText(DEEP_MESSAGE, { exact: true });

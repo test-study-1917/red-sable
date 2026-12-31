@@ -1726,7 +1726,7 @@ mod tests {
     }
 
     #[async_test]
-    async fn test_disabling_the_crawler_stops_search_coverage() {
+    async fn test_the_crawler_is_disabled_by_default() {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let (core, _events) = crate::Core::new(
@@ -1735,10 +1735,6 @@ mod tests {
         );
         crate::test_support::sign_in(&core, &server, client.clone()).await;
         let session = core.signed_in().unwrap();
-        core.settings
-            .search_crawler_enabled
-            .store(false, Ordering::Relaxed);
-
         let coverage = session.search_coverage().await;
 
         assert_eq!(

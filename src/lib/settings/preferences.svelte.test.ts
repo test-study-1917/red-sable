@@ -1,7 +1,12 @@
 import { expect, test } from 'vitest';
 
 import { preferences } from './preferences.svelte.js';
-import { composerSeparatorCount, sanitize, withComposerSeparatorCount } from './definitions.js';
+import {
+  composerSeparatorCount,
+  DEFAULTS,
+  sanitize,
+  withComposerSeparatorCount,
+} from './definitions.js';
 
 test('keeps a saved call input mode and rejects unknown values', () => {
   expect(sanitize({ callInputMode: 'push-to-talk' }, preferences).callInputMode).toBe(
@@ -32,19 +37,17 @@ test.each(['fontFamily', 'fontFamilyMono'] as const)(
   }
 );
 
-test('keeps the search crawler preference', () => {
-  expect(sanitize({ searchCrawler: false }, preferences).searchCrawler).toBe(false);
-});
+test.each(['searchCrawler', 'searchSharing'] as const)(
+  'defaults %s to off and keeps an explicit opt-in',
+  (key) => {
+    expect(sanitize({}, DEFAULTS)[key]).toBe(false);
+    expect(sanitize({ [key]: true }, DEFAULTS)[key]).toBe(true);
+  }
+);
 
 test('defaults to unmetered crawling and keeps the saved preference', () => {
   expect(sanitize({}, preferences).searchUnmeteredOnly).toBe(true);
   expect(sanitize({ searchUnmeteredOnly: false }, preferences).searchUnmeteredOnly).toBe(false);
-});
-
-test('shares directly between devices by default', () => {
-  const defaults = sanitize({}, preferences);
-  expect(defaults.searchSharing).toBe(true);
-  expect(sanitize({ searchSharing: false }, preferences).searchSharing).toBe(false);
 });
 
 test('keeps a notification volume inside its range', () => {

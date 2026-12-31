@@ -11,6 +11,7 @@ function rounded(count: number): number {
 export function coverageMessage(
   coverage: SearchCoverageView | null,
   unavailable: boolean,
+  crawlEnabled: boolean,
   t: Translate
 ): string {
   if (!coverage) return unavailable ? t('search.coverageUnknown') : '';
@@ -23,7 +24,7 @@ export function coverageMessage(
     case 'partial':
       return `${counted} ${t('search.coveragePartial', { count: coverage.rooms_failed })}`;
     case 'stopped':
-      return `${counted} ${t('search.coverageStopped')}`;
+      return crawlEnabled ? `${counted} ${t('search.coverageStopped')}` : counted;
     case 'complete':
       return `${counted} ${t('search.coverageComplete')}`;
   }

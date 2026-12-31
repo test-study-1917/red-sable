@@ -1,6 +1,7 @@
 use matrix_sdk::ruma::{EventId, event_id, room_id, user_id};
 use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
 use matrix_sdk_test::{JoinedRoomBuilder, async_test, event_factory::EventFactory};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{in_room, reingest_whole_room};
@@ -57,11 +58,13 @@ async fn test_search_watcher_releases_paginated_room_cache() {
     );
     crate::test_support::sign_in(&core, &server, client.clone()).await;
     let session = core.signed_in().unwrap();
-    core.foreground_paginations
-        .store(1, std::sync::atomic::Ordering::Relaxed);
     let directory = tempfile::tempdir().unwrap();
     session.watch_search_index(directory.path().to_str().unwrap());
     wait_for_hits(&core, &room_id, "latest", 1).await;
+    assert_eq!(
+        session.search_coverage().await.state,
+        crate::protocol::SearchCoverageState::Stopped
+    );
 
     let history = (0..300)
         .map(|index| {
@@ -387,6 +390,9 @@ async fn test_a_failed_room_reports_partial_not_complete() {
         "search-coverage-partial",
         Box::new(crate::store::MemorySessionStore::default()),
     );
+    core.settings
+        .search_crawler_enabled
+        .store(true, Ordering::Relaxed);
     crate::test_support::sign_in(&core, &server, client.clone()).await;
     let session = core.signed_in().unwrap();
     session.prime_persisted_rooms().await;
@@ -444,6 +450,9 @@ async fn test_a_room_walked_to_its_start_reports_complete() {
         "search-coverage-complete",
         Box::new(crate::store::MemorySessionStore::default()),
     );
+    core.settings
+        .search_crawler_enabled
+        .store(true, Ordering::Relaxed);
     crate::test_support::sign_in(&core, &server, client.clone()).await;
     let session = core.signed_in().unwrap();
     session.prime_persisted_rooms().await;
@@ -497,6 +506,9 @@ async fn test_a_spent_budget_reports_stopped_even_with_rooms_left() {
         "search-coverage-stopped",
         Box::new(crate::store::MemorySessionStore::default()),
     );
+    core.settings
+        .search_crawler_enabled
+        .store(true, Ordering::Relaxed);
     crate::test_support::sign_in(&core, &server, client.clone()).await;
     let session = core.signed_in().unwrap();
     session.prime_persisted_rooms().await;

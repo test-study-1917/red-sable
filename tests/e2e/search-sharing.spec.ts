@@ -1,3 +1,4 @@
+import en from '../../src/locales/en.json' with { type: 'json' };
 import { expect, test, SIGNED_OUT } from './fixtures/test';
 
 test.use({ storageState: SIGNED_OUT });
@@ -6,43 +7,46 @@ test.beforeEach(async ({ installRoomCore }) => {
   await installRoomCore('ready');
 });
 
-test('search sharing starts by default and can be turned off', async ({ page }) => {
-  await page.goto('/rooms');
+test('history indexing starts off and sharing stays opt-in', async ({ page }) => {
+  await page.goto('/settings/search');
+  const sharing = page.getByRole('switch', { name: en.settings.searchSharing, exact: true });
+  const crawler = page.getByRole('switch', { name: en.settings.searchCrawler, exact: true });
+  await expect(sharing).not.toBeChecked();
+  await expect(crawler).not.toBeChecked();
+
   await expect
     .poll(() =>
       page.evaluate(
-        () => window.__e2eCalls.filter((call) => call.method === 'search.peer_start').length
+        () =>
+          window.__e2eCalls.findLast((call) => call.method === 'session.set_search_options')?.params
       )
     )
-    .toBeGreaterThan(0);
+    .toMatchObject({ sharing: false, crawler: false });
+  expect(await page.evaluate(() => window.__e2eCommands.includes('search.peer_start'))).toBe(false);
+
+  await sharing.click();
+  await expect
+    .poll(() => page.evaluate(() => window.__e2eCommands.includes('search.peer_start')))
+    .toBe(true);
   const calls = await page.evaluate(() => window.__e2eCalls);
-  const options = calls.find((call) => call.method === 'session.set_search_options');
-  expect(options?.params).toMatchObject({ sharing: true, crawler: true });
-  expect(calls.findIndex((call) => call.method === 'session.set_search_options')).toBeLessThan(
-    calls.findIndex((call) => call.method === 'search.peer_start')
+  const enabled = calls.findIndex(
+    (call) =>
+      call.method === 'session.set_search_options' && (call.params as { sharing: boolean }).sharing
   );
+  expect(enabled).toBeGreaterThanOrEqual(0);
+  expect(enabled).toBeLessThan(calls.findIndex((call) => call.method === 'search.peer_start'));
 
-  await page.goto('/settings/search');
-  await expect(
-    page.getByRole('switch', { name: 'Share the search index between devices', exact: true })
-  ).toBeChecked();
-  await expect(
-    page.getByText(
-      'Search history is copied from your other devices after you verify this one, or when it has been away for a week.'
-    )
-  ).toBeVisible();
+  await page.reload();
+  await expect(sharing).toBeChecked();
+  await expect(page.getByText(en.settings.searchPeerHint)).toBeVisible();
 
-  await page
-    .getByRole('switch', { name: 'Share the search index between devices', exact: true })
-    .click();
+  await sharing.click();
   await expect
     .poll(() =>
-      page.evaluate(() => {
-        const calls = window.__e2eCalls.filter(
-          (call) => call.method === 'session.set_search_options'
-        );
-        return calls.at(-1)?.params;
-      })
+      page.evaluate(
+        () =>
+          window.__e2eCalls.findLast((call) => call.method === 'session.set_search_options')?.params
+      )
     )
     .toMatchObject({ sharing: false });
 });
@@ -52,11 +56,10 @@ test('unsupported browsers keep direct sharing unavailable without starting it',
 }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, 'RTCPeerConnection', { value: undefined });
+    localStorage.setItem('sable-preferences', JSON.stringify({ searchSharing: true }));
   });
   await page.goto('/settings/search');
-  await expect(
-    page.getByText('This browser cannot connect directly to your other devices.')
-  ).toBeVisible();
+  await expect(page.getByText(en.settings.searchPeerUnsupported)).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(() => {

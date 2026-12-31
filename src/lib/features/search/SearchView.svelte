@@ -12,6 +12,7 @@
   import { i18n } from '#lib/i18n.js';
   import { roomSectionPath } from '#lib/rooms/permalink.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import AppPageShell from '#lib/ui/primitives/AppPageShell.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
   import IconButton from '#lib/ui/primitives/IconButton.svelte';
@@ -185,8 +186,11 @@
   });
 
   let coverage = $derived(
-    coverageMessage(core.searchCoverage, core.searchCoverageUnavailable, (key, options) =>
-      i18n.t(key, options)
+    coverageMessage(
+      core.searchCoverage,
+      core.searchCoverageUnavailable,
+      preferences.searchCrawler,
+      (key, options) => i18n.t(key, options)
     )
   );
 

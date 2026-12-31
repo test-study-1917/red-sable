@@ -48,14 +48,14 @@ const rooms = [
   room({ room_id: '!random:example.org', name: 'Random' }),
 ];
 
-async function mount() {
+async function mount(searchCoverage: SearchCoverageView | null = null) {
   allRooms.on = true;
   let onEvent: ((event: CoreEvent) => void) | undefined;
   const messages = vi.fn().mockResolvedValue({ hits: [] });
   Object.assign(core, {
     session: { user_id: '@me:example.org' },
     searchCoverageUnavailable: false,
-    searchCoverage: null,
+    searchCoverage,
     refreshSearchCoverage: vi.fn().mockResolvedValue(undefined),
     subscribeEvents: vi.fn((listener: (event: CoreEvent) => void) => {
       onEvent = listener;
@@ -339,6 +339,19 @@ test('indexing updates refresh an unchanged search', async () => {
     .toHaveLength(1);
   await expect.element(field).toHaveValue('deploy');
   expect(messages).toHaveBeenCalledTimes(2);
+});
+
+test('shows the indexed count without a crawl limit notice when crawling defaults off', async () => {
+  const { screen, field } = await mount({
+    documents: 12,
+    rooms_pending: 0,
+    rooms_failed: 0,
+    state: 'stopped',
+  });
+
+  await userEvent.fill(field.element(), 'deploy');
+  const status = screen.getByRole('status');
+  await expect.element(status).toHaveTextContent('search.emptyIndexing search.coverageCount:12');
 });
 
 test('a result marks the words the core matched it on', async () => {
