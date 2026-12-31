@@ -1148,11 +1148,19 @@ async fn room_list_fills_unread_gaps_without_marking_the_room_read() {
         .await;
     let mut recent = JoinedRoomBuilder::new(room_id)
         .set_timeline_limited()
-        .set_timeline_prev_batch("page0");
+        .set_timeline_prev_batch("empty");
     for i in 368..=387 {
         recent = recent.add_timeline_event(message(i));
     }
     let room = server.sync_room(&client, recent).await;
+    server
+        .mock_room_messages()
+        .match_from("empty")
+        .match_limit(100)
+        .ok(RoomMessagesResponseTemplate::default().end_token("page0"))
+        .mock_once()
+        .mount()
+        .await;
     for (page, ids) in (0..=367).rev().collect::<Vec<_>>().chunks(100).enumerate() {
         server
             .mock_room_messages()
@@ -1190,7 +1198,7 @@ async fn room_list_fills_unread_gaps_without_marking_the_room_read() {
             .iter()
             .filter(|r| r.url.path().ends_with("/messages"))
             .count(),
-        4
+        5
     );
     assert!(
         !requests

@@ -1559,7 +1559,7 @@
     justify-content: center;
     padding: 0;
     position: relative;
-    width: var(--avatar-size-small);
+    width: var(--control-height-touch);
   }
 
   .room-list.collapsed .room-row:has(:global(.voice-live)) {
