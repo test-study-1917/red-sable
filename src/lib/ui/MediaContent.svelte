@@ -7,7 +7,7 @@
   import { i18n } from '#lib/i18n.js';
   import { savesNatively } from '#lib/platform/files.js';
   import AudioTrack from '#lib/ui/AudioTrack.svelte';
-  import PdfThumbnail from '#lib/ui/PdfThumbnail.svelte';
+  import { isDocxAttachment } from '#lib/ui/docx-attachment.js';
   import { isPdfAttachment } from '#lib/ui/pdf-attachment.js';
   import { formatByteSize } from '#lib/ui/byte-size.js';
   import { cachedMediaUrl, holdMediaUrl, loadMediaUrl, retryMediaUrl } from '#lib/ui/media-url.js';
@@ -89,9 +89,11 @@
   let startedSource = $state<string | null>(null);
   let started = $derived(startedSource === source);
   let isPdf = $derived(kind === 'file' && isPdfAttachment(mime, filename));
+  let isDocument = $derived(isPdf || (kind === 'file' && isDocxAttachment(mime, filename)));
+  let previewDocument = $derived(onOpenDocument ?? (isPdf ? onOpen : undefined));
   let isText = $derived(
     kind === 'file' &&
-      !isPdf &&
+      !isDocument &&
       (size === null || size <= MAX_TEXT_ATTACHMENT_BYTES) &&
       isTextAttachment(mime, filename)
   );
@@ -102,7 +104,7 @@
       (size === null || size <= MAX_THEME_FILE_BYTES) &&
       isThemeFileName(filename)
   );
-  let deferred = $derived(kind === 'video' || (kind === 'file' && !isPdf && !isText));
+  let deferred = $derived(kind === 'video' || (kind === 'file' && !isText));
   let sizeLabel = $derived(size !== null ? formatByteSize(size) : null);
   let retryWait = $derived(Math.max(0, retryAt - clock));
   const loading = mediaProgress(core, () => (!url && !failed ? source : null));
@@ -202,7 +204,7 @@
 {#snippet fileLabel()}
   <span class="media-file">
     <FileIcon size={24} />
-    {#if onOpenDocument}
+    {#if onOpenDocument && !isDocument}
       <button type="button" class="media-file-name" onclick={onOpenDocument}>
         {mediaLabel}
       </button>
@@ -231,7 +233,7 @@
 {:else}
   <div
     class={['media-frame', `media-frame-${kind}`, className]}
-    aria-busy={!url && !failed ? 'true' : undefined}
+    aria-busy={!url && !failed && (!deferred || started) ? 'true' : undefined}
   >
     {#if failed}
       <span class="media-error">
@@ -252,9 +254,7 @@
         {#if isThemeFile}
           <ThemeFileCard src={url} name={filename} />
         {/if}
-        {#if isPdf}
-          <PdfThumbnail src={url} name={mediaLabel} onOpen={onOpenDocument ?? onOpen} />
-        {:else if isText}
+        {#if isText}
           <TextAttachmentViewer
             src={url}
             name={mediaLabel}
@@ -264,8 +264,8 @@
           />
         {/if}
         <div class="media-actions">
-          {#if onOpenDocument && !isPdf && !isText}
-            <Button size="small" onclick={onOpenDocument}>{i18n.t('reader.open')}</Button>
+          {#if previewDocument && !isText}
+            <Button size="small" onclick={previewDocument}>{i18n.t('reader.open')}</Button>
           {/if}
           <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an object URL for the media bytes, not a route -->
           <LinkButton
@@ -284,8 +284,8 @@
       {@render fileLabel()}
       {#if deferred && !started}
         <div class="media-actions">
-          {#if onOpenDocument}
-            <Button size="small" onclick={onOpenDocument}>{i18n.t('reader.open')}</Button>
+          {#if previewDocument}
+            <Button size="small" onclick={previewDocument}>{i18n.t('reader.open')}</Button>
           {/if}
           <Button class="media-download" size="small" onclick={fetchFile}>
             <DownloadSimpleIcon aria-hidden="true" />

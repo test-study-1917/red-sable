@@ -13,10 +13,6 @@ import { core } from '#lib/core/__mocks__/context.js';
 import { WAVEFORM_BUCKETS } from '#lib/ui/voice-waveform.js';
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
-vi.mock('pdfjs-dist', () => ({
-  GlobalWorkerOptions: {},
-  getDocument: () => ({ promise: new Promise(() => {}), destroy: () => Promise.resolve() }),
-}));
 
 vi.mock('#lib/platform/files.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/platform/files.js')>()),
@@ -98,25 +94,32 @@ test('renders the extension badge and human-readable size for a file attachment'
   expect(document.querySelector('.media-download')).not.toBeNull();
 });
 
-test('offers a PDF as a file plus a preview that opens the viewer', async () => {
+test.each([
+  { filename: 'paper.pdf', mime: 'application/pdf', reader: false },
+  { filename: 'report.pdf', mime: 'application/octet-stream', reader: true },
+  { filename: 'notes.docx', mime: 'text/plain', reader: true },
+])('$filename opens only from its preview button', async ({ filename, mime, reader }) => {
   const onOpen = vi.fn();
-  core.fetchMedia.mockResolvedValue(new Uint8Array(new ArrayBuffer()));
+  const onOpenDocument = reader ? vi.fn() : undefined;
   render(MediaContent, {
     props: {
       kind: 'file',
-      source: 'mxc://example.org/pdf',
-      mime: 'application/pdf',
-      filename: 'report.pdf',
+      source: `mxc://example.org/${filename}`,
+      mime,
+      filename,
       onOpen,
+      onOpenDocument,
     },
   });
 
   await settle();
 
-  expect(document.querySelector('.pdf-viewer')).not.toBeInTheDocument();
-  expect(document.querySelector('a[download="report.pdf"]')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Open report.pdf' }));
-  expect(onOpen).toHaveBeenCalledTimes(1);
+  expect(core.fetchMedia).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText(filename));
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(onOpenDocument?.mock.calls ?? []).toHaveLength(0);
+  await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(onOpenDocument ?? onOpen).toHaveBeenCalledOnce();
 });
 
 test('large Markdown stays deferred until the document reader opens it', async () => {
@@ -257,6 +260,8 @@ test('labels unavailable attachments', async () => {
 
   await settle();
 
+  expect(core.fetchMedia).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Download' }));
   expect(screen.getByText(/report\.pdf: Media unavailable/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: /Retry/ }));
   await settle();

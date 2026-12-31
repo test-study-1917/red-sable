@@ -42,6 +42,7 @@
   import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
   import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
   import PdfViewer from '#lib/ui/PdfViewer.svelte';
+  import { isPdfAttachment } from '#lib/ui/pdf-attachment.js';
   import { overlayLayer } from '#lib/ui/overlay-layer.js';
   import { MediaViewerActions } from './media-viewer-actions';
   import { spoilerVisibility, spoilerVisibilityKey } from './spoiler-visibility.svelte.js';
@@ -67,8 +68,15 @@
   import { MediaViewerView } from './media-viewer-view.svelte.js';
   import { mediaViewerState } from './media-viewer-state.svelte.js';
 
-  const items = $derived(mediaViewerState.items);
   const selectedEventId = $derived(mediaViewerState.eventId);
+  const items = $derived(
+    mediaViewerState.items.filter(
+      (item) =>
+        item.eventId === selectedEventId ||
+        item.kind !== 'file' ||
+        !isPdfAttachment(item.mime, item.filename)
+    )
+  );
   const onClose = () => mediaViewerState.close();
   let opener: { element: HTMLElement; focusVisible: boolean } | undefined;
   const onJump = $derived(

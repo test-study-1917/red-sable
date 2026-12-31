@@ -16,10 +16,6 @@ core.fetchMedia.mockResolvedValue(new Uint8Array(new ArrayBuffer(1)));
 vi.mock('#lib/rooms/room-list.svelte.js', () => ({
   useRoomList: () => ({ rooms: [] }),
 }));
-vi.mock('pdfjs-dist', () => ({
-  GlobalWorkerOptions: {},
-  getDocument: () => ({ promise: new Promise(() => {}), destroy: () => Promise.resolve() }),
-}));
 
 import { setPreference } from '#lib/settings/preferences.svelte.js';
 
@@ -211,7 +207,7 @@ test('opens a gallery pdf in the viewer', async () => {
   await Promise.resolve();
   await tick();
 
-  await userEvent.click(screen.getByRole('button', { name: 'Open report.pdf' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
 
   expect(onOpenMedia).toHaveBeenCalledWith('$item:gallery:1');
 });

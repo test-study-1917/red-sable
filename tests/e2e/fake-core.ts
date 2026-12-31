@@ -2155,7 +2155,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       'rooms.directory_visibility': () => false,
       'rooms.upgrade': () => successorRoom.room_id,
       'rooms.attachments': ({ kind }) => ({
-        items: kind === 'file' ? (window.__e2eRoomAttachments ?? []) : [],
+        items: (window.__e2eRoomAttachments ?? []).filter(({ content }) =>
+          kind === 'media'
+            ? content.kind === 'image' || content.kind === 'video'
+            : content.kind === kind
+        ),
         next_batch: null,
       }),
       'rooms.cosmetics': () => ({ space_id: null, users: [] }),

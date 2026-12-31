@@ -23,6 +23,7 @@
   import { matrixLinkHost } from '#lib/rooms/matrix-link.js';
   import { splitCodeLines } from '#lib/ui/code-lines.js';
   import { Copied } from '#lib/ui/copied.svelte.js';
+  import { isDocxAttachment } from '#lib/ui/docx-attachment.js';
   import { downloadUrl } from '#lib/ui/download.js';
   import { MediaViewerResource } from '#lib/ui/media/media-viewer-resource.svelte.js';
   import { isPdfAttachment } from '#lib/ui/pdf-attachment.js';
@@ -36,7 +37,6 @@
   import RoomSidePanel from '../RoomSidePanel.svelte';
   import {
     getAttachmentReader,
-    isDocxAttachment,
     provideAttachmentReader,
     type OpenDocument,
   } from './attachment-reader';
@@ -121,7 +121,7 @@
   );
   $effect(() => writeJson(settingsKey, settings));
   let pdf = $derived(isPdfAttachment(file.mime, file.filename));
-  let docx = $derived(!pdf && isDocxAttachment(file));
+  let docx = $derived(!pdf && isDocxAttachment(file.mime, file.filename));
   let markdown = $derived(
     !docx &&
       (textAttachmentLanguage(file.mime, file.filename) === 'markdown' ||

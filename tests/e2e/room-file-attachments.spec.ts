@@ -77,6 +77,68 @@ test('mobile: file rows download and jump without opening the viewer', async ({
   await expect(page.locator('.highlighted')).toContainText('General message 8');
 });
 
+test('mobile: holding a video tile shows its filename without fetching media', async ({
+  app,
+  browserName,
+  core,
+  page,
+  installRoomCore,
+}) => {
+  test.skip(browserName !== 'chromium', 'Uses Chromium touch input');
+  const filename = 'Project walkthrough.mp4';
+  await page.addInitScript((filename) => {
+    window.__e2eRoomAttachments = [
+      {
+        event_id: '$general-8:example.test',
+        gallery_index: null,
+        sender: '@alice:example.test',
+        timestamp: 1_700_000_000_000,
+        content: {
+          kind: 'video',
+          filename,
+          source: 'mxc://example.test/walkthrough',
+          mime: 'video/mp4',
+          width: 1280,
+          height: 720,
+          blurhash: null,
+          thumbnail: 'mxc://example.test/walkthrough-thumbnail',
+          spoiler: null,
+        },
+      },
+    ];
+  }, filename);
+  await installRoomCore('ready');
+  await app.openRoom('!room:example.test');
+  await page
+    .locator('.room-header')
+    .getByRole('button', { name: /^General/ })
+    .click();
+  const panel = page.getByRole('dialog', { name: 'General', exact: true });
+  await panel.getByRole('tab', { name: en.room.detailsMediaTitle }).click();
+  const tile = panel.getByRole('button', { name: /Project walkthrough/ });
+  await expect(tile).toBeInViewport();
+  const box = await tile.boundingBox();
+  if (!box) throw new Error('Expected the video tile to have bounds');
+
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+  });
+  const toast = page.locator('.toast-region').getByText(filename, { exact: true });
+  await expect(toast).toBeVisible();
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const viewer = page.getByRole('dialog', { name: en.viewer.title });
+  await expect(viewer).toHaveCount(0);
+  expect((await core.commands()).filter((command) => command.startsWith('fetch_media'))).toEqual(
+    []
+  );
+
+  await tile.tap();
+  await expect(viewer).toBeVisible();
+  await expect.poll(() => core.commands()).toContain('fetch_media 0x0');
+});
+
 test.describe('desktop file reader', () => {
   test.use({ hasTouch: false, isMobile: false, viewport: { width: 1280, height: 800 } });
 
@@ -151,7 +213,7 @@ test.describe('desktop file reader', () => {
         external_url: null,
       },
     });
-    await page.getByRole('button', { name: filename, exact: true }).click();
+    await page.getByRole('button', { name: en.reader.open, exact: true }).click();
     const reader = page.getByRole('complementary', { name: filename });
     const viewport = reader.getByRole('region', { name: filename });
     await expect(viewport.getByText('Meeting summary')).toBeVisible();
@@ -224,7 +286,7 @@ test.describe('desktop file reader', () => {
         external_url: null,
       },
     });
-    await page.getByRole('button', { name: filename, exact: true }).click();
+    await page.getByRole('button', { name: en.reader.open, exact: true }).click();
     const reader = page.getByRole('complementary', { name: filename });
     await expect(reader.getByRole('img', { name: 'report.pdf, page 1 of 2' })).toBeVisible();
     await reader.getByRole('button', { name: en.pdf.nextPage }).click();

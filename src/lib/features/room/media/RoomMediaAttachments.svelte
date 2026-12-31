@@ -2,14 +2,15 @@
   import type { MemberView } from '#src/generated/protocol';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
   import FileVideoIcon from 'phosphor-svelte/lib/FileVideoIcon';
-  import PlayIcon from 'phosphor-svelte/lib/PlayIcon';
 
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
   import MediaImage from '#lib/ui/MediaImage.svelte';
   import { formatDate } from '#lib/ui/date-time.js';
+  import { longPress, touchContextMenu } from '#lib/ui/long-press.svelte.js';
   import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.ts';
   import type { MediaItem } from '#lib/ui/media/media-viewer-types.js';
+  import { toasts } from '#lib/ui/toasts.svelte.js';
 
   import { memberName } from '../members/members';
   import RoomAttachmentFeed from './RoomAttachmentFeed.svelte';
@@ -88,12 +89,21 @@
   {#snippet item(item: MediaAttachment, tile: TileProps | undefined)}
     {@const content = item.content}
     {@const hidden = content.spoiler !== null}
-    {@const preview = content.kind === 'image' ? content.source : content.thumbnail}
     <button
       {...tile}
       type="button"
       class="media-tile"
       aria-label={attachmentLabel(item, tileName(content), senderOf(item))}
+      title={hidden ? undefined : content.filename}
+      oncontextmenu={(event) => {
+        if (touchContextMenu(event)) event.preventDefault();
+      }}
+      {@attach longPress({
+        enabled: () => !hidden,
+        onPress: () => {
+          toasts.info(content.filename);
+        },
+      })}
       onclick={() => {
         open(item);
       }}
@@ -103,7 +113,7 @@
           <EyeSlashIcon aria-hidden="true" />
           <span class="tile-placeholder-label">{tileName(content)}</span>
         </span>
-      {:else if preview === null}
+      {:else if content.kind === 'video'}
         <span class="tile-placeholder">
           <FileVideoIcon aria-hidden="true" />
           <span class="tile-placeholder-label">{i18n.t('timeline.attachmentsVideo')}</span>
@@ -112,22 +122,17 @@
         <MediaImage
           class="tile-image privacy-media"
           style="aspect-ratio: 1 / 1"
-          source={preview}
-          thumbnail={content.kind === 'image' ? content.thumbnail : null}
+          source={content.source}
+          thumbnail={content.thumbnail}
           alt=""
           width={160}
           height={160}
           intrinsicWidth={content.width}
           intrinsicHeight={content.height}
-          mime={content.kind === 'image' && !STILL_MIMES.has(content.mime ?? '')
-            ? content.mime
-            : null}
+          mime={STILL_MIMES.has(content.mime ?? '') ? null : content.mime}
           blurhash={content.blurhash}
           autoplay
         />
-      {/if}
-      {#if content.kind === 'video' && !hidden && preview !== null}
-        <span class="tile-badge" aria-hidden="true"><PlayIcon weight="fill" /></span>
       {/if}
       <span class="tile-meta" aria-hidden="true"
         >{senderOf(item)} · {formatDate(item.timestamp)}</span
@@ -148,6 +153,8 @@
     overflow: hidden;
     padding: 0;
     position: relative;
+    -webkit-touch-callout: none;
+    user-select: none;
     width: 100%;
   }
 
@@ -185,20 +192,6 @@
     max-width: 100%;
     overflow: hidden;
     overflow-wrap: anywhere;
-  }
-
-  .tile-badge {
-    align-items: center;
-    background: var(--surface-container);
-    border-radius: 50%;
-    box-shadow: var(--shadow-float);
-    color: var(--surface-on-container);
-    display: flex;
-    inset-block-start: var(--space-100);
-    inset-inline-end: var(--space-100);
-    padding: var(--space-100);
-    pointer-events: none;
-    position: absolute;
   }
 
   .tile-meta {

@@ -460,7 +460,16 @@ test('a PDF in a gallery opens in the document reader', async ({
     },
   });
 
-  await page.getByRole('button', { name: 'Open report.pdf' }).click();
+  const preview = timeline.container.getByRole('button', { name: 'Preview', exact: true });
+  await expect(preview).toBeVisible();
+
+  await timeline.container.getByRole('button', { name: 'Open one', exact: true }).click();
+  const viewer = page.getByRole('dialog', { name: 'Media viewer' });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Next image' })).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await preview.click();
 
   const reader = page.getByRole('complementary', { name: 'report.pdf', exact: true });
   await expect(reader.getByRole('img', { name: 'report.pdf, page 1 of 1' })).toBeVisible();
