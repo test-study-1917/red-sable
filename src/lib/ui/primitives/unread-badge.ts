@@ -14,7 +14,6 @@ export interface UnreadBadgeView {
   mode: UnreadBadgeMode;
   count: number;
   highlight: boolean;
-  partial?: boolean;
 }
 
 export function resolveUnreadBadge(
@@ -37,12 +36,10 @@ export function resolveUnreadBadge(
     : notified || (dm ? settings.badgeCountDMsOnly : settings.showUnreadCounts);
   if (!numeric) return { mode: 'dot', count, highlight };
 
-  const displayed = notified && !mention ? (counts.notifying ?? count) : count;
   return {
     mode: 'count',
-    count: displayed,
+    count: notified && !mention ? (counts.notifying ?? count) : count,
     highlight,
-    partial: counts.partial && !mention && displayed === counts.unread,
   };
 }
 
@@ -54,8 +51,6 @@ export function hideQuietDot(
   return badge.mode === 'dot' && !badge.highlight && badge.count > 0 ? null : badge;
 }
 
-export function formatUnreadCount(count: number, partial = false): string {
-  if (count > 1000) return '1k+';
-  const label = count === 1000 ? '1k' : String(count);
-  return partial ? `${label}+` : label;
+export function formatUnreadCount(count: number): string {
+  return count >= 1000 ? '1k+' : String(count);
 }

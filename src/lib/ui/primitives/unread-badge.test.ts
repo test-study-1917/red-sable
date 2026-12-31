@@ -59,22 +59,19 @@ test('a mention counts mentions, not messages', () => {
   expect(resolveUnreadBadge(counts, off)).toEqual({ mode: 'dot', count: 2, highlight: true });
 });
 
-test('counts stop spelling themselves out past a thousand', () => {
+test('counts use 1k+ starting at a thousand', () => {
   expect(formatUnreadCount(1)).toBe('1');
   expect(formatUnreadCount(999)).toBe('999');
-  expect(formatUnreadCount(1000)).toBe('1k');
+  expect(formatUnreadCount(1000)).toBe('1k+');
   expect(formatUnreadCount(1001)).toBe('1k+');
 });
 
-test('a gap marks only the unread total, not an exact mention or notification count', () => {
+test('a gap keeps the known unread count and prioritizes mentions and notifications', () => {
   const on = { ...off, showUnreadCounts: true, showPingCounts: true };
   const counts = { unread: 20, highlight: 0, partial: true };
-  expect(resolveUnreadBadge(counts, on)?.partial).toBe(true);
-  expect(resolveUnreadBadge({ ...counts, highlight: 1 }, on)?.partial).toBe(false);
-  expect(resolveUnreadBadge({ ...counts, notifying: 4 }, on)?.partial).toBe(false);
-  expect(formatUnreadCount(20, true)).toBe('20+');
-  expect(formatUnreadCount(1000, true)).toBe('1k+');
-  expect(formatUnreadCount(1001, true)).toBe('1k+');
+  expect(resolveUnreadBadge(counts, on)?.count).toBe(20);
+  expect(resolveUnreadBadge({ ...counts, highlight: 1 }, on)?.count).toBe(1);
+  expect(resolveUnreadBadge({ ...counts, notifying: 4 }, on)?.count).toBe(4);
 });
 
 test('a room whose ordinary messages notify is always counted, and counted loudly', () => {

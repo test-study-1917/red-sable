@@ -97,11 +97,13 @@ test('collapsed room rows keep their unread badges inside the row', async () => 
     room({ room_id: '!a:example.org', name: 'General', unread: 4, notifying: 4, highlight: 1 }),
     room({ room_id: '!b:example.org', name: 'Random', unread: 12, notifying: 12 }),
     room({ room_id: '!c:example.org', name: 'Elsewhere', unread: 999, notifying: 999 }),
+    room({ room_id: '!d:example.org', name: 'Busy', unread: 1000, notifying: 1000 }),
   ];
   roomsFixture.rooms[2].counts.partial = true;
   await mountNav({ collapsed: true, width: 50 });
 
-  await expect.element(page.getByText('999+', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('999', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('1k+', { exact: true })).toBeVisible();
   await expect
     .poll(() => document.querySelectorAll('.room-list.collapsed .room-row .unread-badge').length)
     .toBeGreaterThan(0);

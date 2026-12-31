@@ -1695,7 +1695,7 @@ test('a muted room marked unread by hand keeps its dot and no count', async () =
   expect(row('Muted').querySelector('.unread-badge-count')).not.toBeInTheDocument();
 });
 
-test('a gap shows a lower bound alongside a room with an exact server count', async () => {
+test('a gap shows the known number and labels it as a lower bound for screen readers', async () => {
   setPreference('showUnreadCounts', true);
   onTestFinished(() => {
     setPreference('showUnreadCounts', false);
@@ -1711,8 +1711,8 @@ test('a gap shows a lower bound alongside a room with an exact server count', as
 
   await mountNav();
   expect(
-    within(row('Gap')).getByRole('img', { name: 'nav.unreadMessagesAtLeast:20' })
-  ).toHaveTextContent('20+');
+    within(row('Gap')).getByRole('img', { name: 'nav.unreadMessagesAtLeast:20' }).textContent
+  ).toBe('20');
   expect(within(row('Full')).getByRole('img', { name: 'nav.unreadMessages:45' }).textContent).toBe(
     '45'
   );

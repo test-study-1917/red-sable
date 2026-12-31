@@ -13,25 +13,16 @@
     roomName: string;
     roomAvatar: string | null;
     onBack: () => void;
-    backUnread?: number;
     onSearch: () => void;
     onEventTimeline?: () => void;
   }
 
-  let {
-    roomId,
-    roomName,
-    roomAvatar,
-    onBack,
-    backUnread = 0,
-    onSearch,
-    onEventTimeline,
-  }: Props = $props();
+  let { roomId, roomName, roomAvatar, onBack, onSearch, onEventTimeline }: Props = $props();
 </script>
 
 <PanelHeader class="forum-header" title={roomName} titleSize="h1">
   {#snippet prefix()}
-    <RoomBackButton {onBack} unread={backUnread} />
+    <RoomBackButton {onBack} />
     <Avatar class="forum-avatar" id={roomId} src={roomAvatar} name={roomName} size="small" />
   {/snippet}
   {#snippet suffix()}

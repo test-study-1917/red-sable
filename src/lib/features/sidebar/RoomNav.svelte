@@ -90,6 +90,7 @@
   import { roomRow, type RoomNavRow } from './nav-rows.js';
   import { PeerProfiles } from './peer-profiles.svelte.js';
   import { VirtualWindow } from '#lib/ui/virtual-window.svelte.js';
+  import { formatUnreadCount, resolveUnreadBadge } from '#lib/ui/primitives/unread-badge.js';
   import { publishVisibleRoomOrder } from './visible-rooms.svelte.js';
   import { navSectionKind, navSectionLabels, type NavSectionKind } from './nav-section.js';
   import {
@@ -619,6 +620,12 @@
       mentions === 0 &&
       unread === 0 &&
       !marked}
+    {@const badge =
+      collapsed && !typing
+        ? resolveUnreadBadge(counts, preferences, room?.is_direct ?? false)
+        : null}
+    {@const badgeText = badge?.mode === 'count' ? formatUnreadCount(badge.count) : ''}
+    {@const abbreviatedCount = badgeText.endsWith('+') ? badgeText : undefined}
     {@const peerId = room?.is_direct ? dmPeerId(room) : null}
     {@const peerPresence = peerId ? presenceStore.peek(peerId) : null}
     {@const peerStatus = peerId ? resolveUserStatus(peerProfiles.get(peerId), peerPresence) : null}
@@ -660,9 +667,7 @@
               }
             : undefined}
           aria-label={collapsed
-            ? countLabel
-              ? `${roomLabel}, ${countLabel}`
-              : roomLabel
+            ? [roomLabel, abbreviatedCount, countLabel].filter(Boolean).join(', ')
             : undefined}
           aria-current={active && !selectedThread ? 'page' : undefined}
           {@attach threadSidebar && room?.state === 'joined' && !collapsed && !closed
