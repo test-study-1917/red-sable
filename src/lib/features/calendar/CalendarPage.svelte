@@ -17,7 +17,6 @@
 
   import { goto } from '$app/navigation';
   import { useCoreClient } from '#lib/core/context.js';
-  import { countNotificationsElsewhere } from '#lib/features/inbox/inbox.js';
   import { eventTimelinePath } from '#lib/features/room/event-timeline.js';
   import { memberName } from '#lib/features/room/members/members.js';
   import LeaveRoomDialog from '#lib/features/room/LeaveRoomDialog.svelte';
@@ -83,9 +82,6 @@
   let resolvedRoom = $derived(findRoomByPathId(roomList.rooms, roomId));
   let resolvedRoomId = $derived(resolvedRoom?.room_id ?? roomId);
   let roomName = $derived(resolvedRoom?.name ?? roomId);
-  let backUnread = $derived(
-    countNotificationsElsewhere(roomList.rooms, resolvedRoomId, roomList.badgeUnreadFor)
-  );
   let userId = $derived(core.session?.user_id ?? null);
 
   let view = $state.raw<CalendarView | null>(null);
@@ -402,7 +398,7 @@
 <main class="calendar-page" aria-label={i18n.t('calendar.label')} data-inset-owner="top">
   <PanelHeader title={roomName} titleSize="h1">
     {#snippet prefix()}
-      <RoomBackButton onBack={backToRoomList} unread={backUnread} />
+      <RoomBackButton onBack={backToRoomList} />
       <Avatar
         id={resolvedRoomId}
         src={resolvedRoom?.avatar_url ?? null}
