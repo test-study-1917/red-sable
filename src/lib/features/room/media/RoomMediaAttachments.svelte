@@ -8,8 +8,10 @@
   import { i18n } from '#lib/i18n.js';
   import MediaImage from '#lib/ui/MediaImage.svelte';
   import { formatDate } from '#lib/ui/date-time.js';
+  import { longPress, touchContextMenu } from '#lib/ui/long-press.svelte.js';
   import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.ts';
   import type { MediaItem } from '#lib/ui/media/media-viewer-types.js';
+  import { toasts } from '#lib/ui/toasts.svelte.js';
 
   import { memberName } from '../members/members';
   import RoomAttachmentFeed from './RoomAttachmentFeed.svelte';
@@ -89,11 +91,22 @@
     {@const content = item.content}
     {@const hidden = content.spoiler !== null}
     {@const preview = content.kind === 'image' ? content.source : content.thumbnail}
+    {@const showFilename = content.kind === 'video' && !hidden}
     <button
       {...tile}
       type="button"
       class="media-tile"
+      class:video-filename={showFilename}
       aria-label={attachmentLabel(item, tileName(content), senderOf(item))}
+      oncontextmenu={(event) => {
+        if (showFilename && touchContextMenu(event)) event.preventDefault();
+      }}
+      {@attach longPress({
+        enabled: () => showFilename,
+        onPress: () => {
+          toasts.info(content.filename);
+        },
+      })}
       onclick={() => {
         open(item);
       }}
@@ -149,6 +162,11 @@
     padding: 0;
     position: relative;
     width: 100%;
+  }
+
+  .video-filename {
+    -webkit-touch-callout: none;
+    user-select: none;
   }
 
   .media-tile :global(.tile-image) {
