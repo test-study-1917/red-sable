@@ -45,7 +45,6 @@
     chatOpen?: boolean;
     chatBeside?: boolean;
     onBack: () => void;
-    backUnread?: number;
     onMembers: () => void;
     onSearch: () => void;
     onTopic?: (() => void) | null;
@@ -77,7 +76,6 @@
     chatOpen = false,
     chatBeside = false,
     onBack,
-    backUnread = 0,
     onMembers,
     onSearch,
     onTopic = null,
@@ -115,7 +113,7 @@
   onMainClick={phone ? onHeaderClick : undefined}
 >
   {#snippet prefix()}
-    <RoomBackButton {onBack} unread={backUnread} />
+    <RoomBackButton {onBack} />
 
     <span class="room-avatar">
       <Avatar id={roomId} src={roomAvatar} openable={true} name={roomName} size="small" />
@@ -262,10 +260,12 @@
     padding: var(--space-100) var(--space-200);
     white-space: nowrap;
   }
+
   .call-state :global(svg) {
     height: var(--icon-size-small);
     width: var(--icon-size-small);
   }
+
   .room-identity {
     display: grid;
     flex: 1;

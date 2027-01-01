@@ -162,8 +162,8 @@ test.describe('on a pristine account', () => {
   });
 
   for (const partial of [true, false]) {
-    const expected = partial ? '20+' : '45';
-    test(`after an offline gap, reading ${expected} messages leaves another room’s mention on the bell`, async ({
+    const source = partial ? 'backfill' : 'server count';
+    test(`after an offline gap, the room shows all 45 unread messages via ${source} and keeps the other room’s mention`, async ({
       page,
       app,
       timeline,
@@ -183,7 +183,7 @@ test.describe('on a pristine account', () => {
       const room = await guest.createRoom({ name, invite: [reader.userId] });
       await reader.join(room);
       if (partial) {
-        // Without a server notification count, only the synced page is known to be unread.
+        // Without a server notification count, the room list must fetch the missing messages.
         await reader.request('PUT', `client/v3/pushrules/global/room/${encodeURIComponent(room)}`, {
           actions: [],
         });
@@ -215,7 +215,7 @@ test.describe('on a pristine account', () => {
       const bell = page.getByRole('link', { name: /^Inbox, 1 unread notification\b/ });
       await expect(count).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
       await expect(bell).toHaveText('1', { timeout: COLD_BOOT_TIMEOUT });
-      await expect(count).toHaveText(expected);
+      await expect(count).toHaveText('45', { timeout: COLD_BOOT_TIMEOUT });
       expect(
         homeserverProxy.countWithBody(/^POST \S*\/sync\?/, '"timeline_limit":20')
       ).toBeGreaterThan(0);

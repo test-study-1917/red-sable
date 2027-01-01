@@ -72,6 +72,7 @@ async fn next_queue_update(
 const ROOM_LIST_PAGE_SIZE: usize = usize::MAX;
 const ROOM_LIST_BATCH_INTERVAL: Duration = Duration::from_millis(100);
 const UNREAD_PAGE_SIZE: u16 = 100;
+const MAX_CONSECUTIVE_EMPTY_UNREAD_PAGES: usize = 5;
 pub(crate) const MAX_WARM_ROOMS: usize = 32;
 
 pub(crate) fn abort_rejected_redaction(timeline: &Arc<Timeline>, item: &TimelineItem) {
@@ -105,13 +106,21 @@ async fn fill_unread_gap(room: &matrix_sdk::Room) -> matrix_sdk::event_cache::Re
     // Keep the pages together until the SDK can count back to the read receipt.
     let (_, _subscription) = cache.subscribe().await?;
     let pagination = cache.pagination();
+    let mut empty_pages = 0;
     while room.state() == matrix_sdk::RoomState::Joined
         && room.read_receipts().has_incomplete_unread_count
+        && empty_pages < MAX_CONSECUTIVE_EMPTY_UNREAD_PAGES
     {
         let page = pagination.run_backwards_once(UNREAD_PAGE_SIZE).await?;
-        if page.reached_start || page.events.is_empty() {
+        if page.reached_start {
             break;
         }
+        // An empty page can advance the cursor. Bound the work if the server keeps returning one.
+        if page.events.is_empty() {
+            empty_pages += 1;
+            continue;
+        }
+        empty_pages = 0;
     }
     Ok(())
 }

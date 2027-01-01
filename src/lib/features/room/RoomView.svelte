@@ -10,7 +10,6 @@
   import { setPageState } from '#lib/platform/page-state.js';
   import { page } from '$app/state';
 
-  import { countNotificationsElsewhere } from '#lib/features/inbox/inbox.js';
   import { voiceChat, voiceJoin } from '#lib/features/room/voice-chat.svelte.js';
 
   import { useCoreClient } from '#lib/core/context.js';
@@ -547,9 +546,6 @@
     roomList.rooms
       .filter((room) => room.state === 'joined' && room.room_kind !== 'space')
       .reduce((total, room) => total + roomList.notificationsFor(room).highlight, 0)
-  );
-  let backUnread = $derived(
-    countNotificationsElsewhere(roomList.rooms, resolvedRoomId, roomList.badgeUnreadFor)
   );
   let pageTitle = $derived(mentionCount > 0 ? `(${mentionCount}) ${roomName}` : roomName);
   const appLayout = new AppLayout();
@@ -1145,7 +1141,6 @@
     chatOpen={voiceChat.open}
     chatBeside={desktop}
     onBack={backToRoomList}
-    {backUnread}
     onMembers={toggleMembers}
     onSearch={openSearch}
     onTopic={() => (topicOpen = true)}

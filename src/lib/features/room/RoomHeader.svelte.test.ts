@@ -52,7 +52,7 @@ function mountHeader(props: {
   publicRoom?: boolean;
   presence?: PresenceView | null;
   phone?: boolean;
-  backUnread?: number;
+  onBack?: () => void;
 }) {
   return render(
     RoomHeader,
@@ -229,16 +229,12 @@ test('updates DM presence beside the title on mobile', async () => {
   expect(title.parentElement?.querySelector('.presence-dot')).not.toBeInTheDocument();
 });
 
-test('the back button counts notifications waiting in other rooms', () => {
-  mountHeader({ isVoice: false, callParticipants: [], backUnread: 3 });
-
-  const back = screen.getByRole('button', { name: 'Back to rooms, 3 unread notifications' });
-  expect(back.querySelector('.unread-badge')).toHaveTextContent('3');
-});
-
-test('the back button carries no badge when nothing is waiting', () => {
-  mountHeader({ isVoice: false, callParticipants: [] });
+test('the mobile back arrow returns to the room list without a badge', async () => {
+  const onBack = vi.fn();
+  mountHeader({ isVoice: false, callParticipants: [], phone: true, onBack });
 
   const back = screen.getByRole('button', { name: 'Back to rooms' });
   expect(back.querySelector('.unread-badge')).not.toBeInTheDocument();
+  await userEvent.setup().click(back);
+  expect(onBack).toHaveBeenCalledOnce();
 });
